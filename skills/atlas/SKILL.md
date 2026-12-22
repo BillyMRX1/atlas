@@ -20,9 +20,9 @@ Atlas gives this session shared skills, a scoped MCP tool gateway, specialist pa
 
 A specialist defines **expertise**, a model provides **intelligence**, and the execution mode decides **how** they combine. Keep them independent: never bind a specialist to a model, and never route everything to the leader or everything to a worker. The calling harness stays the **project leader** (planning, decisions, integration, verification). For multi-step or long-running work, read `references/intelligent-delegation.md` first; it holds the routing, task-brief, waiting, context, checkpoint and acceptance rules.
 
-- **Strategic work → load mode in the leader.** Architecture, senior domain or creative decisions, complex debugging, high-risk choices and critical review. If the leader is itself local (for example Pi), load mode adds no frontier intelligence: say so instead of assuming it.
+- **Strategic work → load mode in the leader.** Architecture, senior domain or creative decisions, complex debugging, high-risk choices and critical review. If the leader is itself a small local model (for example in Pi), load mode adds expertise but no stronger model: say so.
 - **Bounded execution → run mode on the authorized worker.** Implementation, tests, scoped refactors, routine debugging, analysis, configuration and documentation with clear acceptance criteria. Choose this proactively, without asking the user to pick models.
-- **Mechanical work → deterministic tools or scripts first**, a local worker second, and frontier reasoning only when needed.
+- **Mechanical work → deterministic tools or scripts first**, a local worker second, and the leader's own reasoning only when needed.
 
 **Load** (`atlas_load_agent slug=<x>`, or `atlas --json agents load <x>`):
 - Read the complete `instructions` field. Never pipe the output through `head` or `jq`, or filter it to names or skill IDs. Listing or resolving a specialist is discovery, not use.
@@ -39,7 +39,7 @@ A specialist defines **expertise**, a model provides **intelligence**, and the e
 **Worker policy.** Inspect it with `atlas_worker_policy`. Change it only when the user asks, with `atlas_set_worker_policy` (`mode`: `inherit | local_only | fixed_worker | approved_pool | direct_only`; `on_unavailable`: `refuse | ask_leader | direct_leader`). For example, *"use my local model as your worker"* → `mode="fixed_worker", provider="pi-local", model="<id from atlas_list kind=models>", on_unavailable="ask_leader"`.
 - Atlas enforces the policy on every Atlas run and never switches providers or models silently. Only a schedule may choose among several routes, and only those the owner listed and approved.
 - Native harness subagents run outside Atlas, so do not use them in place of an active local or fixed policy.
-- If the worker is unavailable, follow `on_unavailable`; with `ask_leader`, ask the user before doing the work directly in the frontier leader.
+- If the worker is unavailable, follow `on_unavailable`; with `ask_leader`, ask the user before doing the work directly in the leader.
 
 **Attribution.** The MCP gateway already records which harness called it. When using the CLI, pass `--caller <claude|codex|antigravity|pi>` (or set `ATLAS_CALLER`), and `--by <harness>` on handoff updates. Do not invent telemetry Atlas does not record, and do not call shell jobs subagents.
 

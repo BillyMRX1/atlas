@@ -1,6 +1,6 @@
 # Upgrading
 
-An update replaces the program. It does not touch your home: agents, skills, settings and history stay as they are, including agents you copied from the starter set.
+An update replaces the program. It does not touch your home: agents, skills, settings and history stay as they are, including agents you copied from the starter set. If a new version changes a sandbox, Atlas may ask you to approve a check's extra access again.
 
 Before updating, wait for running jobs (`atlas jobs`) and stop the scheduler (`atlas scheduler stop`).
 

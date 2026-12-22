@@ -1,6 +1,6 @@
 # Several homes
 
-One home is enough for most people. Use more than one to keep things fully apart, for example personal work and a client's. Each home has its own agents, skills, projects, providers, approvals, schedules and history. Nothing is shared or inherited.
+One home is enough for most people. Use more than one to keep things fully apart, for example personal work and a client's. Each home has its own agents, skills, projects, providers, approvals, schedules and history, and inherits nothing from another. What they still share is listed [below](#what-homes-share).
 
 ## Create and use a second home
 

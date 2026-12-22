@@ -9,21 +9,27 @@ Atlas assumes that you are honest and that models, project files, web pages and 
 | Deny by default | no provider, project, MCP tool or schedule is allowed until you allow it |
 | Only you widen access | approval needs a code typed in an interactive terminal, or the local web page, which starts only from one. Atlas workers and MCP callers cannot give it. Its limits are [below](#what-an-approval-protects). |
 | You approve what you saw | an approval covers the exact files and content that were shown, and expires |
-| Edits to the project list do not count | from the first `atlas projects set` on (or `atlas projects baseline`), access added by editing `projects.yaml` is refused. A list written by hand before that is trusted as written. |
+| Edits to the project list do not count (see [which edits count](#which-edits-count)) | from the first `atlas projects set` on (or `atlas projects baseline`), access added by editing `projects.yaml` is refused. A list written by hand before that is trusted as written. |
 | Registered folders only | the folder is resolved through links. The innermost registered project decides the access; worker policies and agent lists of all enclosing projects apply too. Work in an outer folder is refused if it would break the rules of an inner one. |
 | Sandboxed local workers | the macOS kernel limits files and allows only the model server on the network |
 | Checks are sandboxed too | code that a worker may have changed runs with no network and a limited view of the disk |
 | No weaker second choice | if the sandbox cannot be used, the run is refused |
-| No silent switch | a direct run uses one provider and model, or stops. A schedule uses only the routes you listed and approved. The model that answered is recorded where the tool reports it; a different one fails scheduled steps and on-demand models |
+| No silent switch | a direct run uses one provider and model, or stops. A schedule uses only the routes you listed and approved. The model that answered is recorded where the tool reports it; [schedules](scheduling.md#which-harness-and-model) and on-demand models check it |
 | Secrets stay out | settings hold references. Values go only to the process that needs them and are masked in stored output. |
 
 ## What an approval protects
 
 Some changes give more access or remove something: registering a folder, letting an agent write, adding an MCP server, loosening a limit, connecting a tool, activating a schedule. Atlas stages them, shows them, and applies them only after you confirm, usually with a short code.
 
+Changes that widen nothing, such as a new read-only agent, a new skill or a schedule that is not activated, ask `y/N` in a terminal. A connected tool or a script can apply them without asking you. They are recorded and backed up like the others.
+
 - **Atlas controls** its own front doors. A worker, an MCP call, or a command without an interactive terminal can stage such a change and is refused when it tries to approve it.
 - **Atlas cannot tell** you from another program that runs under your macOS account and imitates a terminal, or that edits Atlas's own files. The approval is a safeguard against mistakes and overreach, not a lock against software you already trust with your account.
 - **Your part:** if you let a coding tool run any shell command without asking, or control your terminal or screen, you give it what you can do, including this. Let it ask before commands that contain `atlas changes apply`, and read the plan before typing the code.
+
+## Which edits count
+
+Settings are files, and most count as soon as you save them. That includes authorizing a provider in `providers.yaml`, a server in `mcp/registry.yaml`, a check and a command. Atlas ignores or refuses unapproved edits only for wider project access, looser policy limits, changed agents and changed schedules. So do not let a tool write in your Atlas home, and look at the files if one did.
 
 ## What Atlas does not protect
 
@@ -38,7 +44,11 @@ Some changes give more access or remove something: registering a folder, letting
 
 ## Protected places
 
-Atlas refuses workers access to `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`, cloud and container credentials, keychains, and the login files of supported tools, also when they lie inside a registered project. Add your own with `protected_paths` in `config/policy.yaml`. A worker cannot write a project's `.git` folder.
+Atlas closes these places to **local workers and checks**, also when they lie inside a registered project: `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`, cloud and container credentials, keychains, and the login files of Claude Code, Codex and Pi. A local worker cannot write a project's `.git` folder either.
+
+Atlas refuses to start **any** worker in a folder that is, or contains, one of these places. It cannot stop a **cloud worker** from reading them elsewhere on your Mac.
+
+Add your own with `protected_paths` in `config/policy.yaml`.
 
 ## Verification sandboxes
 

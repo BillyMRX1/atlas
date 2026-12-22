@@ -1,23 +1,25 @@
 # Atlas
 
-**Build your own AI workforce.** One customizable platform for your AI agents, skills, tools and workflows, shared by the AI coding assistants on your Mac. Run models locally, connect the providers you already use, and keep every permission in your hands.
+**Build your own AI workforce.** Atlas gives the AI coding tools on your Mac one shared set of agents, skills, tools and workflows, and hands work to a sandboxed local worker or to a cloud tool, as you decide. Use local models, connect the providers you already have, and customize all of it.
+
+For developers who use more than one AI coding tool, or who run models on their own Mac.
 
 *Your models. Your tools. Your rules.*
 
-> **Alpha (0.1.0a1), macOS only.** Expect changes between versions. **No license has been chosen yet:** until there is one, nobody but the owner has permission to use, copy or distribute this code.
+> **Alpha (0.1.0a1), macOS only.** Expect changes between versions. **No license has been chosen yet**, so this repository gives no permission to use, copy or distribute the code. Until there is one, the steps below are for the owner and invited testers.
 
 ## Works with
 
 | | Shares agents, skills and tools with it | Can work as a delegated worker |
 |---|---|---|
-| Claude Code | yes | yes, cloud; off by default, and needs your consent to run without a sandbox |
-| Codex | yes | yes, cloud; off by default |
-| Antigravity | yes | yes, cloud; off by default, and needs your consent to run without a sandbox |
-| Pi | yes | yes, with a model on your Mac; off by default |
+| Claude Code | yes | cloud; built in, not yet tested with the real service; needs your consent to run without a sandbox |
+| Codex | yes | cloud; built in, not yet tested with the real service |
+| Antigravity | built in, not yet tested with a signed-in session | cloud; built in, not yet tested with the real service; needs your consent to run without a sandbox |
+| Pi | yes | yes, with a model on your Mac |
 | OpenCode | yes | no |
 | Anything that runs shell commands | through the `atlas` command | no |
 
-What was tested, and with which versions: [docs/compatibility.md](docs/compatibility.md).
+Every worker is off until you turn it on. What was tested, and with which versions: [docs/compatibility.md](docs/compatibility.md).
 
 ## Why
 
@@ -29,7 +31,7 @@ Each AI tool keeps its own instructions, skills, tool servers and permissions. I
 - **Delegated runs.** Hand a task to a worker you authorized. Local workers run in a macOS sandbox.
 - **Verification.** Run a project's checks in a sandbox, and let a worker repair what fails.
 - **Schedules.** Approved work at set times, on routes you listed.
-- **Staged changes.** You see a change before it is applied, and it is backed up. Wider access needs your approval.
+- **Staged changes.** Changes made through Atlas are recorded and backed up. If one widens access, you see it first and approve it.
 
 Atlas ships with nothing switched on: no provider, project, agent or schedule. It needs no account and has no limits on how many agents, skills or models you add.
 
@@ -37,7 +39,7 @@ Atlas ships with nothing switched on: no provider, project, agent or schedule. I
 
 - **An independent developer** uses the same reviewer agent in Claude Code and Codex.
 - **A local AI enthusiast** sends routine work to a model on their own Mac, with no network access beyond it.
-- **A game developer** has the engine's test run checked in a sandbox after each change.
+- **A game developer** runs the engine's tests in a sandbox with one command, or after a worker's change.
 - **A small team** keeps agents and skills in a shared repository, and each member imports them into their own Atlas.
 
 [docs/customization.md](docs/customization.md) shows how to build each of these.
@@ -94,11 +96,11 @@ This prints a folder with two files to edit: what the agent knows, and what it m
 - **Local:** any server on your Mac with an OpenAI-compatible API, for example llama.cpp's. Workers use it through the Pi command-line tool. You can list several servers.
 - **Cloud:** Atlas starts the Claude Code, Codex or Antigravity command-line tool that you are signed in to. Usage counts toward that account.
 
-Atlas never silently switches providers or models. A direct run uses exactly one, or stops and says why. A scheduled workflow may choose among alternative routes only if you listed and approved them. See [docs/providers.md](docs/providers.md).
+Atlas never silently switches providers or models. A direct run asks for exactly one, or stops and says why; it records which model answered if the tool tells. A scheduled workflow may choose among alternative routes only if you listed and approved them. See [docs/providers.md](docs/providers.md).
 
 ## Security and privacy
 
-Atlas limits what a worker can use, asks you before access widens, and keeps secrets out of its files. It sends no telemetry. It does not protect you from programs that you let run freely under your own account, and cloud workers send what they read to their provider. Read the [security model](docs/security-model.md) before you give a worker write access.
+Atlas limits what a worker can use, asks you before a change made through it widens access, stores references instead of keys, and masks common secret formats in stored output. It sends no telemetry. It does not protect you from programs that you let run freely under your own account, and cloud workers send what they read to their provider. Read the [security model](docs/security-model.md) before you give a worker write access.
 
 ## Words used here
 

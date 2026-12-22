@@ -32,7 +32,7 @@ Each tool states its `effect` and its `default_access`:
 | `deny` | refused |
 | `read_only` or `allow` | may be called, in a session without `--agent` too |
 
-So a tool that you register without `default_access` stays closed. A tool with `effect: execute` is never opened this way.
+So a tool that you register without `default_access` stays closed. A tool with `effect: execute` is never opened this way, nor is one whose name suggests that it runs other tools or commands, such as `batch` or `shell`, unless you state `composite: false` for it. A server's name cannot contain `_`.
 
 A session started with `atlas-mcp --agent <slug>` is limited further, to what that agent was granted. For the server above, the agent's `profile.yaml` needs:
 

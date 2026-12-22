@@ -7,7 +7,7 @@
 | macOS with `/usr/bin/sandbox-exec` | everything. Tested on macOS 27 on Apple silicon. Intel Macs and older versions are untested. |
 | [uv](https://docs.astral.sh/uv/) | installing. It also provides Python 3.12 or later. |
 | git | project status, and installing from a repository |
-| Claude Code, Codex, Antigravity or Pi | optional: connecting that tool, or using it as a worker |
+| Claude Code, Codex, Antigravity, Pi or OpenCode | optional: connecting that tool, or using it as a worker |
 | [OpenUsage](https://github.com/robinebers/openusage) | optional: subscription quota readings. Without it, quota counts as unknown. |
 
 ## Option 1: as a package

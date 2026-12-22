@@ -16,7 +16,7 @@ Start with `atlas doctor`. For the scheduler, use `atlas scheduler doctor`. Erro
 | `model_required` | a local provider needs a model | add `--model`, or set `default_model` |
 | `workspace_unauthorized` | the folder is not registered, or holds a stricter project | `atlas projects list`, `atlas projects set` |
 | `worker_policy_denied` | a session or project policy forbids this worker | `atlas worker-policy show`, `atlas projects list` |
-| `agent_scope_denied` | this agent may not work in this project | `atlas projects set <id> --agent <slug> …` |
+| `agent_scope_denied` | this agent may not work in this project | `atlas projects set <id> --agent <slug> --reason …`. This replaces the list, so name every agent that may work there. Or change `scope` in the agent's profile |
 | `resource_held`, `resource_busy`, `concurrency_limit` | something else is using it | `atlas resources status`; try later |
 | `not_a_release` | a source checkout cannot be connected to a harness | install Atlas: [installation.md](installation.md) |
 | an agent is `modified` | its files were edited directly | `atlas agents create <slug> --from-agent <slug>`, then `apply` |

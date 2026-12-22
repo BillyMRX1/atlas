@@ -28,20 +28,22 @@ atlas projects history website
 atlas projects remove website --reason "finished"
 ```
 
-A registered folder inside another one has its own access, which can be stricter or, if you approve it, wider than the outer one. Worker policies and agent lists of all enclosing projects always apply. A run or check started in the outer folder cannot get around the rules of an inner one: a run is refused, and a check cannot read it. `--agent <slug>` (repeatable) limits which agents may work there. Once the first project is approved this way, access that someone widens by editing the file directly is refused. If you wrote projects into the file by hand first, approve it as it is with `atlas projects baseline`; until then the file itself counts.
+A registered folder inside another one has its own access, which can be stricter or, if you approve it, wider than the outer one. Worker policies and agent lists of all enclosing projects always apply. A run or check started in the outer folder cannot get around the rules of an inner one: a run is refused, and a check cannot read it. `--agent <slug>` (repeatable) limits which agents may work there, and replaces the earlier list. To take a worker or agent limit off again, remove the project and register it anew. Once the first project is approved this way, access that someone widens by editing the file directly is refused. If you wrote projects into the file by hand first, approve it as it is with `atlas projects baseline`; until then the file itself counts.
 
 ## Limits
 
 `atlas policy show` prints the limits in force. A stricter value in your `config/policy.yaml` applies at once. A looser one is ignored until you run `atlas policy approve`, which approves exactly that version of the file. `protected_paths` can only grow.
 
-| Limit | Shipped value |
-|---|---|
-| `default_tool_access` | `deny` |
-| `max_timeout_seconds` | 1800 |
-| `max_delegation_depth` | 1 (a worker cannot start workers) |
-| `max_concurrency` | 2 (an agent's own `execution.max_concurrency` can be lower) |
-| `allow_unsandboxed_cloud_runs` | `false` |
-| `approval_expiry_minutes` | 60 |
+| Limit | Shipped value | Highest value you can approve |
+|---|---|---|
+| `default_tool_access` | `deny` | |
+| `max_timeout_seconds` | 1800 | 3600 |
+| `max_delegation_depth` | 1 (a worker cannot start workers) | 3 |
+| `max_concurrency` | 2 (an agent's own `execution.max_concurrency` can be lower) | 8 |
+| `allow_unsandboxed_cloud_runs` | `false` | `true` |
+| `approval_expiry_minutes` | 60 | 1440 |
+
+These protect your machine. There is no limit on the number of agents, skills, models, projects or schedules.
 
 ## Who does the work
 
@@ -61,7 +63,7 @@ atlas --caller claude worker-policy show
 atlas --caller claude worker-policy clear
 ```
 
-A session policy belongs to one caller and stays until you clear it, also after that session ends. A project's policy (`atlas projects set … --worker` or `--local-only`) is a hard limit that nothing in a session can widen. `--on-unavailable` says what happens when the worker is not available: `refuse` (default), `ask_leader` or `direct_leader`. None of them picks another provider.
+A session policy belongs to one caller and stays until it is cleared, also after that session ends. It is a default, not a guard: the connected tool can change it, or name another worker for one task. A project's policy (`atlas projects set … --worker` or `--local-only`) is a hard limit that nothing in a session can widen. `--on-unavailable` says what happens when the worker is not available: `refuse` (default), `ask_leader` or `direct_leader`. None of them picks another provider.
 
 Check a decision without starting anything: `atlas resolve --agent code-reviewer --cwd ~/code/website`.
 

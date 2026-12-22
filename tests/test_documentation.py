@@ -71,3 +71,24 @@ ABSOLUTE = re.compile(r"enterprise-ready|completely secure|zero risk|universal c
 
 def test_no_claims_that_cannot_be_kept():
     assert [p.name for p in PAGES if ABSOLUTE.search(p.read_text())] == []
+
+
+def _anchor(heading: str) -> str:
+    return re.sub(r"[^\w\- ]", "", heading.strip().lower().replace("`", "")).replace(" ", "-")
+
+
+def test_links_to_headings_exist():
+    for page in PAGES:
+        for target, anchor in re.findall(r"\]\((?!https?:)([^)#]*)#([^)]+)\)", page.read_text()):
+            text = ((page.parent / target) if target else page).read_text()
+            assert anchor in {_anchor(h) for h in re.findall(r"^#+ (.+)$", text, re.M)}, f"{page.name}: {target}#{anchor}"
+
+
+def test_documented_limits_match_the_schema_and_defaults():
+    import json
+    text = (REPO / "docs" / "configuration.md").read_text()
+    shipped = yaml.safe_load((REPO / "defaults" / "policy.yaml").read_text())
+    top = json.loads((REPO / "schemas" / "policy.schema.json").read_text())["properties"]
+    for name in ("max_timeout_seconds", "max_delegation_depth", "max_concurrency", "approval_expiry_minutes"):
+        row = re.search(rf"^\| `{name}` \| (\d+)[^|]*\| (\d+) \|", text, re.M)
+        assert (int(row[1]), int(row[2])) == (shipped[name], top[name]["maximum"]), name

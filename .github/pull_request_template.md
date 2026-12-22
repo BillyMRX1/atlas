@@ -1,3 +1,4 @@
+<!-- As long as there is no LICENSE file, please open an issue instead: see CONTRIBUTING.md -->
 **What changes, and why**
 
 **How it was tested**

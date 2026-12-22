@@ -6,7 +6,7 @@ First version prepared for the public.
 
 ### Added
 
-- Shared agents, skills and MCP tools for Claude Code, Codex, Antigravity, Pi and OpenCode.
+- Shared agents, skills and MCP tools for Claude Code, Codex, Antigravity, Pi and OpenCode. What was tested: `docs/compatibility.md`.
 - Delegated runs with worker policies, project permissions and a macOS sandbox for local workers.
 - Sandboxed verification and an optional repair loop.
 - Scheduler with approvals, resource limits, quota limits and an inbox.

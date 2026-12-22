@@ -88,6 +88,8 @@ atlas agents load release-manager
 
 ### 4. A project and its check
 
+The next command writes a new `verify_profiles.yaml`. **If you already have one with your own checks**, for example from the quickstart, add the profile to it by hand instead.
+
 ```sh
 atlas projects set shop --path ~/atlas-tour/shop --access read_only --reason "the tour"
 cat > ~/.atlas/config/verify_profiles.yaml <<'EOF'
@@ -106,11 +108,11 @@ EOF
 atlas verify shop-version --cwd ~/atlas-tour/shop
 ```
 
-The result is `passed`. Atlas fills in names in braces, such as `{project}`, so a command cannot contain other braces; put longer code in a script. If you already have a `verify_profiles.yaml`, add the profile to it instead of replacing the file.
+The result is `passed`. Atlas fills in names in braces, such as `{project}`, so a command cannot contain other braces; put longer code in a script.
 
 ### 5. A schedule
 
-A schedule runs commands you registered, never a free command line.
+A schedule runs commands you registered, never a free command line. As before, this writes a new `commands.yaml`; add the entry by hand if you have one.
 
 ```sh
 cat > ~/.atlas/config/commands.yaml <<'EOF'
@@ -159,7 +161,7 @@ atlas agents delete release-manager
 atlas skills delete version-check
 ```
 
-Then delete `~/atlas-tour`.
+Then delete `~/atlas-tour`. What stays is the check, the registered command and the starter skill `write-release-notes`; remove them if you do not want them.
 
 ## How do I …
 
