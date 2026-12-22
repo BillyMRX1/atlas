@@ -588,6 +588,7 @@ def doctor(paths: AtlasPaths) -> list[dict]:
         desired = _desired(paths, good, {hid: set(COMPONENTS)}, warnings)
         comps: dict[str, dict] = {}
         last_change = None
+        connected = any(hid in r["harnesses"] for r in own.values())
         for comp in COMPONENTS:
             if not _supported(a, comp):
                 comps[comp] = {"status": "unsupported"}
@@ -608,7 +609,7 @@ def doctor(paths: AtlasPaths) -> list[dict]:
                         if cur != ddig:
                             issues.append({"component": comp, "path": str(e.path), "message":
                                            f"'{e.key}' is out of date", "fix": f"run `{paths.command('sync')}`"})
-                    elif st == "not_installed" and comp == "skills" and e.key != "atlas":
+                    elif st == "not_installed" and comp == "skills" and e.key != "atlas" and connected:
                         issues.append({"component": comp, "path": str(e.path), "message":
                                        f"skill '{e.key}' not linked yet", "fix": f"run `{paths.command('sync')}`"})
                 if rec:
@@ -627,7 +628,7 @@ def doctor(paths: AtlasPaths) -> list[dict]:
             if worst is None:
                 worst = "installed" if any_owned_ok else "not_installed"
             comps[comp] = {"status": worst, "items": items}
-        configured = any(hid in r["harnesses"] for r in own.values())
+        configured = connected
         v = ver.get(hid) if isinstance(ver.get(hid), dict) else None
         verified = v is not None
         reload_required = None

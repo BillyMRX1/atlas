@@ -629,3 +629,14 @@ def test_commands_shown_to_the_owner_name_a_custom_home(env):
     from atlas_core.paths import AtlasPaths
     assert AtlasPaths(root=env.home / ".atlas", home=env.home).command("changes apply x") == "atlas changes apply x"
     assert AtlasPaths(root=env.home / "my home", home=env.home).command("init") == f"atlas --home '{env.home}/my home' init"
+
+
+def test_a_tool_that_was_never_connected_has_nothing_to_fix(env):
+    d = env.root / "skills" / "global" / "my-skill"
+    d.mkdir(parents=True)
+    (d / "SKILL.md").write_text("---\nname: my-skill\ndescription: Use when testing.\n---\n\nText.\n")
+    assert not [i for h in harness.doctor(env) for i in h["issues"]]
+    plan = harness.plan_install(env, ["pi"], components=["mcp"])
+    changes.apply(env, plan["id"], channel="cli-tty")
+    said = {h["id"]: [i["message"] for i in h["issues"]] for h in harness.doctor(env)}
+    assert any("not linked yet" in m for m in said["pi"]) and not said["claude"]
