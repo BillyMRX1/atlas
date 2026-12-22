@@ -27,6 +27,15 @@ FAKE = textwrap.dedent('''\
         mode = json.load(open(os.path.join(here, "mode.json"))).get(name, "ok")
     except OSError:
         mode = "leak_key" if name == "pi" else "ok"
+    if name == "codex" and sys.argv[-3:] == ["mcp", "list", "--json"]:      # answers like the real one: servers from a file, minus those switched off
+        if mode == "no_list":
+            sys.exit("unknown command")
+        try:
+            names = json.load(open(os.path.join(here, "codex-servers.json")))
+        except OSError:
+            names = []
+        print(json.dumps([{{"name": n, "enabled": f"mcp_servers.{{n}}.enabled=false" not in sys.argv or n == "stubborn"}} for n in names]))
+        sys.exit(0)
     data = "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.read()
     probe = {{}}
     if name == "pi":
@@ -662,21 +671,24 @@ def test_pi_install_folder(program, folder):
     assert runner()._pi_install(Path(program)) == Path(folder)
 
 
-def test_a_codex_worker_gets_none_of_the_users_mcp_servers(env, monkeypatch, tmp_path):
+def test_a_codex_worker_gets_none_of_the_users_mcp_servers(env):
     """Codex hides the worker's environment from its MCP servers, so the Atlas gateway there would serve a worker as if it were the user."""
-    ch = tmp_path / "codex home"
-    ch.mkdir()
-    monkeypatch.setenv("CODEX_HOME", str(ch))
     go = lambda: api().run(None, "x", cwd=str(env.proj), caller="codex")
+    given = lambda: (lambda argv: [argv[i + 1] for i, a in enumerate(argv) if a == "-c"])(last_call(env, "codex")["argv"])
+    extras = ["features.plugins=false", "features.apps=false"]
     go()
-    assert not [a for a in last_call(env, "codex")["argv"] if "mcp_servers" in a]
-    (ch / "config.toml").write_text('[mcp_servers.atlas]\ncommand = "atlas-mcp"\n[mcp_servers.my-issues]\ncommand = "x"\n')
+    assert given() == extras
+    (env.fb / "codex-servers.json").write_text('["atlas", "my-issues"]')
     go()
-    argv = last_call(env, "codex")["argv"]
-    assert [argv[i + 1] for i, a in enumerate(argv) if a == "-c"] == ["mcp_servers.atlas.enabled=false", "mcp_servers.my-issues.enabled=false"]
-    for bad in ("not = [toml", '[mcp_servers."a.b"]\ncommand = "x"\n'):
-        (env.fb / "call-codex.json").unlink(missing_ok=True)
-        (ch / "config.toml").write_text(bad)
-        with pytest.raises(Exception) as e:
-            go()
-        assert code_of(e) == "provider_unavailable" and not (env.fb / "call-codex.json").exists()
+    assert given() == [*extras, "mcp_servers.atlas.enabled=false", "mcp_servers.my-issues.enabled=false"]
+    jobs = len(list(env.paths.jobs.glob("j_*")))
+    (env.fb / "call-codex.json").unlink()
+    (env.fb / "codex-servers.json").write_text('["atlas", "stubborn"]')
+    with pytest.raises(Exception) as e:
+        go()
+    assert code_of(e) == "isolation_unavailable" and "stubborn" in str(e.value)
+    set_mode(env, codex="no_list")
+    with pytest.raises(Exception) as e:
+        go()
+    assert code_of(e) == "isolation_unavailable" and "unknown command" in str(e.value)
+    assert not (env.fb / "call-codex.json").exists() and len(list(env.paths.jobs.glob("j_*"))) == jobs

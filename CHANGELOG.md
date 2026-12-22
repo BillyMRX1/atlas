@@ -21,7 +21,7 @@ First version prepared for the public.
 
 ### Fixed before the first release
 
-- Codex workers got the MCP servers from your Codex settings, the Atlas gateway among them, and could have started further workers through it. They now get none.
+- Codex workers got the MCP servers, plugins and connectors from your Codex settings. The Atlas gateway among them could have been used to start further workers. They are now switched off for workers, and a run is refused if that fails.
 - Connected tools always opened `~/.atlas`, even if they were connected from another home. Entries now name their home. If you tried an earlier build, run `atlas sync --apply`.
 
 ### Known limits

@@ -634,7 +634,7 @@ def plan_restore(paths: AtlasPaths, backup_id: str) -> dict:
     if not man:
         raise ChangeError(f"unknown backup {backup_id}")
     if "after" not in man:
-        raise RecoveryRequired("backup has no committed change; use atlas changes recover for an interrupted apply")
+        raise RecoveryRequired(f"backup has no committed change; use {paths.command('changes recover')} for an interrupted apply")
     after = man.get("after", {})
     after_modes = man.get("after_modes", {})
     ops: list[Op] = []

@@ -616,12 +616,14 @@ def test_the_home_argument_wins_and_is_never_guessed(tmp_path, program):
         return subprocess.run([sys.executable, "-P", "-m", f"atlas_core.{program if args[0] != 'init!' else 'cli'}", *[a for a in args if a != "init!"]],
                               env={"PATH": "/usr/bin:/bin", "HOME": str(user), "PYTHONPATH": str(core), **env_}, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
     named = tmp_path / HOMES[1]
+    (tmp_path / "two\nlines").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "two\nlines")
     assert run("init!", "init").returncode == 0 and run("init!", "--home", str(named), "init").returncode == 0
     if program == "cli":
         r = run("--home", str(named), "--json", "status", ATLAS_HOME=str(user / ".atlas"))
         assert json.loads(r.stdout)["atlas_root"] == str(named)
     for bad, why in (("relative/home", "absolute"), ("", "absolute"), ("~no-such-user/x", "--home"), (str(tmp_path / "a`b"), "backtick"),
-                     (str(tmp_path / "a\nb"), "control character"), (str(tmp_path / "missing"), "no Atlas home")):
+                     (str(tmp_path / "a\nb"), "control character"), (str(tmp_path / "<!-- atlas:end -->"), "<!--"), (str(tmp_path / "link"), "control character"), (str(tmp_path / "missing"), "no Atlas home")):
         r = run(f"--home={bad}", *(["status"] if program == "cli" else []), ATLAS_HOME=str(named))
         assert r.returncode == 2 and why in r.stderr and not (tmp_path / "missing").exists(), r.stderr
 
@@ -659,6 +661,8 @@ def test_following_a_printed_command_changes_the_home_it_came_from(tmp_path):
     out += r.stdout
     shown = re.findall(r"atlas (?:--home '[^']+' )?(?:agents|starter|projects|doctor|sync)\b", out)
     assert len(shown) >= 5 and all(f"--home '{named}'" in s for s in shown), shown
+    again = run("--home", str(named), "agents", "create", "my-agent", "--name", "My Agent", "--description", "Does one thing for a test.")
+    assert f"--home '{named}' agents discard my-agent" in again.stderr
     argv = shlex.split(re.search(r"Next: atlas (.*?)   ", r.stdout)[1])
     assert run(*argv).returncode == 0
     state = lambda *h: json.loads(run(*h, "--json", "agents", "list").stdout)[0]["status"]
@@ -679,3 +683,12 @@ def test_letter_case_of_the_home_does_not_change_the_entries(env, monkeypatch):
 def test_a_placeholder_in_the_home_path_is_not_filled_in(env):
     odd = dataclasses.replace(env, root=env.root.parent / "{{harness}}")
     assert "{{harness}}'" in harness._render_block(odd, "codex")
+
+
+def test_no_message_shows_a_command_that_may_reach_another_home():
+    """A command that changes something is shown through `paths.command` or `hint`, never written out."""
+    core = Path(harness.__file__).resolve().parent
+    verbs = r"(agents (create|apply|discard|delete)|changes (apply|discard|recover)|sync|projects (set|remove|baseline)|policy approve|skills (disable|delete)|starter (add|list)|scheduler start|runtime activate|install \{|uninstall \{)"
+    found = [f"{f.name}: {ln.strip()[:120]}" for f in core.rglob("*.py") for ln in f.read_text().splitlines()
+             if re.search(r"(raise|say\(|out\(|_fail\(|add\(|\"fix\"|return \(?f?\").*\batlas " + verbs, ln)]
+    assert found == []

@@ -36,9 +36,13 @@ def _absolute(name: str, folder: str) -> Path:
         raise PathError(f"{name}: {e}") from None
     if not folder or not p.is_absolute():
         raise PathError(f"{name} must be an absolute path, not {folder!r}: a relative one would mean another folder in every directory")
-    if any(ord(c) < 32 or ord(c) == 127 or c == "`" for c in folder):
-        raise PathError(f"{name} contains a control character or a backtick, which cannot be written safely into other tools' settings")
+    _printable(name, folder)
     return p
+
+
+def _printable(name: str, folder: str) -> None:
+    if any(ord(c) < 32 or ord(c) == 127 or c == "`" for c in folder) or "<!--" in folder:
+        raise PathError(f"{name} contains a control character, a backtick or '<!--', which cannot be written safely into other tools' settings")
 
 
 class PathError(ValueError):
@@ -59,6 +63,7 @@ class AtlasPaths:
         home = Path(os.environ.get("ATLAS_TARGET_HOME") or Path.home()).expanduser().resolve()
         root = Path(os.environ.get("ATLAS_HOME") or home / DEFAULT_HOME).expanduser().resolve()
         a, b = canonical(root), canonical(REPO_ROOT)          # on-disk spelling: macOS ignores letter case
+        _printable("the Atlas home", str(a))                  # a link may lead to a folder with an unusable name
         if PACKAGED:                                          # the whole package and its environment are the program
             own = (canonical(REPO_ROOT.parent), canonical(Path(sys.prefix)))
             b = next((o for o in own if is_within(a, o)), b)

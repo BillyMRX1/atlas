@@ -30,7 +30,7 @@ Before you authorize a cloud provider, know that:
 
 - the task text, and any file the worker reads, goes to that company;
 - Codex's read-only sandbox stops writes, but does **not** stop it reading files outside the project;
-- Claude and Codex workers get none of the MCP servers from your own settings of those tools. An Antigravity worker may load them;
+- Claude and Codex workers get none of the MCP servers, plugins or connectors that you set up in those tools. For Codex, Atlas asks it before each run and refuses the run if one is left. An Antigravity worker may load them;
 - `claude` and `antigravity` have no sandbox that Atlas can rely on, so runs are refused. You can accept that with `allow_unsandboxed_cloud_runs: true` in `config/policy.yaml` and `atlas policy approve`. Loading agents into a session is not affected.
 
 To choose a cloud model with `--model`, list it first under `models:` of that provider, as `- id: <name>`. Without `--model`, the tool uses its own setting.

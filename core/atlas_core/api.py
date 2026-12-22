@@ -228,7 +228,7 @@ def stage_skill_delete(skill_id: str) -> dict:
         raise AtlasError(f"no skill '{skill_id}'", "not_found")
     d = p.global_skills / skill_id
     if s["kind"] != "global" or not d.is_dir():
-        raise AtlasError(f"'{skill_id}' ships with Atlas; use `atlas skills disable`", "invalid")
+        raise AtlasError(f"'{skill_id}' ships with Atlas; use `{P().command('skills disable ' + skill_id)}`", "invalid")
     users = [a["slug"] for a in _agents.list_agents(p) if skill_id in (a.get("skills") or [])]
     ops = [Op("delete", str(d), base=digest_path(d), note="remove skill (backed up)")]
     f = p.config / "skills.yaml"

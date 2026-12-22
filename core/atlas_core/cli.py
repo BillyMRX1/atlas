@@ -201,7 +201,7 @@ def cmd_agents(a):
             return out(rows)
         if not rows:
             say("No specialist agents in this home yet.\n"
-                  "Create one: atlas agents create <slug> --name ... --description ...")
+                  f"Create one: {hint('agents create <slug> --name ... --description ...')}")
             return
         say(table(rows, ["slug", "status", "version", "name", "reason"]))
     elif sub == "show":
@@ -407,7 +407,7 @@ def cmd_runtime(a):
         if a.sub == "install":
             r = release.install(p, Path(a.repo).expanduser().resolve(), a.ref)
             r.pop("files", None)
-            return out(r, f"Installed {r['id']} (not active). Next: atlas runtime activate {r['id']}")
+            return out(r, f"Installed {r['id']} (not active). Next: {hint('runtime activate ' + r['id'])}")
         if a.sub == "activate":
             owner("Activate release", a.id)
             r = release.activate(p, a.id)
@@ -428,7 +428,7 @@ def cmd_policy(a):
     r = api.policy_status()
     out(r if JSON else r["effective"])
     if r["ignored_loosenings"] and not JSON:
-        say(f"IGNORED, looser than the shipped limits and not approved: {', '.join(r['ignored_loosenings'])}. Approve with: atlas policy approve")
+        say(f"IGNORED, looser than the shipped limits and not approved: {', '.join(r['ignored_loosenings'])}. Approve with: {hint('policy approve')}")
 
 
 def cmd_projects(a):
@@ -489,7 +489,7 @@ def cmd_run(a):
             say("--- result (compact) ---")
             say(r["compact"])
         if r.get("handle"):
-            say(f"full output: atlas result {r['handle']}" + ("  (truncated above)" if r.get("truncated") else ""))
+            say(f"full output: {hint('result ' + r['handle'])}" + ("  (truncated above)" if r.get("truncated") else ""))
     elif r:
         say("--- result ---")
         say(r)
@@ -586,7 +586,7 @@ def cmd_activity(a):
 
 def cmd_gui(a):
     if not is_tty():
-        raise AtlasError("the web page can approve changes, so start it yourself in an interactive terminal: atlas gui", "approval_required")
+        raise AtlasError(f"the web page can approve changes, so start it yourself in an interactive terminal: {hint('gui')}", "approval_required")
     from . import gui_server  # optional component
     gui_server.serve(port=a.port, open_browser=not a.no_browser)
 

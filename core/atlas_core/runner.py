@@ -25,7 +25,6 @@ import subprocess
 import sys
 import threading
 import time
-import tomllib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -375,24 +374,32 @@ def _build_claude(bin_: str, *, model, write, fs, instructions, job_dir: Path, c
     return argv, True        # prompt on stdin
 
 
-def _codex_without_mcp() -> list[str]:
-    """Codex workers get none of the user's MCP servers, like the other workers. Codex starts servers without the worker's
-    environment, so the Atlas gateway among them could not tell that a worker is calling."""
-    f = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "config.toml"
+CODEX_NO_EXTRAS = ["-c", "features.plugins=false", "-c", "features.apps=false"]
+
+
+def _codex_isolation(bin_: str, cwd, env: dict) -> list[str]:
+    """Options that keep the user's MCP servers, plugins and account connectors from a Codex worker, as for the other workers.
+    Codex starts servers without the worker's environment, so the Atlas gateway among them could not tell that a worker calls.
+    Codex itself is asked, in the worker's folder, because servers can come from several settings files; and asked again afterwards."""
+    def enabled(options: list[str]) -> list[str]:
+        r = subprocess.run([bin_, *options, "mcp", "list", "--json"], cwd=str(cwd), env=env, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=20)
+        if r.returncode:
+            raise ValueError((r.stderr.strip().splitlines() or ["no reason given"])[0][:200])
+        return [s["name"] for s in json.loads(r.stdout) if s.get("enabled", True)]
     try:
-        names = list(tomllib.loads(f.read_text(encoding="utf-8")).get("mcp_servers") or {})
-    except FileNotFoundError:
-        return []
-    except (OSError, ValueError, AttributeError) as e:
-        _fail(f"cannot read {f}, so its MCP servers cannot be kept from the worker: {type(e).__name__}", "provider_unavailable")
-    if odd := [n for n in names if not re.fullmatch(r"[A-Za-z0-9_-]+", n)]:
-        _fail(f"cannot keep the MCP server {odd[0]!r} in {f} from the worker; rename it", "provider_unavailable")
-    return [x for n in names for x in ("-c", f"mcp_servers.{n}.enabled=false")]
+        options = CODEX_NO_EXTRAS + [x for n in enabled(CODEX_NO_EXTRAS) for x in ("-c", f"mcp_servers.{n}.enabled=false")]
+        left = enabled(options) if len(options) > len(CODEX_NO_EXTRAS) else []
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as e:
+        _fail(f"cannot find out which MCP servers Codex would give the worker: {e}", "isolation_unavailable")
+    if left:
+        _fail(f"cannot keep these MCP servers of your Codex settings from the worker: {', '.join(left)}", "isolation_unavailable")
+    return options
 
 
-def _build_codex(bin_: str, *, model, write, fs, instructions, job_dir: Path, cwd) -> tuple[list, bool]:
+def _build_codex(bin_: str, *, model, write, fs, instructions, job_dir: Path, cwd, isolation=None) -> tuple[list, bool]:
     argv = [bin_, "exec", "--json", "--color", "never", "-s", "workspace-write" if write else "read-only",
-            "-C", str(cwd), "--skip-git-repo-check", "--ephemeral", *_codex_without_mcp()]
+            "-C", str(cwd), "--skip-git-repo-check", "--ephemeral", *(isolation or [])]
     if model:
         argv += ["-m", model]
     argv.append("-")         # read the prompt from stdin
@@ -1106,6 +1113,13 @@ def start(paths: AtlasPaths, agent: str | None = None, task: str = "", cwd: str 
             key = _read_secret(paths, ref)
             extra_env[PI_KEY_ENV] = key
             secret_values.append(key)
+    isolation = None
+    if executor == "codex":
+        from .api import AtlasError
+        try:
+            isolation = _codex_isolation(bin_, cwdp, _child_env(executor, depth, ""))
+        except AtlasError as e:
+            _refuse(paths, e.code, str(e), **ctx)
     # 8. concurrency slot
     cap = min(int(ex.get("max_concurrency", 1)), int(pol["max_concurrency"]),
               prov.get("max_concurrent_runs") or (1 if prov.get("locality") == "local" else 10**6))   # a local server: one worker at a time unless configured
@@ -1141,7 +1155,7 @@ def start(paths: AtlasPaths, agent: str | None = None, task: str = "", cwd: str 
             argv, use_stdin = _build_claude(bin_, **kw)
         elif executor == "codex":
             kw["instructions"] = ""
-            argv, use_stdin = _build_codex(bin_, **kw)
+            argv, use_stdin = _build_codex(bin_, isolation=isolation, **kw)
             if instructions:
                 prompt = f"{instructions}\n\n---\n\n{prompt}"
         elif executor == "antigravity":
