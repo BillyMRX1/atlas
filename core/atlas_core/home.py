@@ -35,7 +35,7 @@ def require(paths: AtlasPaths) -> dict:
     """Every operation except `init` starts here. There is no fallback to the code folder."""
     rec = info(paths)
     if rec is None:
-        _fail(f"no Atlas home at {paths.root}; create one with `atlas init`",
+        _fail(f"no Atlas home at {paths.root}; create one with `{paths.command('init')}`",
               "not_initialized")
     v = rec.get("home_schema")
     if not isinstance(v, int) or v > HOME_SCHEMA:

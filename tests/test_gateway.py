@@ -572,7 +572,9 @@ def test_stdio_launch_through_bin_shim(gw_env):
     assert os.access(shim, os.X_OK)
 
     async def go():
-        t = StdioTransport(command=str(shim), args=["--caller", CALLER], env=env, cwd=str(gw_env.tmp),
+        # as a harness starts it: no ATLAS_HOME, only the home named in the registration
+        bare = {k: v for k, v in env.items() if k != "ATLAS_HOME"}
+        t = StdioTransport(command=str(shim), args=["--caller", CALLER, "--home", str(gw_env.paths.root)], env=bare, cwd=str(gw_env.tmp),
                            keep_alive=False)
         async with Client(t) as c:
             assert {x.name for x in await c.list_tools()} == META

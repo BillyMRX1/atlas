@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import fcntl
 import os
+import shlex
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,6 +22,13 @@ _BUNDLED = Path(__file__).resolve().parent / "_dist"      # an installed package
 PACKAGED = _BUNDLED.is_dir()
 REPO_ROOT = _BUNDLED if PACKAGED else Path(__file__).resolve().parents[2]
 DEFAULT_HOME = ".atlas"
+
+
+def use_home(folder: str) -> None:
+    """`--home` of both programs: it wins over ATLAS_HOME, and everything this process starts inherits it."""
+    if not Path(folder).expanduser().is_absolute():
+        raise PathError(f"--home must be an absolute path, not {folder!r}")
+    os.environ["ATLAS_HOME"] = str(Path(folder).expanduser())
 
 
 class PathError(ValueError):
@@ -47,6 +55,11 @@ class AtlasPaths:
         if is_within(a, b) or is_within(b, a):
             raise PathError(f"the Atlas home ({root}) and the Atlas code ({REPO_ROOT}) must be separate folders")
         return cls(root=root, home=home)
+
+    def command(self, rest: str) -> str:
+        """The `atlas …` command to show a person. A home other than the standard one is named in it: the terminal
+        where it is typed may not have ATLAS_HOME."""
+        return ("atlas " if self.root == self.home / DEFAULT_HOME else f"atlas --home {shlex.quote(str(self.root))} ") + rest
 
     # shipped with the code
     @property

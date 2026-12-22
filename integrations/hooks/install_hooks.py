@@ -16,6 +16,7 @@ import argparse
 import difflib
 import json
 import os
+import shlex
 import shutil
 import sys
 from datetime import datetime, timezone
@@ -38,7 +39,8 @@ TARGETS = {
 
 
 def command(harness: str) -> str:
-    return f"'{PY}' -I '{SCRIPT}' hook --harness {harness}"
+    # names the home: the harness does not have the ATLAS_HOME of this terminal
+    return f"/usr/bin/env ATLAS_HOME={shlex.quote(str(ATLAS_HOME))} {shlex.quote(str(PY))} -I {shlex.quote(str(SCRIPT))} hook --harness {harness}"
 
 
 def is_ours(group: dict) -> bool:

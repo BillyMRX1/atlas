@@ -200,20 +200,22 @@ def _mcp_command(paths: AtlasPaths) -> str:
     return str(paths.program("atlas-mcp"))
 
 
-def _mcp_args(hid: str) -> list[str]:
-    return ["--caller", hid]
+def _mcp_args(paths: AtlasPaths, hid: str) -> list[str]:
+    """Always names the home: a harness that starts later does not have the ATLAS_HOME of the terminal that
+    registered it, and would open the standard home instead."""
+    return ["--caller", hid, "--home", str(paths.root)]
 
 
 def _json_entry(paths: AtlasPaths, hid: str) -> dict:
     if hid in _OPENCODE_STYLE:
-        return {"type": "local", "command": [_mcp_command(paths), *_mcp_args(hid)], "enabled": True}
-    return {"command": _mcp_command(paths), "args": _mcp_args(hid)}
+        return {"type": "local", "command": [_mcp_command(paths), *_mcp_args(paths, hid)], "enabled": True}
+    return {"command": _mcp_command(paths), "args": _mcp_args(paths, hid)}
 
 
 def _render_block(paths: AtlasPaths, hid: str) -> str:
     f = paths.adapters.parent / "bootstrap.md"
     body = f.read_text() if f.is_file() else "## Atlas\nUse the `atlas` skill or MCP server."
-    body = body.replace("{{atlas_root}}", str(paths.launch_root)).replace("{{atlas_cli}}", shlex.quote(str(paths.program("atlas")))).replace("{{harness}}", hid).strip("\n")
+    body = body.replace("{{atlas_root}}", str(paths.launch_root)).replace("{{atlas_cli}}", f"{shlex.quote(str(paths.program('atlas')))} --home {shlex.quote(str(paths.root))}").replace("{{harness}}", hid).strip("\n")
     return f"{BEGIN}\n{body}\n{END}"
 
 
@@ -255,7 +257,7 @@ def _desired(paths: AtlasPaths, adapters: dict, selection: dict[str, set[str]],
             key = f"{m.get('json_key', 'mcpServers')}.{SERVER_NAME}"
             if m["method"] == "cli":
                 add(Entry("mcp", "cli_entry", cfg, key,
-                          {"command": _mcp_command(paths), "args": _mcp_args(hid)}, [hid], a))
+                          {"command": _mcp_command(paths), "args": _mcp_args(paths, hid)}, [hid], a))
             elif m["method"] == "json_merge":
                 add(Entry("mcp", "json_entry", cfg, key, _json_entry(paths, hid), [hid], a))
         if "instructions" in comps and _supported(a, "instructions"):

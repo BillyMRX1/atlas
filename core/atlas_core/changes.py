@@ -531,7 +531,7 @@ def apply(paths: AtlasPaths, change_id: str, *, channel: str, reviewed_id: str |
         if plan["approval_reasons"] and channel not in OWNER_CHANNELS:
             raise ApprovalRequired(
                 "owner approval required (" + "; ".join(plan["approval_reasons"]) +
-                f"). Review and apply in a terminal: atlas changes apply {change_id}  — or in the GUI.")
+                f"). Review and apply in a terminal: {paths.command('changes apply ' + change_id)}  — or in the GUI.")
         extra = [Path(r) for r in plan.get("extra_roots", [])]
         d = paths.changes / change_id
         # re-validate targets and staleness against the reviewed digests

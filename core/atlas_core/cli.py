@@ -10,6 +10,7 @@ from typing import Any
 
 from . import api
 from .api import AtlasError
+from .paths import PathError, use_home
 from .redact import visible
 
 JSON = False
@@ -77,7 +78,7 @@ def show_plan(plan: dict, with_diff: bool = True) -> None:
         if pv["diff"]:
             say("--- diff (secrets masked) ---")
             say(pv["diff"].rstrip())
-    say(f"Apply: atlas changes apply {plan['id']}   Discard: atlas changes discard {plan['id']}")
+    say(f"Apply: {api.P().command('changes apply ' + plan['id'])}   Discard: {api.P().command('changes discard ' + plan['id'])}")
 
 
 def apply_plan(change_id: str, assume_yes: bool = False) -> dict:
@@ -85,8 +86,7 @@ def apply_plan(change_id: str, assume_yes: bool = False) -> dict:
     pv = api.preview_change(change_id, None)
     if pv["requires_owner_approval"]:
         if not is_tty():
-            raise AtlasError("this change needs owner approval: run `atlas changes apply "
-                             f"{change_id}` yourself in an interactive terminal, or use the GUI", "approval_required")
+            raise AtlasError(f"this change needs owner approval: run `{api.P().command('changes apply ' + change_id)}` yourself in an interactive terminal, or use the GUI", "approval_required")
         show_plan(pv, with_diff=True)
         code = change_id[:6]
         ans = input(f"Type '{code}' to approve and apply (anything else cancels): ").strip()
@@ -599,6 +599,7 @@ def build() -> argparse.ArgumentParser:
     ap.add_argument("--version", action="version", version=f"atlas {__version__}")
     ap.add_argument("--json", action="store_true", help="machine-readable output")
     ap.add_argument("--caller", dest="global_caller", help="calling harness id (claude|codex|antigravity|pi|...); set by Atlas-installed integrations")
+    ap.add_argument("--home", dest="atlas_home", help="the Atlas home to use, before $ATLAS_HOME; an absolute path")
     sp = ap.add_subparsers(dest="cmd", required=True)
 
     def add(name, fn, help_):
@@ -691,7 +692,7 @@ def build() -> argparse.ArgumentParser:
     q.add_argument("--allow", action="append", help="approved pool worker (provider or provider:model); repeatable")
     q.add_argument("--on-unavailable", default="refuse", choices=["refuse", "ask_leader", "direct_leader"])
     q = wsp.add_parser("clear", help="remove the session policy"); q.add_argument("--caller")
-    add("init", cmd_init, "create an empty Atlas home at $ATLAS_HOME or ~/.atlas")
+    add("init", cmd_init, "create an empty Atlas home at --home, $ATLAS_HOME or ~/.atlas")
     p = add("resources", cmd_resources, "model server, GPU and build slots shared by all Atlas homes on this Mac")
     rsp = p.add_subparsers(dest="sub", required=True)
     rsp.add_parser("status", help="locks and holds")
@@ -786,6 +787,11 @@ def main(argv: list[str] | None = None) -> int:
     if a.global_caller:
         os.environ["ATLAS_CALLER"] = a.global_caller
     try:
+        if a.atlas_home:
+            try:
+                use_home(a.atlas_home)
+            except PathError as e:
+                raise AtlasError(str(e), "invalid") from None
         a.fn(a)
         return 0
     except AtlasError as e:
