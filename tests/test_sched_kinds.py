@@ -23,6 +23,7 @@ def writing_codex(s, lines):
     f = s.fb / "codex"
     f.write_text(f"""#!{__import__('sys').executable}
 import json, os, sys
+if sys.argv[-3:] == ["mcp", "list", "--json"]: print("[]"); sys.exit(0)
 prompt = sys.stdin.read(); n = {str(s.tmp / 'calls')!r}; k = int(open(n).read()) if os.path.exists(n) else 0; open(n, 'w').write(str(k + 1))
 open({str(s.tmp)!r} + f'/prompt{{k}}.txt', 'w').write(prompt); open('answer.txt', 'w').write({lines!r}[min(k, {len(lines) - 1})])
 print(json.dumps({{"type": "item.completed", "item": {{"type": "agent_message", "text": "done"}}}}))
