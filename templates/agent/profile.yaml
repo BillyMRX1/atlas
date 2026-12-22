@@ -1,0 +1,32 @@
+# Generic Atlas specialist scaffold. NOT an agent: this template is never discovered.
+# `atlas agents create <slug>` copies it into a private staging area as a draft.
+schema_version: 1
+id: "{{id}}"
+name: "{{name}}"
+description: "{{description}}"
+category: general
+tags: []
+scope:
+  availability: global
+instructions: AGENT.md
+skills: []            # shared skill ids from skills/global (referenced, never copied)
+private_skills: []    # optional agent-local skills under ./skills/<id>/SKILL.md
+requirements: []      # e.g. vision, tool_calling, long_context, structured_output
+execution:
+  provider: inherit   # inherit the calling harness; no global default model exists
+  model: inherit
+  allow_provider_override: true
+  allow_model_override: true
+  allowed_providers: []   # empty = any provider the owner has authorized
+  automatic_fallback: false
+  sandbox_required: true
+  timeout_seconds: 600
+  max_delegation_depth: 1
+  max_concurrency: 1
+permissions:
+  project_scope: invocation_authorized
+  filesystem: read_only     # none | read_only | workspace_write
+  network: none             # none | local_only | declared
+  mcp_tools: []             # [{tool: server.tool | server.*, access: allow|read_only|ask|deny}]
+  tools: []
+  external_destinations: []

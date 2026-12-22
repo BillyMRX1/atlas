@@ -1,0 +1,11 @@
+# Opt-in verification profiles for `atlas run --verify <profile>` / `atlas verify <profile>`.
+# argv arrays only (never a shell, never a model-supplied command). Placeholders:
+#   {project}  registered project root resolved from --cwd
+#   {evidence} per-attempt evidence directory under state/loops/<loop_id>/
+#   {unity}    this profile's unity_bin
+# `sandbox:` names a capability profile in sandbox/verification_profiles.yaml. A profile without one is
+# blocked. Optional `restrict:` narrows it; `extend:` widens it and needs a grant:
+#   atlas verify <profile> --request-grant
+# None is preset: write yours in config/verify_profiles.yaml of your home. The source has samples in examples/.
+schema_version: 1
+profiles: {}

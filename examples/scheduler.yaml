@@ -1,0 +1,4 @@
+schema_version: 1
+max_running: 1
+notify: {macos: true}
+unattended_cloud: []                   # cloud providers that schedules may use

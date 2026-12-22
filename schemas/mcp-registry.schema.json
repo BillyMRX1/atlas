@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "atlas:mcp-registry:1",
+  "title": "Atlas MCP server registry (mcp/registry.yaml)",
+  "type": "object", "additionalProperties": false,
+  "required": ["schema_version", "servers"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "servers": {"type": "object", "propertyNames": {"pattern": "^[a-z0-9][a-z0-9-]{0,40}$", "not": {"const": "atlas"}},
+      "additionalProperties": {
+        "type": "object", "additionalProperties": false,
+        "required": ["transport"],
+        "properties": {
+          "description": {"type": "string"},
+          "enabled": {"type": "boolean", "default": true},
+          "transport": {"enum": ["stdio", "http"]},
+          "command": {"type": "string"},
+          "args": {"type": "array", "items": {"type": "string"}},
+          "url": {"type": "string"},
+          "project": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$", "description": "Owner-declared project ID required for hosted servers."},
+          "env_refs": {"type": "object", "description": "ENV_NAME -> secret reference (keychain:<service>, file:<path>, env:<NAME>). Values never stored.",
+            "additionalProperties": {"type": "string", "pattern": "^(keychain|file|env):.+$"}},
+          "exposure": {"enum": ["gateway", "native", "none"], "description": "gateway = only via Atlas MCP (avoids duplicate exposure)"},
+          "data_locality": {"enum": ["local", "remote", "unknown"]},
+          "provenance": {"type": "string"},
+          "require_args": {"type": "object", "description": "argument name -> regex every call of this server must fully match when it passes that argument (e.g. limit `device` to local emulators)",
+            "additionalProperties": {"type": "string"}},
+          "tools": {"type": "object", "description": "per-tool metadata. effect=execute: runs project or third-party code, so it is never allowed automatically. composite=true: runs other tools itself, so Atlas cannot authorize its parts and always refuses it.",
+            "additionalProperties": {"type": "object", "additionalProperties": false,
+              "properties": {
+                "effect": {"enum": ["read", "write", "execute", "destructive", "external"]},
+                "composite": {"type": "boolean"},
+                "default_access": {"enum": ["allow", "read_only", "ask", "deny"]},
+                "description": {"type": "string"}
+              }}}
+        }
+      }}
+  }
+}

@@ -1,0 +1,63 @@
+# Security model
+
+## What Atlas protects
+
+Atlas assumes that you are honest and that models, project files, web pages and tool output may not be. It aims to make sure that a worker cannot use more than you gave it, and that nothing but you can give more.
+
+| Rule | How it is kept |
+|---|---|
+| Deny by default | no provider, project, MCP tool or schedule is allowed until you allow it |
+| Only you widen access | approval needs a code typed in an interactive terminal, or the local web page, which starts only from one. Atlas workers and MCP callers cannot give it. |
+| You approve what you saw | an approval covers the exact files and content that were shown, and expires |
+| Edits to the project list do not count | from the first `atlas projects set` on (or `atlas projects baseline`), access added by editing `projects.yaml` is refused. A list written by hand before that is trusted as written. |
+| Registered folders only | the folder is resolved through links. The innermost registered project decides the access; worker policies and agent lists of all enclosing projects apply too. Work in an outer folder is refused if it would break the rules of an inner one. |
+| Sandboxed local workers | the macOS kernel limits files and allows only the model server on the network |
+| Checks are sandboxed too | code that a worker may have changed runs with no network and a limited view of the disk |
+| No weaker second choice | if the sandbox cannot be used, the run is refused |
+| No silent switch | the model that answered is recorded where the tool reports it. A different one fails scheduled steps and on-demand models |
+| Secrets stay out | settings hold references. Values go only to the process that needs them and are masked in stored output. |
+
+## What Atlas does not protect
+
+- **Your own account.** Other programs running as you can change the Atlas home and the Atlas program, or imitate a terminal. That includes a coding tool that you let run any shell command.
+- **Cloud workers' reading.** Codex's sandbox restricts writing, not reading: a Codex worker can read any file that you can. The Claude and Antigravity workers have no sandbox that Atlas relies on, and are refused unless you accept that.
+- **Instruction files.** A worker that may write in a project can change its `AGENTS.md` or `CLAUDE.md`, which your tools read later. Review them like code. Tool settings folders such as `.claude` and `.vscode` are closed to local workers.
+- **Loaded agents.** With `load`, the limits are those of your coding tool.
+- **MCP servers.** They are programs running as you.
+- **Native subagents** that a coding tool starts by itself.
+- **Masking** finds common secret formats. It is a safety net; do not rely on it.
+- **`sandbox-exec`** is marked deprecated by Apple, though it works in current macOS versions. If it is removed, Atlas refuses to run local workers.
+
+## Protected places
+
+Atlas refuses workers access to `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`, cloud and container credentials, keychains, and the login files of supported tools, also when they lie inside a registered project. Add your own with `protected_paths` in `config/policy.yaml`. A worker cannot write a project's `.git` folder.
+
+## Verification sandboxes
+
+Each profile in `verify_profiles.yaml` names a sandbox. Without one it is blocked.
+
+| Sandbox | Extra access that you must grant |
+|---|---|
+| `generic`, `python`, `node`, `web`, `dart` | none |
+| `flutter` | local network |
+| `gradle` | shared Gradle cache (reading), local network |
+| `unity` | licensing service, some shared folders, local network |
+
+```sh
+atlas verify <profile> --request-grant --cwd <project>
+atlas verify <profile> --revoke-grant --cwd <project>
+```
+
+For another language, name its program and folder under `extend:` in your profile (see `cargo-test` in [`examples/verify_profiles.yaml`](../examples/verify_profiles.yaml)); that needs a grant too.
+
+A grant belongs to one project and to the exact commands and access. Change either and you must grant again.
+
+## The local web page
+
+`atlas gui` listens only on `127.0.0.1`. The address it prints contains a one-time code that works for ten minutes. Requests are checked for host, origin and a session token. Do not share the address or expose the port.
+
+## Network and telemetry
+
+Atlas sends no telemetry and does not check for updates. Atlas itself connects only to the local model servers and MCP servers that you configure. The tools it starts for you make their own connections.
+
+To report a problem, see [SECURITY.md](../SECURITY.md).

@@ -1,0 +1,9 @@
+# What each supported harness is, without anything personal. Nothing here may be delegated to: a home's
+# config/providers.yaml turns a provider on and adds its endpoint, key reference and models.
+# harness, executor, locality and isolation are facts about the integration and cannot be changed by a home.
+schema_version: 1
+providers:
+  claude: {description: Claude Code headless (claude -p), harness: claude, executor: claude, locality: cloud, auth: subscription, delegation_authorized: false, isolation: native_permissions, models: []}
+  codex: {description: OpenAI Codex CLI (codex exec), harness: codex, executor: codex, locality: cloud, auth: subscription, delegation_authorized: false, isolation: native_sandbox, models: []}
+  antigravity: {description: Google Antigravity CLI (agy -p), harness: antigravity, executor: antigravity, locality: cloud, auth: subscription, delegation_authorized: false, isolation: native_permissions, models: []}
+  pi-local: {description: Pi with a model served on this machine, harness: pi, executor: pi, locality: local, auth: local, delegation_authorized: false, isolation: kernel_sandbox, models: []}

@@ -1,0 +1,36 @@
+# Synthetic owner policy for tests. protected_paths stays last: tests append to it.
+schema_version: 1
+default_tool_access: deny
+max_timeout_seconds: 1800
+max_delegation_depth: 1
+max_concurrency: 2
+allow_unsandboxed_cloud_runs: false
+approval_expiry_minutes: 60
+code_mode:
+  enabled: true
+  max_tool_calls: 30
+  timeout_seconds: 60
+  max_parallel: 4
+  max_output_bytes: 16384
+results:
+  compact_bytes: 4000
+  retention_hours: 72
+logs:
+  retention_days: 30
+  store_task_text: false
+gui:
+  bind: 127.0.0.1
+  port: 7477
+protected_paths:
+  - ~/Guarded/Area
+  - ~/.ssh
+  - ~/.aws
+  - ~/.gnupg
+  - ~/.config/gh
+  - ~/Library/Keychains
+  - ~/.claude/.credentials.json
+  - ~/.codex/auth.json
+  - ~/.pi/agent/auth.json
+  - ~/.agents/skills/synced
+  - ~/.agents/.skill-lock.json
+  - ~/.claude/skills/synced

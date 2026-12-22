@@ -1,0 +1,99 @@
+# Synthetic providers for tests. The endpoint is the discard port: nothing real can be reached.
+schema_version: 1
+providers:
+  claude:
+    description: Synthetic test entry for claude
+    harness: claude
+    executor: claude
+    locality: cloud
+    auth: subscription
+    delegation_authorized: false
+    isolation: native_permissions
+    models:
+    - id: opus
+      aliases:
+      - claude-opus
+      capabilities:
+      - vision
+      - tool_calling
+      - long_context
+      - structured_output
+      status: inferred
+      evidence: test fixture
+    - id: sonnet
+      aliases:
+      - claude-sonnet
+      capabilities:
+      - vision
+      - tool_calling
+      - long_context
+      - structured_output
+      status: inferred
+      evidence: test fixture
+    - id: haiku
+      aliases:
+      - claude-haiku
+      capabilities:
+      - vision
+      - tool_calling
+      - structured_output
+      status: inferred
+      evidence: test fixture
+  codex:
+    description: Synthetic test entry for codex
+    harness: codex
+    executor: codex
+    locality: cloud
+    auth: subscription
+    delegation_authorized: true
+    isolation: native_sandbox
+    models:
+    - id: example-cloud
+      capabilities:
+      - vision
+      - tool_calling
+      - long_context
+      - structured_output
+      status: inferred
+      evidence: test fixture
+  antigravity:
+    description: Synthetic test entry for antigravity
+    harness: antigravity
+    executor: antigravity
+    locality: cloud
+    auth: subscription
+    delegation_authorized: false
+    isolation: native_permissions
+    models:
+    - id: Example Model (Medium)
+      capabilities:
+      - vision
+      - tool_calling
+      - long_context
+      status: inferred
+      evidence: test fixture
+  pi-local:
+    description: Synthetic test entry for pi-local
+    harness: pi
+    executor: pi
+    locality: local
+    auth: local
+    delegation_authorized: true
+    isolation: kernel_sandbox
+    endpoint: http://127.0.0.1:9/v1
+    api_key_ref: file:~/synthetic/local.key
+    model_allowlist:
+    - example-local
+    models:
+    - id: example-local
+      aliases:
+      - local/example-local
+      - local-alias
+      capabilities:
+      - vision
+      - tool_calling
+      - long_context
+      - local_only
+      - code_mode
+      status: verified
+      evidence: test fixture

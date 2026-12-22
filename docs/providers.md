@@ -1,0 +1,109 @@
+# Providers
+
+A provider is a way to start a worker. You need one only for `atlas run`, `--verify` repairs and scheduled agent steps. Loading agents, sharing skills, MCP and `atlas verify` work without any.
+
+| Id | Starts | Where the model runs | Isolation |
+|---|---|---|---|
+| `claude` | Claude Code (`claude -p`) | cloud | the tool's own permission settings |
+| `codex` | Codex CLI (`codex exec`) | cloud | the tool's own sandbox |
+| `antigravity` | Antigravity CLI (`agy`) | cloud | the tool's own permission settings |
+| `pi-local` | Pi with your model server | this Mac | macOS sandbox set up by Atlas |
+
+These four are the only ones that can start workers. Atlas signs in to nothing: the cloud tools use the login you already have, and a run counts toward that account. `atlas models` shows each provider's state.
+
+## Authorize a provider
+
+All are off. In `~/.atlas/config/providers.yaml`:
+
+```yaml
+schema_version: 1
+providers:
+  codex:
+    delegation_authorized: true
+```
+
+```sh
+atlas run code-reviewer --provider codex --cwd ~/code/website --task "List the risky parts of this module"
+```
+
+Before you authorize a cloud provider, know that:
+
+- the task text, and any file the worker reads, goes to that company;
+- Codex's read-only sandbox stops writes, but does **not** stop it reading files outside the project;
+- `claude` and `antigravity` have no sandbox that Atlas can rely on, so runs are refused. You can accept that with `allow_unsandboxed_cloud_runs: true` in `config/policy.yaml` and `atlas policy approve`. Loading agents into a session is not affected.
+
+To choose a cloud model with `--model`, list it first under `models:` of that provider, as `- id: <name>`. Without `--model`, the tool uses its own setting.
+
+## Local models
+
+You need the Pi command-line tool and a server on this Mac with an OpenAI-compatible API, such as llama.cpp's `llama-server`. Atlas does not install, start or download either.
+
+```yaml
+schema_version: 1
+providers:
+  pi-local:
+    endpoint: http://127.0.0.1:8080/v1
+    delegation_authorized: true
+    models:
+      - id: my-model               # the name your server uses
+        context_window: 32768
+        max_output_tokens: 8192
+        capabilities: [tool_calling]
+```
+
+```sh
+atlas doctor --system
+atlas run code-reviewer --provider pi-local --model my-model --cwd ~/code/website --task "Explain this project"
+```
+
+A local run without an agent works too, but it cannot read any project file: file access comes from the agent's permissions.
+
+- The address must be on this machine. Anything else is refused.
+- A model is always required, unless the provider has a `default_model` or the agent names one.
+- `health_path` is where the server answers `200` without a key. The default is `/health`, which `llama-server` has. For a server without it, choose another path, for example `/api/version` for Ollama.
+- For a server that needs a key, use a reference: `api_key_ref: "keychain:my-server"`, `"file:~/keys/my-server"` or `"env:MY_KEY"`. Never write the key itself.
+- `max_concurrent_runs` is 1 for a local provider by default. The policy's `max_concurrency` (2) and the agent's own `execution.max_concurrency` (1 in the examples) also apply; the smallest counts.
+
+### Several servers
+
+Add a provider of your own with the same executor:
+
+```yaml
+  second-server:
+    harness: pi
+    executor: pi
+    locality: local
+    auth: local
+    isolation: kernel_sandbox
+    endpoint: http://127.0.0.1:8081/v1
+    delegation_authorized: true
+    models: [{id: other-model}]
+```
+
+### One large model at a time
+
+If two models do not fit in memory, one can stay loaded and another be loaded only for a run:
+
+```yaml
+  pi-local:
+    endpoint: http://127.0.0.1:8080/v1
+    delegation_authorized: true
+    default_model: main-model
+    model_switch_control: /usr/local/bin/model-server     # your script; called with `stop` or `start`
+    model_processes: [my-server]                          # other server programs to wait for
+    models:
+      - id: main-model
+      - id: big-model
+        on_demand:
+          endpoint: http://127.0.0.1:8081/v1
+          argv: [/opt/homebrew/bin/llama-server, --model, /models/big.gguf, --port, "8081"]
+          files: [/models/big.gguf]
+          minimum_free_percent: 60
+          startup_seconds: 300
+```
+
+An on-demand model must be asked for by name. Atlas stops the main server, waits until known model servers have exited and memory is free, runs the job, and starts the main server again, also after a failure. If that fails, it leaves a hold that keeps other runs away: see `atlas resources status` and the job's `model-switch.log`. This feature stops and starts your model server, so try your script by hand first.
+
+## If something is unavailable
+
+Atlas refuses and says why. It never uses another provider, model or account instead.

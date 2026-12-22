@@ -1,0 +1,27 @@
+schema_version: 1
+id: antigravity
+name: Antigravity (agy CLI)
+detect:
+  binary: agy
+  version_args: ["--version"]          # verified: "1.5.25"
+  paths: ["~/.gemini", "~/.gemini/config/mcp_config.json", "~/.gemini/config/skills", "~/.agents/skills", "~/.gemini/GEMINI.md"]
+caller_env: []                         # no caller env var verified; rely on the installer-written --caller argument
+skills:
+  supported: true
+  dir: ~/.agents/skills                # agy ALSO reads ~/.gemini/config/skills: never place in both (duplicates)
+  method: symlink
+  shared_with: [codex, pi, opencode]
+mcp:
+  supported: true
+  method: json_merge                   # `agy mcp add` exists, but JSON merge keeps the change reviewable/rollbackable
+  config_path: ~/.gemini/config/mcp_config.json   # may be a 0-byte file: treated as {}
+  json_key: mcpServers                 # {command, args}
+instructions:
+  supported: true
+  path: ~/.gemini/GEMINI.md
+  method: managed_block
+reload: >-
+  Start a new agy session / restart the Antigravity app: mcp_config.json is read
+  at startup (assumed, not verified).
+notes:
+  - "instruction files are capped at ~24 KB each (reported, not verified)"

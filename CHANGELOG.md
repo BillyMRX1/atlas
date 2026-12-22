@@ -1,0 +1,22 @@
+# Changelog
+
+## 0.1.0a1 (not released)
+
+First version prepared for the public.
+
+### Added
+
+- Shared agents, skills and MCP tools for Claude Code, Codex, Antigravity, Pi and OpenCode (not fully checked).
+- Delegated runs with worker policies, project permissions and a macOS sandbox for local workers.
+- Sandboxed verification and an optional repair loop.
+- Scheduler with approvals, resource limits, quota limits and an inbox.
+- Staged changes with approval, backup and recovery; a local web page.
+- `atlas starter`: five example agents and two skills, installed only when you add them.
+- `atlas skills delete` and `atlas schedule template`.
+- `atlas version` and `atlas doctor --system`.
+- Installation as a Python package, besides managed releases.
+- For local model servers: `health_path`, `max_concurrent_runs`, `model_processes` and `keychain:` key references.
+
+### Known limits
+
+- macOS only. No background service for the scheduler. Desktop QA always refuses to start an app.

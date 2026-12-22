@@ -1,0 +1,28 @@
+# Extending Atlas
+
+Most needs are met without code:
+
+| You want | Use |
+|---|---|
+| a new role | [an agent](agents.md) |
+| a repeatable method | [a skill](skills.md) |
+| a connection to a service | [an MCP server](mcp.md) |
+| another local model server | [a provider entry](providers.md#several-servers) |
+| your own project checks | a profile in `config/verify_profiles.yaml` |
+| scheduled scripts | [a registered command](scheduling.md#commands-you-register-yourself) |
+| messages to a chat service | a registered command in a schedule, or an MCP server |
+
+There is no plugin interface yet. These need a change to the code:
+
+- **A harness**: one YAML file in `integrations/adapters/`, checked by `schemas/harness-adapter.schema.json`.
+- **A worker type**: a command builder and an output parser in `runner.py`, and an entry in `defaults/providers.yaml`. It must state its isolation truthfully.
+- **A check result format**: a parser in `verify_loop.py`.
+
+Atlas itself reports schedule events in its inbox and, if you turn it on, as macOS notifications. It contains no chat, email or messaging integration.
+
+## For contributors: rules for optional parts
+
+1. The core must start without it. Import it inside the function that uses it.
+2. It is off until a user configures it, and does nothing at import time.
+3. It keeps the core's limits: registered projects, staged changes, sandboxing, masking.
+4. It says clearly what is missing if a dependency or setting is absent.

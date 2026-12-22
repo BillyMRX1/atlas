@@ -1,0 +1,345 @@
+"""Install, verify, activate and remove committed Atlas releases.
+
+Production runs an installed, unchangeable copy of Atlas under ``paths.runtime``
+(default ~/.local/share/atlas), never a development checkout:
+
+  versions/<id>/            one installed release; all files and folders read-only
+  versions/<id>/RELEASE.json
+  current -> versions/<id>  symbolic link with a RELATIVE target
+  history.json              list of {"id", "activated_at", "previous"}; newest last
+  .lock
+
+Nothing here ever touches the user's Atlas home. Subprocesses use argument lists,
+timeouts and no shell; modes and deletions never travel through a symlink.
+"""
+from __future__ import annotations
+
+import contextlib
+import io
+import os
+import re
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import tomllib
+from pathlib import Path
+from typing import Any, Callable
+
+from .events import now_iso
+from .fsutil import file_lock, read_json, sha256_file, write_json
+from .paths import AtlasPaths
+
+ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")      # never "." or "..": ids become folder names
+TMP_PREFIX = ".tmp-release-"
+SCHEMA_VERSION = 1
+
+
+class ReleaseError(ValueError):
+    """A release operation failed; ``code`` says why (invalid, damaged, environment, ...)."""
+
+    def __init__(self, message: str, code: str = "error"):
+        super().__init__(message)
+        self.code = code
+
+
+# ---------------------------------------------------------------- helpers
+
+def _ensure_dir(folder: Path) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    os.chmod(folder, 0o755)
+
+
+def _versions(paths: AtlasPaths) -> Path:
+    return paths.runtime / "versions"
+
+
+def _release_dir(paths: AtlasPaths, release_id: str) -> Path:
+    return _versions(paths) / release_id
+
+
+def _walk(folder: Path, exclude: frozenset[str]) -> list[Path]:
+    """Entries below *folder* without following symlinks; excluded top names pruned."""
+    out: list[Path] = []
+    for root, dirs, files in os.walk(folder, followlinks=False):
+        rp = Path(root)
+        dirs[:] = sorted(d for d in dirs if d not in exclude)
+        out.extend(rp / name for name in sorted(files))
+        out.extend(rp / d for d in dirs if (rp / d).is_symlink())
+    return out
+
+
+def _digest(folder: Path, exclude: frozenset[str]) -> dict[str, str]:
+    """{relative posix path: sha256 | "link:<target>"} for real files and symlinks."""
+    files: dict[str, str] = {}
+    for p in _walk(folder, exclude):
+        rel = p.relative_to(folder).as_posix()
+        if rel == "RELEASE.json":
+            continue
+        if p.is_symlink():
+            files[rel] = "link:" + os.readlink(p)
+        elif p.is_file():
+            files[rel] = sha256_file(p)
+    return files
+
+
+def _read_only(folder: Path) -> None:
+    """Modes of real files and folders only; never through symlinks; keep executable bits."""
+    for root, dirs, files in os.walk(folder, followlinks=False):
+        rp = Path(root)
+        for name in list(files) + list(dirs):
+            p = rp / name
+            if p.is_symlink():
+                continue
+            executable = bool(p.lstat().st_mode & 0o111)
+            os.chmod(p, 0o555 if (p.is_dir() or executable) else 0o444)
+
+
+def _writable(folder: Path) -> None:
+    """Inverse of _read_only: real entries only, executable bits become 0o755."""
+    for root, dirs, files in os.walk(folder, followlinks=False):
+        rp = Path(root)
+        for name in list(files) + list(dirs):
+            p = rp / name
+            if p.is_symlink():
+                continue
+            executable = bool(p.lstat().st_mode & 0o111)
+            os.chmod(p, 0o755 if (p.is_dir() or executable) else 0o644)
+
+
+def _discard(folder: Path) -> None:
+    """Remove a temporary release folder, making it writable first."""
+    if not os.path.lexists(folder):
+        return
+    with contextlib.suppress(OSError):
+        _writable(folder)
+    try:
+        shutil.rmtree(folder)
+    except OSError:
+        pass
+
+
+def _git(repo: Path, args: list[str], *, timeout: int = 120) -> str:
+    proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=timeout)
+    if proc.returncode != 0:
+        raise ReleaseError((proc.stderr or proc.stdout or "git failed").strip()[-400:], code="environment")
+    return proc.stdout.strip()
+
+
+def _uv_sync(folder: Path) -> None:
+    env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
+    try:
+        proc = subprocess.run(["uv", "sync", "--frozen", "--no-dev", "--no-install-project"], cwd=str(folder), env=env,
+                              capture_output=True, text=True, timeout=600)
+    except FileNotFoundError:
+        raise ReleaseError("uv is not installed", code="environment")
+    except subprocess.TimeoutExpired:
+        raise ReleaseError("uv sync timed out after 600 seconds", code="environment")
+    if proc.returncode != 0:
+        raise ReleaseError((proc.stderr or "")[-400:], code="environment")
+
+
+def _export(repo: Path, commit: str, dest: Path) -> None:
+    """git archive exactly *commit* (never the working tree) and unpack it safely."""
+    proc = subprocess.run(["git", "-C", str(repo), "archive", "--format=tar", commit],
+                          capture_output=True, timeout=300)
+    if proc.returncode != 0:
+        raise ReleaseError((proc.stderr or b"").decode(errors="replace").strip()[-400:], code="environment")
+    with tarfile.open(fileobj=io.BytesIO(proc.stdout), mode="r:") as tar:
+        tar.extractall(dest, filter="data")
+
+
+def _version_of(folder: Path) -> str:
+    pyproject = folder / "pyproject.toml"
+    if not pyproject.is_file():
+        raise ReleaseError("the committed tree has no pyproject.toml", code="invalid")
+    try:
+        version = tomllib.loads(pyproject.read_text())["project"]["version"]
+    except (tomllib.TOMLDecodeError, KeyError, UnicodeDecodeError) as exc:
+        raise ReleaseError(f"cannot read the version from pyproject.toml: {exc}", code="invalid")
+    if not isinstance(version, str) or not version:
+        raise ReleaseError("pyproject.toml has no usable project version", code="invalid")
+    return version
+
+
+def _check_id(release_id: str) -> None:
+    if not isinstance(release_id, str) or not ID_RE.fullmatch(release_id):
+        raise ReleaseError(f"invalid release id: {release_id!r}", code="invalid")
+
+
+def _load_record(paths: AtlasPaths, release_id: str) -> dict[str, Any]:
+    record = read_json(_release_dir(paths, release_id) / "RELEASE.json")
+    if not isinstance(record, dict):
+        raise ReleaseError(f"release {release_id} is not installed", code="not_found")
+    return record
+
+
+# ---------------------------------------------------------------- public API
+
+def install(paths: AtlasPaths, repo: Path, ref: str = "HEAD", *,
+            build_env: Callable[[Path], None] | None = None) -> dict:
+    """Install the commit *ref* of *repo* as its own read-only release folder.
+
+    Only committed content is exported; uncommitted files are never installed.
+    Returns the RELEASE.json record (plus "already_installed").
+    """
+    if not isinstance(ref, str) or not ref or ref.startswith("-"):
+        raise ReleaseError(f"invalid ref: {ref!r}", code="invalid")
+    versions = _versions(paths)
+    _ensure_dir(versions)
+    try:
+        commit = _git(repo, ["rev-parse", "--verify", f"{ref}^{{commit}}"])
+    except ReleaseError:
+        try:
+            _git(repo, ["rev-parse", "--git-dir"])
+        except ReleaseError:
+            raise ReleaseError(f"{repo} is not a git repository; a managed release needs a git clone (or install the package instead)", code="not_a_repository")
+        if ref == "HEAD":
+            raise ReleaseError(f"{repo} has no commit yet", code="not_found")
+        raise ReleaseError(f"ref not found: {ref}", code="not_found")
+
+    tmp = Path(tempfile.mkdtemp(prefix=TMP_PREFIX, dir=versions))
+    try:
+        _export(repo, commit, tmp)
+        (build_env or _uv_sync)(tmp)
+        version = _version_of(tmp)
+        release_id = f"{version}-{commit[:12]}"
+        _check_id(release_id)
+        final = versions / release_id
+        if os.path.lexists(final):
+            try:
+                ok = verify(paths, release_id)["ok"]
+            except ReleaseError:
+                ok = False
+            if not ok:
+                raise ReleaseError(f"release {release_id} is already installed but damaged", code="damaged")
+            record = _load_record(paths, release_id)
+            _discard(tmp)
+            return {**record, "already_installed": True}
+        record = {
+            "schema_version": SCHEMA_VERSION,
+            "id": release_id,
+            "version": version,
+            "commit": commit,
+            "installed_at": now_iso(),
+            "source_repo": Path(repo).name,
+            "files": _digest(tmp, frozenset({".venv"})),
+        }
+        write_json(tmp / "RELEASE.json", record)
+        os.chmod(tmp, 0o755)
+        _read_only(tmp)
+        os.rename(tmp, final)
+        os.chmod(final, 0o555)
+        return {**record, "already_installed": False}
+    except BaseException:
+        _discard(tmp)
+        raise
+
+
+def verify(paths: AtlasPaths, release_id: str) -> dict:
+    """Compare an installed release against its RELEASE.json record."""
+    _check_id(release_id)
+    folder = _release_dir(paths, release_id)
+    if folder.is_symlink() or not folder.is_dir():
+        raise ReleaseError(f"release {release_id} is not installed", code="not_found")
+    record = _load_record(paths, release_id)
+    expected = record.get("files")
+    expected = expected if isinstance(expected, dict) else {}
+    actual = _digest(folder, frozenset({".venv", "__pycache__"}))
+    changed = sorted(rel for rel in expected if rel in actual and actual[rel] != expected[rel])
+    missing = sorted(set(expected) - set(actual))
+    added = sorted(set(actual) - set(expected))
+    return {"id": release_id, "ok": not (changed or missing or added),
+            "changed": changed, "missing": missing, "added": added}
+
+
+def installed(paths: AtlasPaths) -> list[dict]:
+    """Records without "files", plus "active": bool, sorted by installed_at."""
+    versions = _versions(paths)
+    if not versions.is_dir():
+        return []
+    current = active(paths)
+    out: list[dict] = []
+    for entry in versions.iterdir():
+        if not entry.is_dir() or entry.is_symlink() or entry.name.startswith(TMP_PREFIX):
+            continue
+        record = read_json(entry / "RELEASE.json")
+        if not isinstance(record, dict):
+            continue
+        record.pop("files", None)
+        record["active"] = entry.name == current
+        out.append(record)
+    out.sort(key=lambda rec: str(rec.get("installed_at", "")))
+    return out
+
+
+def active(paths: AtlasPaths) -> str | None:
+    """The release id current points at, or None when nothing is activated."""
+    current = paths.runtime / "current"
+    if current.is_symlink():
+        return Path(os.readlink(current)).name
+    return None
+
+
+def activate(paths: AtlasPaths, release_id: str) -> dict:
+    """Point `current` at *release_id* atomically and append to history.json."""
+    _check_id(release_id)
+    _ensure_dir(paths.runtime)
+    with file_lock(paths.runtime / ".lock"):
+        folder = _release_dir(paths, release_id)
+        if folder.is_symlink() or not folder.is_dir():
+            raise ReleaseError(f"release {release_id} is not installed", code="not_found")
+        if not verify(paths, release_id)["ok"]:
+            raise ReleaseError(f"release {release_id} does not verify", code="damaged")
+        current = paths.runtime / "current"
+        if os.path.lexists(current) and not current.is_symlink():
+            raise ReleaseError(f"{current} exists and is not a symbolic link", code="conflict")
+        previous = active(paths)
+        tmp = paths.runtime / f".current.{os.getpid()}.tmp"
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+        os.symlink(f"versions/{release_id}", tmp)
+        os.replace(tmp, current)
+        history = read_json(paths.runtime / "history.json", [])
+        if not isinstance(history, list):
+            history = []
+        history.append({"id": release_id, "activated_at": now_iso(), "previous": previous})
+        write_json(paths.runtime / "history.json", history)
+        return {"id": release_id, "previous": previous}
+
+
+def rollback(paths: AtlasPaths) -> dict:
+    """Activate the release that was active before the current one (skipping removed ones)."""
+    current = active(paths)
+    history = read_json(paths.runtime / "history.json", [])
+    if not isinstance(history, list):
+        history = []
+    for entry in reversed(history):
+        if not isinstance(entry, dict):
+            continue
+        candidate = entry.get("id")
+        if candidate == current:
+            continue
+        try:
+            _check_id(candidate)
+        except ReleaseError:
+            continue
+        folder = _release_dir(paths, candidate)
+        if folder.is_symlink() or not folder.is_dir():
+            continue
+        return activate(paths, candidate)
+    raise ReleaseError("there is no previous release to roll back to", code="no_previous")
+
+
+def remove(paths: AtlasPaths, release_id: str) -> None:
+    """Delete one non-active release folder (writable first, nothing else)."""
+    _check_id(release_id)
+    with file_lock(paths.runtime / ".lock"):             # not while another process activates it
+        if release_id == active(paths):
+            raise ReleaseError(f"release {release_id} is active", code="active")
+        folder = _release_dir(paths, release_id)
+        if folder.is_symlink() or not folder.is_dir():
+            raise ReleaseError(f"release {release_id} is not installed", code="not_found")
+        os.chmod(folder, 0o755)
+        _writable(folder)
+        shutil.rmtree(folder)

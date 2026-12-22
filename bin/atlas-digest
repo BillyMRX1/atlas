@@ -1,0 +1,8 @@
+#!/bin/sh
+# Atlas efficiency digest (read-only). Usage: atlas-digest [--project ID] [--hours N|--since ISO] [--until ISO] [--json]
+SELF="$0"
+while [ -L "$SELF" ]; do
+  T="$(readlink "$SELF")"; case "$T" in /*) SELF="$T";; *) SELF="$(dirname "$SELF")/$T";; esac
+done
+ROOT="$(cd "$(dirname "$SELF")/.." && pwd -P)"
+exec "$ROOT/.venv/bin/python" -I "$ROOT/integrations/hooks/atlas_efficiency.py" digest "$@"

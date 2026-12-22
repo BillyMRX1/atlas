@@ -1,0 +1,18 @@
+# Run the website regression suite every day at 03:00.
+# Change before use: project (example-project) and the profile example-profile.
+# Needs: the verify profile example-profile registered.
+schema_version: 1
+id: website-regression
+name: Website regression
+description: Verify the website with the example-profile profile every night.
+trigger:
+  type: cron
+  expression: "0 3 * * *"
+  timezone: UTC            # your zone, for example Europe/Berlin
+project: example-project
+resources:
+  class: build
+work:
+  - id: regression
+    kind: verify
+    profile: example-profile

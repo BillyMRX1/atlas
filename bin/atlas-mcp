@@ -1,0 +1,20 @@
+#!/bin/sh
+# Atlas MCP gateway (stdio). Installed into harness configs as:
+#   <atlas_root>/bin/atlas-mcp --caller <harness-id> [--agent <slug>] [--mode codemode|search|direct]
+# Resolves the Atlas root from this script's own location (symlinks followed),
+# so it works from any cwd. `-P` and a fixed PYTHONPATH keep the
+# caller's cwd off sys.path.
+set -eu
+self="$0"
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case "$link" in
+    /*) self="$link" ;;
+    *) self="$(dirname "$self")/$link" ;;
+  esac
+done
+root=$(cd "$(dirname "$self")/.." && pwd -P)
+[ -x "$root/.venv/bin/python" ] || { echo "atlas-mcp: this copy has no Python environment yet; run \`uv sync --frozen\` in $root" >&2; exit 1; }
+PYTHONPATH="$root/core"
+export PYTHONPATH
+exec "$root/.venv/bin/python" -P -m atlas_core.gateway "$@"

@@ -1,0 +1,28 @@
+schema_version: 1
+id: pi
+name: Pi
+detect:
+  binary: pi
+  version_args: ["--version"]          # verified: "1.5.2"
+  paths: ["~/.pi/agent", "~/.pi/agent/mcp.json", "~/.pi/agent/skills", "~/.agents/skills", "~/.pi/agent/AGENTS.md"]
+caller_env: ["PI_CODING_AGENT"]        # set by pi-coding-agent rpc-entry (source-verified); inheritance by tools not verified (hint only)
+skills:
+  supported: true
+  dir: ~/.agents/skills                # Pi also reads ~/.pi/agent/skills: one placement only
+  method: symlink
+  shared_with: [codex, antigravity, opencode]
+mcp:
+  supported: true
+  method: json_merge
+  config_path: ~/.pi/agent/mcp.json    # source-verified: <agentDir>/mcp.json (agentDir overridable via PI_CODING_AGENT_DIR)
+  json_key: mcpServers                 # shared mcpServers shape: {command, args, env?, cwd?, enabled?}
+instructions:
+  supported: true
+  path: ~/.pi/agent/AGENTS.md
+  method: managed_block
+reload: >-
+  Start a new Pi session: mcp.json is read when the MCP extension loads (source);
+  skills are read at startup (assumed).
+notes:
+  - "schema source: pi-coding-agent dist/extensions/mcp/config.js + @earendil-works/pi-mcp config.js (1.5.2, read-only)"
+  - "Pi's own default provider may be unreachable; MCP integration does not depend on it"

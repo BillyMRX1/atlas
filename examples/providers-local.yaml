@@ -1,0 +1,12 @@
+# Authorizes a model server on this Mac. Start the server yourself.
+schema_version: 1
+providers:
+  pi-local:
+    endpoint: http://127.0.0.1:8080/v1
+    delegation_authorized: true
+    default_model: example-model
+    models:
+      - id: example-model
+        context_window: 32768
+        max_output_tokens: 8192
+        capabilities: [tool_calling]

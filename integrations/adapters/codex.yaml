@@ -1,0 +1,30 @@
+schema_version: 1
+id: codex
+name: Codex CLI
+detect:
+  binary: codex
+  version_args: ["--version"]          # verified: "codex-cli 0.172.0"
+  paths: ["~/.codex", "~/.codex/config.toml", "~/.agents/skills", "~/.codex/AGENTS.md"]
+caller_env: ["CODEX_THREAD_ID", "CODEX_SANDBOX"]   # names found in the 0.172.0 binary; presence in child env NOT verified (hint only)
+skills:
+  supported: true
+  dir: ~/.agents/skills                # documented user skills dir; shared with agy, Pi, OpenCode
+  method: symlink
+  shared_with: [antigravity, pi, opencode]
+mcp:
+  supported: true
+  method: cli                          # ~/.codex/config.toml is rewritten by Codex: use the native CLI
+  config_path: ~/.codex/config.toml
+  json_key: mcp_servers                # TOML table [mcp_servers.<name>] (read-only inspection via tomllib)
+  add_argv: ["{bin}", "mcp", "add", "{name}", "--", "{command}", "{args}"]
+  remove_argv: ["{bin}", "mcp", "remove", "{name}"]
+instructions:
+  supported: true
+  path: ~/.codex/AGENTS.md
+  method: managed_block
+reload: >-
+  Start a new Codex session: config.toml MCP servers and skills are loaded at
+  startup (assumed from docs; not verified on this machine).
+notes:
+  - "verified: codex mcp add <NAME> -- <COMMAND>... / codex mcp remove <NAME> from --help (0.172.0)"
+  - "Codex trusts / and $HOME: project-level config may add servers; Atlas never relies on it"

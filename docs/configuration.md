@@ -1,0 +1,90 @@
+# Configuration
+
+Your settings are plain files in the Atlas home. A new home has most of them, with nothing switched on. Create `commands.yaml` and `scheduler.yaml` when you need them.
+
+| File | Holds | Change it by |
+|---|---|---|
+| `config/providers.yaml` | providers you authorize, your model server and models | editing |
+| `config/projects.yaml` | folders workers may use | `atlas projects set` |
+| `config/policy.yaml` | your limits | editing, then `atlas policy approve` for looser values |
+| `config/verify_profiles.yaml` | your checks | editing |
+| `config/commands.yaml` | commands that schedules may run | editing |
+| `config/scheduler.yaml` | scheduler settings (optional) | editing |
+| `mcp/registry.yaml` | MCP servers | `atlas mcp add` |
+| `agents/`, `skills/global/` | your agents and skills | `atlas agents`, `atlas skills` |
+
+Shipped facts and limits are in the program's `defaults/` folder. Your files add to them. `atlas doctor --system` reports a file it cannot read. Complete samples: [`examples/`](../examples/).
+
+## Projects
+
+A folder that is not registered cannot be used. Access is `never`, `read_only` or `write`. In the file, a path must be absolute or begin with `~/`.
+
+```sh
+atlas projects set website --path ~/code/website --access read_only --reason "reviews only"
+atlas projects set website --access write --reason "allow edits"
+atlas projects set website --worker pi-local:my-model --reason "only my local model"
+atlas projects list
+atlas projects history website
+atlas projects remove website --reason "finished"
+```
+
+A registered folder inside another one has its own access, which can be stricter or, if you approve it, wider than the outer one. Worker policies and agent lists of all enclosing projects always apply. A run or check started in the outer folder cannot get around the rules of an inner one: a run is refused, and a check cannot read it. `--agent <slug>` (repeatable) limits which agents may work there. Once the first project is approved this way, access that someone widens by editing the file directly is refused. If you wrote projects into the file by hand first, approve it as it is with `atlas projects baseline`; until then the file itself counts.
+
+## Limits
+
+`atlas policy show` prints the limits in force. A stricter value in your `config/policy.yaml` applies at once. A looser one is ignored until you run `atlas policy approve`, which approves exactly that version of the file. `protected_paths` can only grow.
+
+| Limit | Shipped value |
+|---|---|
+| `default_tool_access` | `deny` |
+| `max_timeout_seconds` | 1800 |
+| `max_delegation_depth` | 1 (a worker cannot start workers) |
+| `max_concurrency` | 2 (an agent's own `execution.max_concurrency` can be lower) |
+| `allow_unsandboxed_cloud_runs` | `false` |
+| `approval_expiry_minutes` | 60 |
+
+## Who does the work
+
+A worker policy limits which provider and model a run may use.
+
+| Mode | Effect |
+|---|---|
+| `inherit` | the calling harness's own provider and model (default) |
+| `local_only` | only providers on this machine |
+| `fixed_worker` | exactly one provider and model |
+| `approved_pool` | any from a list |
+| `direct_only` | no workers; do the work in the session |
+
+```sh
+atlas --caller claude worker-policy set local_only
+atlas --caller claude worker-policy show
+atlas --caller claude worker-policy clear
+```
+
+A session policy belongs to one caller and stays until you clear it, also after that session ends. A project's policy (`atlas projects set … --worker` or `--local-only`) is a hard limit that nothing in a session can widen. `--on-unavailable` says what happens when the worker is not available: `refuse` (default), `ask_leader` or `direct_leader`. None of them picks another provider.
+
+Check a decision without starting anything: `atlas resolve --agent code-reviewer --cwd ~/code/website`.
+
+## Shared resources
+
+Several Atlas homes on one Mac share model servers, the GPU and build capacity through locks. To keep Atlas away for a while:
+
+```sh
+atlas resources status
+atlas resources hold gpu --reason "benchmark" --hours 2
+atlas resources release gpu
+```
+
+These locks are a courtesy between Atlas homes. Other programs do not see them.
+
+## Backups
+
+Each applied change keeps a copy of what it replaced.
+
+```sh
+atlas backups
+atlas rollback <backup-id> --apply
+atlas changes recover               # after an interrupted change
+```
+
+A file that you changed since is reported as a conflict and left alone.

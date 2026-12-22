@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "atlas:projects:1",
+  "title": "Authorized project roots (config/projects.yaml). Missing file or entry = deny.",
+  "type": "object", "additionalProperties": false, "required": ["schema_version", "projects"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "projects": {"type": "array", "items": {"type": "object", "additionalProperties": false,
+      "required": ["id", "path", "access"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$"},
+        "path": {"type": "string"},
+        "access": {"enum": ["write", "read_only", "never"]},
+        "agents": {"type": "array", "items": {"type": "string"}},
+        "worker_policy": {
+          "type": "object", "additionalProperties": false,
+          "required": ["mode"],
+          "properties": {
+            "mode": {"enum": ["inherit", "local_only", "fixed_worker", "approved_pool", "direct_only"]},
+            "provider": {"type": ["string", "null"]},
+            "model": {"type": ["string", "null"]},
+            "allowed_workers": {"type": "array", "items": {"oneOf": [
+              {"type": "string"},
+              {"type": "object", "additionalProperties": false, "required": ["provider"],
+               "properties": {"provider": {"type": "string"}, "model": {"type": ["string", "null"]}}}
+            ]}},
+            "on_unavailable": {"enum": ["refuse", "ask_leader", "direct_leader"]}
+          }
+        }
+      }}}
+  }
+}

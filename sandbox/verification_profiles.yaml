@@ -1,0 +1,106 @@
+# Reusable verification capability profiles (not project-specific). Everything not listed is denied.
+# A project's verify profile names one with `sandbox: <name>`. It may narrow it (`restrict:`) freely.
+# Widening (`extend:`), or using a profile marked `needs_grant`, requires an owner-approved grant
+# bound to the exact configuration. There is no unrestricted profile.
+#
+# executables      names looked up on the sandbox PATH; `project_executables` also allows files in the project
+# toolchains       read + run, never write. {which: X, up: N, bin: B} = N levels above the real path of X; B goes first on PATH
+# mach, xpc         extra Apple system services by exact name
+# own_mach_services  IPC name prefixes a program registers for its own child processes
+# project_writes   folders inside the project the tools may write. The rest of the project is read-only
+# launchers        replacement command for a tool; {NAME} refers to this profile's env
+# workspace        copy = run in a disposable clone of the project, which is fully writable and then deleted
+# socket_prefixes  unix sockets in /private/tmp whose names start like this; always needs a grant
+# list_folders     folders whose file names (not contents) may be listed; always needs a grant
+# list_parents     the same for every folder above the project
+# broker           a helper Atlas runs outside the sandbox for one narrow purpose; always needs a grant
+# shared_writes    folders outside the project a tool insists on writing; always needs a grant
+# network          none | ports (only the exact loopback_ports, refused if already in use)
+#                  | loopback (every service on this Mac; refused while adb runs) | outbound (port 443)
+# devices          none | adb | simulator: refused for now
+# gpu              graphics card and shared memory, no windows
+# gui              window access: always refused, because it allows controlling the mouse and keyboard
+# tested           what was actually exercised when this file was written
+schema_version: 1
+profiles:
+  generic:
+    description: Deterministic commands from macOS itself.
+    tested: yes
+    executables: [true, false, test, sh, diff, cmp, grep, shasum, plutil, xmllint]
+    limits: {timeout_s: 600, cpu_s: 600, memory_mb: 4096, file_mb: 512, output_mb: 8}
+  python:
+    description: Python and pytest from the project's own environment.
+    tested: yes
+    executables: [python, python3, pytest]
+    project_executables: true
+    toolchains: ["~/.local/share/uv/python", "/opt/homebrew", "/Library/Developer/CommandLineTools"]
+    env: {PYTHONDONTWRITEBYTECODE: "1", PYTHONNOUSERSITE: "1"}
+    limits: {timeout_s: 1800, cpu_s: 3600, memory_mb: 8192, file_mb: 1024, output_mb: 8}
+  node:
+    description: Node.js and TypeScript builds, type checks and unit tests.
+    tested: yes
+    executables: [node, npm, npx, tsc]
+    project_executables: true
+    toolchains: [{which: node, up: 2}, "/opt/homebrew"]
+    project_writes: [dist, build, coverage, .next, node_modules/.cache, node_modules/.vite]
+    env: {npm_config_offline: "true", npm_config_update_notifier: "false", NEXT_TELEMETRY_DISABLED: "1", CI: "1"}
+    limits: {timeout_s: 1800, cpu_s: 7200, memory_mb: 12288, file_mb: 1024, output_mb: 8}
+  web:
+    description: Browser tests against a server the test itself starts.
+    tested: yes
+    extends: node
+    network: ports
+    loopback_ports: [3000, 4173, 5173, 8080]
+    own_mach_services: [org.chromium.Chromium.MachPortRendezvousServer.]
+    toolchains: [{which: node, up: 2}, "/opt/homebrew", "~/Library/Caches/ms-playwright"]
+    project_writes: [dist, build, coverage, .next, node_modules/.cache, node_modules/.vite, test-results, playwright-report]
+    limits: {timeout_s: 1800, cpu_s: 7200, memory_mb: 16384, file_mb: 2048, output_mb: 8}
+  dart:
+    description: Dart analysis and pure Dart tests, dependencies already resolved.
+    tested: yes
+    executables: [dart]
+    toolchains: [{which: dart, up: 2, bin: bin/cache/dart-sdk/bin}, "~/.pub-cache", "/Library/Developer/CommandLineTools"]
+    project_writes: [.dart_tool, build, coverage]
+    env: {PUB_CACHE: "~/.pub-cache", DART_SUPPRESS_ANALYTICS: "true", CI: "true"}
+    limits: {timeout_s: 1200, cpu_s: 3600, memory_mb: 12288, file_mb: 1024, output_mb: 16}
+  flutter:
+    description: Flutter analysis and widget tests, dependencies already resolved.
+    tested: yes
+    extends: dart
+    executables: [dart, flutter]
+    toolchains: [{which: flutter, up: 2}, "~/.pub-cache", "/Library/Developer/CommandLineTools"]
+    network: loopback
+    env: {PUB_CACHE: "~/.pub-cache", FLUTTER_SUPPRESS_ANALYTICS: "true", DART_SUPPRESS_ANALYTICS: "true", CI: "true",
+          FLUTTER_ROOT: {which: flutter, up: 2}, FLUTTER_ALREADY_LOCKED: "true"}
+    launchers:                # Flutter's own script updates files inside the SDK, which stays read-only
+      flutter: ["{FLUTTER_ROOT}/bin/cache/dart-sdk/bin/dart", "--packages={FLUTTER_ROOT}/packages/flutter_tools/.dart_tool/package_config.json",
+                "{FLUTTER_ROOT}/bin/cache/flutter_tools.snapshot"]
+  gradle:
+    description: Android and JVM unit tests, offline. No device or emulator.
+    tested: yes
+    needs_grant: [shared Gradle cache (read)]
+    executables: [gradlew]
+    project_executables: true
+    network: loopback
+    toolchains: ["/Library/Java", "/Applications/Android Studio.app/Contents/jbr", "~/Library/Android/sdk", "~/.gradle/wrapper", "~/.gradle/caches"]
+    workspace: copy
+    env: {JAVA_HOME: "/Applications/Android Studio.app/Contents/jbr/Contents/Home", ANDROID_HOME: "~/Library/Android/sdk",
+          GRADLE_RO_DEP_CACHE: "~/.gradle/caches", GRADLE_OPTS: "-Dorg.gradle.daemon=false -Dorg.gradle.offline=true"}
+    limits: {timeout_s: 1800, cpu_s: 7200, memory_mb: 16384, file_mb: 2048, output_mb: 16}
+  unity:
+    description: Unity batch mode compile, EditMode and PlayMode logic tests. Nothing is drawn.
+    tested: yes
+    executables: [Unity]
+    toolchains: ["/Applications/Unity/Hub/Editor"]
+    read: ["/Library/Application Support/Unity"]        # never ~/Library/Unity: that holds the licence files
+    broker: unity_licensing                             # Unity's signed client answers licence requests from outside
+    workspace: copy
+    shared_writes: ["/private/tmp/.dotnet"]
+    socket_prefixes: [/private/tmp/Unity-Upm-, /private/tmp/Unity-ShaderCompilerIPC-, /private/tmp/ilpp.sock, /private/tmp/burst.sock-]
+    list_folders: [/private/tmp]
+    list_parents: true
+    mach: [com.apple.FSEvents]
+    xpc: [com.apple.MTLCompilerService]
+    network: loopback
+    gpu: true                                           # no windows and no rendering: runs with -nographics
+    limits: {timeout_s: 3600, cpu_s: 14400, memory_mb: 32768, file_mb: 4194304, output_mb: 16}     # Unity maps huge sparse files

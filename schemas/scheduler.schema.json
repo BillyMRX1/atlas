@@ -1,0 +1,161 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "atlas:scheduler:1",
+ "title": "config/scheduler.yaml: the owner's settings for unattended work. Everything is optional.",
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "schema_version"
+ ],
+ "properties": {
+  "schema_version": {
+   "const": 1
+  },
+  "resources": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "min_free_disk_gb": {
+     "type": "number",
+     "minimum": 1,
+     "maximum": 10000,
+     "default": 20
+    },
+    "min_memory_free_percent": {
+     "type": "object",
+     "additionalProperties": false,
+     "properties": {
+      "light": {
+       "type": "number",
+       "minimum": 0,
+       "maximum": 100,
+       "default": 5
+      },
+      "local_llm": {
+       "type": "number",
+       "minimum": 0,
+       "maximum": 100,
+       "default": 8
+      },
+      "build": {
+       "type": "number",
+       "minimum": 0,
+       "maximum": 100,
+       "default": 20
+      },
+      "gpu_exclusive": {
+       "type": "number",
+       "minimum": 0,
+       "maximum": 100,
+       "default": 25
+      }
+     }
+    },
+    "max_load_per_core": {
+     "type": "object",
+     "additionalProperties": false,
+     "properties": {
+      "light": {
+       "type": "number",
+       "minimum": 0.1,
+       "maximum": 100,
+       "default": 4
+      },
+      "local_llm": {
+       "type": "number",
+       "minimum": 0.1,
+       "maximum": 100,
+       "default": 2
+      },
+      "build": {
+       "type": "number",
+       "minimum": 0.1,
+       "maximum": 100,
+       "default": 1
+      },
+      "gpu_exclusive": {
+       "type": "number",
+       "minimum": 0.1,
+       "maximum": 100,
+       "default": 1
+      }
+     }
+    },
+    "max_gpu_percent": {
+     "type": "number",
+     "minimum": 1,
+     "maximum": 100,
+     "default": 30
+    },
+    "idle_seconds": {
+     "type": "number",
+     "minimum": 0,
+     "maximum": 86400,
+     "default": 600
+    },
+    "steady_seconds": {
+     "type": "number",
+     "minimum": 0,
+     "maximum": 300,
+     "default": 10
+    }
+   }
+  },
+  "quota": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "accounts": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "string"
+     },
+     "description": "provider -> OpenUsage account reference, needed when several accounts of one kind exist"
+    }
+   }
+  },
+  "max_running": {
+   "type": "integer",
+   "minimum": 1,
+   "maximum": 8,
+   "default": 2
+  },
+  "retention": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "history_days": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 3650,
+     "default": 90
+    },
+    "output_days": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 3650,
+     "default": 30
+    }
+   }
+  },
+  "notify": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "macos": {
+     "type": "boolean",
+     "default": false
+    }
+   }
+  },
+  "unattended_cloud": {
+   "type": "array",
+   "uniqueItems": true,
+   "items": {
+    "type": "string"
+   },
+   "default": [],
+   "description": "cloud providers a schedule may use while nobody is watching. Empty: none. Being authorized for delegated runs is not enough"
+  }
+ }
+}

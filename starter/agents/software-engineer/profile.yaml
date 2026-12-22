@@ -1,0 +1,26 @@
+schema_version: 1
+id: software-engineer
+name: Software Engineer
+description: Implements small, well-specified changes and tests in an existing codebase.
+category: engineering
+tags: [code, tests]
+scope: {availability: global}
+instructions: AGENT.md
+skills: []
+private_skills: []
+requirements: [filesystem_read, filesystem_write]
+execution:
+  provider: inherit
+  model: inherit
+  automatic_fallback: false
+  sandbox_required: true
+  timeout_seconds: 900
+  max_delegation_depth: 1
+  max_concurrency: 1
+permissions:
+  project_scope: invocation_authorized
+  filesystem: workspace_write
+  network: none
+  mcp_tools: []
+  tools: []
+  external_destinations: []

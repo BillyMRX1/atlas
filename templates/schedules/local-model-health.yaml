@@ -1,0 +1,21 @@
+# Check every 15 minutes that the local model server answers.
+# Change before use: project (example-project).
+# Needs: nothing extra; local-model-health ships with Atlas.
+schema_version: 1
+id: local-model-health
+name: Local model health check
+description: Every 15 minutes, ask the local model server if it is alive.
+trigger:
+  type: interval
+  every_seconds: 900
+  timezone: UTC            # your zone, for example Europe/Berlin
+project: example-project
+missed:
+  policy: skip
+notify:
+  events: [failed]
+  channels: [inbox]
+work:
+  - id: health-check
+    kind: command
+    command: local-model-health

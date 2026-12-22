@@ -1,0 +1,26 @@
+schema_version: 1
+id: release-manager
+name: Release Manager
+description: Checks from evidence whether a release is ready.
+category: engineering
+tags: [release]
+scope: {availability: global}
+instructions: AGENT.md
+skills: []
+private_skills: []
+requirements: [filesystem_read]
+execution:
+  provider: inherit
+  model: inherit
+  automatic_fallback: false
+  sandbox_required: true
+  timeout_seconds: 900
+  max_delegation_depth: 1
+  max_concurrency: 1
+permissions:
+  project_scope: invocation_authorized
+  filesystem: read_only
+  network: none
+  mcp_tools: []
+  tools: []
+  external_destinations: []

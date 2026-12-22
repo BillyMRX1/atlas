@@ -1,0 +1,9 @@
+schema_version: 1
+projects:
+  - {id: website, path: ~/code/website, access: write}
+  - {id: handbook, path: ~/code/handbook, access: read_only, agents: [documentation-writer, code-reviewer]}
+  - id: client-work                    # only the local model may touch this one
+    path: ~/code/client-work
+    access: write
+    worker_policy: {mode: fixed_worker, provider: pi-local, model: example-model, on_unavailable: refuse}
+  - {id: client-contracts, path: ~/code/client-work/contracts, access: never}

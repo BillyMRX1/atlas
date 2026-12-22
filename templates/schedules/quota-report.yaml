@@ -1,0 +1,16 @@
+# Save the remaining quota of each subscription every hour.
+# Change before use: project (example-project).
+# Needs: nothing extra; quota-report ships with Atlas.
+schema_version: 1
+id: quota-report
+name: Quota report
+description: Record remaining quota per subscription once an hour.
+trigger:
+  type: cron
+  expression: "0 * * * *"
+  timezone: UTC            # your zone, for example Europe/Berlin
+project: example-project
+work:
+  - id: quota-report
+    kind: command
+    command: quota-report

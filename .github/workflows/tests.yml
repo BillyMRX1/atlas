@@ -1,0 +1,32 @@
+name: tests
+on:
+  push: {branches: [main]}
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  tests:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix: {python: ["3.12", "3.14"]}
+    steps:
+      - uses: actions/checkout@v7
+        with: {persist-credentials: false}
+      # Homebrew's uv is used so that no third-party action is needed.
+      - run: brew install uv
+      - run: uv python install ${{ matrix.python }}
+      - run: uv sync --frozen --python ${{ matrix.python }}
+      - run: .venv/bin/python -m pytest
+      - name: The package builds and starts
+        run: |
+          uv build
+          uv venv --python ${{ matrix.python }} "$RUNNER_TEMP/venv"
+          uv pip install --python "$RUNNER_TEMP/venv" dist/*.whl
+          ATLAS_HOME="$RUNNER_TEMP/home" "$RUNNER_TEMP/venv/bin/atlas" init
+          ATLAS_HOME="$RUNNER_TEMP/home" "$RUNNER_TEMP/venv/bin/atlas" doctor --system
+          "$RUNNER_TEMP/venv/bin/atlas-mcp" --help

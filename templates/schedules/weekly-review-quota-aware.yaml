@@ -1,0 +1,32 @@
+# Weekly review with a cloud model if quota allows, otherwise the local model.
+# Change before use: project (example-project), agents example-reviewer and routes.
+# Needs: the cloud route claude/claude/example-cloud-model needs a policy decision by the owner first.
+schema_version: 1
+id: weekly-review-quota-aware
+name: Weekly review, quota aware
+description: Run a weekly review on a cloud model while quota remains, else fall back to local.
+trigger:
+  type: cron
+  expression: "0 7 * * 1"
+  timezone: UTC            # your zone, for example Europe/Berlin
+project: example-project
+work:
+  - id: review
+    kind: agent
+    agent: example-reviewer
+    task: Review the week's changes in this project and report findings and follow-ups.
+    execution:
+      mode: quota_aware
+      routes:
+        - harness: claude
+          provider: claude
+          model: example-cloud-model
+          quota:
+            min_remaining:
+              weekly: 30
+              session: 20
+            on_unknown: next_route
+          requires_approval: true
+        - harness: pi
+          provider: pi-local
+          model: example-local-model

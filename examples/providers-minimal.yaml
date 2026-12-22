@@ -1,0 +1,3 @@
+# Authorizes nothing. Loading agents, sharing skills, MCP and `atlas verify` work like this.
+schema_version: 1
+providers: {}

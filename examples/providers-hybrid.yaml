@@ -1,0 +1,10 @@
+# AUTHORIZES A CLOUD PROVIDER as well as a local one. Atlas never moves work from one to the other by itself.
+schema_version: 1
+providers:
+  codex:
+    delegation_authorized: true
+  pi-local:
+    endpoint: http://127.0.0.1:8080/v1
+    delegation_authorized: true
+    default_model: example-model
+    models: [{id: example-model}]

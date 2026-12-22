@@ -1,0 +1,17 @@
+schema_version: 1
+id: generic-shell
+name: Any harness with a shell (CLI fallback)
+detect:
+  paths: []
+caller_env: []
+skills:
+  supported: false
+mcp:
+  supported: false
+  method: none
+instructions:
+  supported: false
+  method: none
+reload: "Nothing to reload: run atlas --caller <name> ... directly."
+notes:
+  - "Fallback integration: the harness runs the atlas command from its shell tool; nothing is installed"

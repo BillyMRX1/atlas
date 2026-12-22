@@ -1,0 +1,98 @@
+schema_version: 1
+profiles:
+  python-tests:
+    description: Run pytest from the project's own .venv
+    sandbox: python
+    steps:
+      - id: tests
+        argv: ["{project}/.venv/bin/python", -m, pytest, -q]
+        cwd: "{project}"
+        parser: exit_code
+        timeout_s: 600
+  node-tests:
+    description: Run the project's npm test script
+    sandbox: node
+    steps:
+      - id: tests
+        argv: [npm, test]
+        cwd: "{project}"
+        parser: exit_code
+        timeout_s: 600
+  # Mobile and game projects. These need an owner grant: atlas verify <profile> --request-grant
+  unity-editmode:
+    sandbox: unity
+    description: Compile + full EditMode suite (Unity batch mode). Proves compile/EditMode only.
+    # name your own editor version here
+    unity_bin: /Applications/Unity/Hub/Editor/current/Unity.app/Contents/MacOS/Unity
+    preconditions: [unity_editor_closed]
+    steps:
+      - id: editmode
+        argv: ["{unity}", "-batchmode", "-projectPath", "{project}", "-runTests", "-testPlatform", "EditMode",
+               "-testResults", "{evidence}/editmode.xml", "-logFile", "{evidence}/editmode.log"]
+        parser: unity_tests
+        results: "{evidence}/editmode.xml"
+        log: "{evidence}/editmode.log"
+        timeout_s: 1200
+  unity-full:
+    sandbox: unity
+    description: Compile + EditMode + PlayMode (Unity batch mode). Proves compile/automated tests only.
+    # name your own editor version here
+    unity_bin: /Applications/Unity/Hub/Editor/current/Unity.app/Contents/MacOS/Unity
+    preconditions: [unity_editor_closed]
+    steps:
+      - id: editmode
+        argv: ["{unity}", "-batchmode", "-projectPath", "{project}", "-runTests", "-testPlatform", "EditMode",
+               "-testResults", "{evidence}/editmode.xml", "-logFile", "{evidence}/editmode.log"]
+        parser: unity_tests
+        results: "{evidence}/editmode.xml"
+        log: "{evidence}/editmode.log"
+        timeout_s: 1200
+      - id: playmode
+        argv: ["{unity}", "-batchmode", "-projectPath", "{project}", "-runTests", "-testPlatform", "PlayMode",
+               "-testResults", "{evidence}/playmode.xml", "-logFile", "{evidence}/playmode.log"]
+        parser: unity_tests
+        results: "{evidence}/playmode.xml"
+        log: "{evidence}/playmode.log"
+        timeout_s: 1800
+  flutter-verify:
+    sandbox: flutter
+    description: Reusable Flutter static analysis and machine-readable unit/widget test suite.
+    preconditions: [flutter_available]
+    baseline_before_edit: true
+    test_globs: ["test/**/*_test.dart"]
+    steps:
+      - id: analyze
+        argv: ["flutter", "analyze", "lib", "test"]
+        cwd: "{project}"
+        parser: flutter_analyze
+        timeout_s: 300
+      - id: test
+        argv: ["flutter", "test", "--machine"]
+        cwd: "{project}"
+        parser: flutter_test
+        timeout_s: 600
+  android-gradle-unit:
+    sandbox: gradle
+    description: Reusable Android Gradle JVM unit test suite (JUnit XML).
+    steps:
+      - id: unit
+        argv: ["./gradlew", ":app:testDebugUnitTest", "--quiet"]
+        cwd: "{project}/android"
+        parser: junit_xml
+        results: "{project}/android/app/build/test-results/testDebugUnitTest"
+        timeout_s: 600
+  # Any other language: name the program and its folder, then approve them once with --request-grant
+  cargo-test:
+    description: "Run a Rust project's tests. Run `cargo build` once first: they need Cargo.lock, target/ and downloaded dependencies."
+    sandbox: generic
+    extend:
+      executables: [cargo]
+      toolchains: ["/opt/homebrew", "/Library/Developer/CommandLineTools"]      # Rust from Homebrew
+      project_writes: [target]
+      project_executables: true        # cargo starts the test program it built
+    steps:
+      - id: tests
+        argv: [cargo, test, --offline]
+        cwd: "{project}"
+        parser: exit_code
+        timeout_s: 900

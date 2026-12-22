@@ -1,0 +1,16 @@
+# Check Atlas configuration, approvals and agents for problems every day at 08:30.
+# Change before use: project (example-project).
+# Needs: nothing extra; atlas-audit ships with Atlas.
+schema_version: 1
+id: atlas-audit
+name: Atlas audit
+description: Daily health check of the Atlas home configuration.
+trigger:
+  type: cron
+  expression: "30 8 * * *"
+  timezone: UTC            # your zone, for example Europe/Berlin
+project: example-project
+work:
+  - id: audit
+    kind: command
+    command: atlas-audit

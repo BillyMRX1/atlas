@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "atlas:tools-registry:1",
+  "title": "Atlas deterministic tools registry (tools/registry.yaml)",
+  "type": "object", "additionalProperties": false,
+  "required": ["schema_version", "tools"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "tools": {"type": "object", "propertyNames": {"pattern": "^[a-z0-9][a-z0-9_-]{0,40}$"},
+      "additionalProperties": {
+        "type": "object", "additionalProperties": false,
+        "required": ["description", "entry", "effect"],
+        "properties": {
+          "description": {"type": "string"},
+          "entry": {"type": "string", "description": "path relative to tools/scripts/ — executed with an argv array, never a shell", "pattern": "^[A-Za-z0-9_./-]+$"},
+          "interpreter": {"enum": ["python", "none"]},
+          "args_schema": {"type": "object"},
+          "effect": {"enum": ["read", "write", "destructive", "external"]},
+          "allowed_paths": {"type": "array", "items": {"enum": ["workspace", "none"]}},
+          "network": {"enum": ["none", "local_only"]},
+          "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 600},
+          "version": {"type": "string"},
+          "provenance": {"type": "string"},
+          "enabled": {"type": "boolean"}
+        }
+      }}
+  }
+}

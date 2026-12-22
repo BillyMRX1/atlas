@@ -1,0 +1,30 @@
+# Claude Code adapter (data only; logic lives in core/atlas_core/harness.py)
+schema_version: 1
+id: claude
+name: Claude Code
+detect:
+  binary: claude
+  version_args: ["--version"]          # verified 2.1.340 prints "2.1.340 (Claude Code)"
+  paths: ["~/.claude", "~/.claude.json", "~/.claude/skills", "~/.claude/CLAUDE.md"]
+caller_env: ["CLAUDECODE"]             # verified present in Claude Code child processes (hint only)
+skills:
+  supported: true
+  dir: ~/.claude/skills                # <name>/SKILL.md; ~/.claude/skills/synced belongs to another installer
+  method: symlink
+mcp:
+  supported: true
+  method: cli                          # ~/.claude.json is rewritten by the app: never hand-edit
+  config_path: ~/.claude.json
+  json_key: mcpServers                 # user scope = top-level mcpServers (read-only inspection)
+  add_argv: ["{bin}", "mcp", "add-json", "-s", "user", "{name}", "{json}"]
+  remove_argv: ["{bin}", "mcp", "remove", "-s", "user", "{name}"]
+instructions:
+  supported: true
+  path: ~/.claude/CLAUDE.md
+  method: managed_block
+reload: >-
+  Start a new Claude Code session: user-scope MCP servers and skills are read at
+  session start (MCP: documented; skills hot-reload: not verified).
+notes:
+  - "verified: claude mcp add-json/remove syntax from --help (2.1.340)"
+  - "verified: user skills dir ~/.claude/skills/<name>/SKILL.md"

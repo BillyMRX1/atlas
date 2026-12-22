@@ -1,0 +1,66 @@
+[project]
+name = "atlas-core"
+version = "0.1.0a1"
+description = "Shared specialist agents, skills, MCP tools and sandboxed delegated runs for the AI coding tools on your Mac"
+readme = "README.md"
+requires-python = ">=3.12"
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Operating System :: MacOS",
+  "Programming Language :: Python :: 3",
+  "Private :: Do Not Upload",
+]
+dependencies = [
+  "pyyaml==6.0.3",
+  "jsonschema==4.25.1",
+  "fastmcp[code-mode]==4.2.7",
+  "croniter==8.0.0",
+  # also used directly; fastmcp brings them, these are the versions the code was written for
+  "mcp-types>=2.3,<3",
+  "starlette>=1.10,<2",
+  "uvicorn>=0.56,<1",
+]
+
+[dependency-groups]
+dev = ["pytest==8.4.2"]
+
+[project.scripts]
+atlas = "atlas_core.entry:cli"
+atlas-mcp = "atlas_core.entry:mcp"
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build]
+dev-mode-dirs = ["core"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["core/atlas_core"]
+
+# The resources live beside the code in the repository and inside the package when installed (core/atlas_core/paths.py).
+[tool.hatch.build.targets.wheel.force-include]
+"defaults" = "atlas_core/_dist/defaults"
+"gui" = "atlas_core/_dist/gui"
+"integrations/adapters" = "atlas_core/_dist/integrations/adapters"
+"integrations/bootstrap.md" = "atlas_core/_dist/integrations/bootstrap.md"
+"providers/pi-agent/settings.json" = "atlas_core/_dist/providers/pi-agent/settings.json"
+"sandbox" = "atlas_core/_dist/sandbox"
+"schemas" = "atlas_core/_dist/schemas"
+"skills/atlas" = "atlas_core/_dist/skills/atlas"
+"starter" = "atlas_core/_dist/starter"
+"templates" = "atlas_core/_dist/templates"
+
+# The source archive holds only what is listed here. Build it from committed files (docs/releasing.md).
+[tool.hatch.build.targets.sdist]
+only-include = [
+  ".editorconfig", ".gitattributes", ".github", ".gitignore", "CHANGELOG.md", "CONTRIBUTING.md", "README.md", "SECURITY.md",
+  "bin", "core", "defaults", "docs", "examples", "gui", "integrations", "providers/pi-agent/settings.json", "sandbox", "schemas",
+  "skills/atlas", "starter", "templates", "tests", "uv.lock",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

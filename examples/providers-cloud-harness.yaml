@@ -1,0 +1,5 @@
+# AUTHORIZES A CLOUD PROVIDER. Runs count toward the account that the codex command is signed in to.
+schema_version: 1
+providers:
+  codex:
+    delegation_authorized: true

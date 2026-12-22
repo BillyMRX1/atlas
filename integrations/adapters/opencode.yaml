@@ -1,0 +1,27 @@
+schema_version: 1
+id: opencode
+name: OpenCode (candidate)
+detect:
+  binary: opencode
+  version_args: ["--version"]          # verified: "opencode v2.2.5"
+  paths: ["~/.config/opencode", "~/.config/opencode/opencode.json", "~/.agents/skills", "~/.config/opencode/AGENTS.md"]
+caller_env: []
+skills:
+  supported: true
+  dir: ~/.agents/skills                # also reads ~/.config/opencode/skills: one placement only
+  method: symlink
+  shared_with: [codex, antigravity, pi]
+mcp:
+  supported: true
+  method: json_merge
+  config_path: ~/.config/opencode/opencode.json
+  json_key: mcp                        # entry {type: local, command: [cmd, ...args], enabled: true} (docs; not verified locally)
+instructions:
+  supported: true
+  path: ~/.config/opencode/AGENTS.md
+  method: managed_block
+reload: >-
+  Restart OpenCode; a running OpenCode service may cache configuration (not verified).
+notes:
+  - "status: candidate (entry shape from upstream docs, not verified against 2.2.5)"
+  - "opencode.jsonc (comments) is not merged: Atlas reports a conflict instead"

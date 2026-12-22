@@ -1,0 +1,8 @@
+schema_version: 1
+commands:
+  file-digest:
+    description: Print the SHA-256 of one file of the project
+    argv: [shasum, -a, "256", "{file}"]
+    sandbox: generic
+    params:
+      file: {type: string, required: true}

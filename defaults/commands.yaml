@@ -1,0 +1,7 @@
+# Commands that ship with Atlas. A home's config/commands.yaml adds its own; it cannot change these.
+schema_version: 1
+commands:
+  local-model-health: {description: Check that the local model server answers, builtin: local-model-health, timeout_seconds: 30}
+  quota-report: {description: Save the remaining quota of each subscription as OpenUsage last saw it, builtin: quota-report, timeout_seconds: 30}
+  atlas-audit: {description: "Check Atlas configuration, approvals and agents for problems", builtin: atlas-audit, timeout_seconds: 120}
+  agent-performance: {description: "Summarize recent jobs per agent and model: count, success rate, duration", builtin: agent-performance, timeout_seconds: 60}

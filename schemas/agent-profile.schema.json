@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "atlas:agent-profile:1",
+  "title": "Atlas specialist package profile (agents/<slug>/profile.yaml)",
+  "description": "A capability package, not a model or daemon. Lifecycle state is NOT stored here: it lives in owner-controlled state so editing a folder can never activate or grant anything.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "id", "name", "description", "instructions", "execution", "permissions"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "id": {"type": "string", "pattern": "^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$"},
+    "name": {"type": "string", "minLength": 1, "maxLength": 80},
+    "description": {"type": "string", "minLength": 1, "maxLength": 600},
+    "category": {"type": "string", "maxLength": 40},
+    "tags": {"type": "array", "items": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,30}$"}, "maxItems": 20, "uniqueItems": true},
+    "scope": {"type": "object", "additionalProperties": false,
+      "properties": {
+        "availability": {"enum": ["global", "project"]},
+        "projects": {"type": "array", "items": {"type": "string"}}
+      }},
+    "instructions": {"type": "string", "pattern": "^[A-Za-z0-9_.-]+\\.md$"},
+    "skills": {"type": "array", "items": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$"}, "uniqueItems": true},
+    "private_skills": {"type": "array", "items": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$"}, "uniqueItems": true},
+    "requirements": {"type": "array", "uniqueItems": true,
+      "items": {"enum": ["vision", "tool_calling", "long_context", "structured_output", "filesystem_read", "filesystem_write", "browser", "code_mode", "local_only"]}},
+    "execution": {
+      "type": "object", "additionalProperties": false,
+      "required": ["provider", "model"],
+      "properties": {
+        "provider": {"type": "string", "description": "'inherit' (default) or a provider id from config/providers.yaml"},
+        "model": {"type": "string", "description": "'inherit' (default) or a model id/alias valid for the provider"},
+        "allow_provider_override": {"type": "boolean", "default": true},
+        "allow_model_override": {"type": "boolean", "default": true},
+        "allowed_providers": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+        "automatic_fallback": {"const": false},
+        "sandbox_required": {"type": "boolean", "default": true},
+        "timeout_seconds": {"type": "integer", "minimum": 5, "maximum": 3600},
+        "max_delegation_depth": {"type": "integer", "minimum": 0, "maximum": 3},
+        "max_concurrency": {"type": "integer", "minimum": 1, "maximum": 8}
+      }
+    },
+    "permissions": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "project_scope": {"enum": ["invocation_authorized"]},
+        "filesystem": {"enum": ["none", "read_only", "workspace_write"]},
+        "network": {"enum": ["none", "local_only", "declared"]},
+        "mcp_tools": {"type": "array", "items": {"$ref": "#/$defs/grant"}},
+        "tools": {"type": "array", "items": {"$ref": "#/$defs/grant"}},
+        "external_destinations": {"type": "array", "items": {"type": "string"}}
+      }
+    }
+  },
+  "$defs": {
+    "grant": {
+      "type": "object", "additionalProperties": false, "required": ["tool", "access"],
+      "properties": {
+        "tool": {"type": "string", "pattern": "^[A-Za-z0-9_.-]+(\\.\\*)?$"},
+        "access": {"enum": ["allow", "read_only", "ask", "deny"]}
+      }
+    }
+  }
+}

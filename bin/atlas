@@ -1,0 +1,11 @@
+#!/bin/sh
+# Atlas CLI launcher. Finds the Atlas code from this script's real location; your data is in $ATLAS_HOME or ~/.atlas,
+# so it works from any cwd and through a symlink. `-P` and a fixed PYTHONPATH keep files in that
+# cwd from being imported. No global install needed.
+SELF="$0"
+while [ -L "$SELF" ]; do
+  T="$(readlink "$SELF")"; case "$T" in /*) SELF="$T";; *) SELF="$(dirname "$SELF")/$T";; esac
+done
+ROOT="$(cd "$(dirname "$SELF")/.." && pwd -P)"
+[ -x "$ROOT/.venv/bin/python" ] || { echo "atlas: this copy has no Python environment yet; run \`uv sync --frozen\` in $ROOT" >&2; exit 1; }
+PYTHONPATH="$ROOT/core" exec "$ROOT/.venv/bin/python" -P -m atlas_core.cli "$@"

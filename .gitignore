@@ -1,0 +1,33 @@
+# Tools
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+node_modules/
+dist/
+build/
+.DS_Store
+
+# Secrets
+*.secret
+.env
+.env.*
+
+# A user's content belongs in the Atlas home, never here
+/agents/
+/skills/global/
+/config/
+/mcp/
+/tools/
+/schedules/
+/state/
+/logs/
+/backups/
+/.staging/
+/atlas-home.json
+.ai/
+HANDOFF.md
+*.bak*
+auth.json

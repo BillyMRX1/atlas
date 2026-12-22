@@ -1,0 +1,135 @@
+;; Atlas local worker (Pi + a model served on this machine) — macOS Seatbelt profile.
+;; Rules:
+;;   * writes only to WORK_DIR (the authorized project, or the job scratch dir for
+;;     read-only runs), the job's own dir and Pi's bookkeeping files in AGENT_DIR;
+;;   * Atlas state/, backups/, logs/ unreadable except the job's own dir and AGENT_DIR;
+;;     Atlas config/ and providers/ never writable (even when Atlas itself is the project);
+;;   * secret paths unreadable; NO unix-socket connections; network only to
+;;     the model server on this machine (LLM);
+;;   * no signals to processes outside this sandbox, no Apple Events, no keychain,
+;;     pasteboard or LaunchServices (`open URL` would escape the network rule).
+;; Enforced by the kernel, not by the model. Rule order matters: the LAST matching rule wins.
+;; Parameters (sandbox-exec -D, all absolute real paths):
+;;   HOME, WORK_DIR, PROJECT_READ, PI_BIN, PI_INSTALL, PI_NODE,
+;;   JOB_DIR, AGENT_DIR, AGENT_DIR_RE and WORK_DIR_RE (regex-escaped), ATLAS_ROOT (the Atlas home), ATLAS_SOURCE (the running code). The runner appends
+;;   one more deny per protected path of the owner's policy (GUARD0..n).
+(version 1)
+(allow default)
+
+;; ---- writes: deny everywhere, then allow the few places the worker needs
+(deny file-write*)
+(allow file-write*
+  (subpath (param "WORK_DIR"))
+  (subpath (param "JOB_DIR"))
+  (literal "/dev/null") (literal "/dev/zero") (literal "/dev/dtracehelper")
+  (regex #"^/dev/tty") (regex #"^/dev/fd/") (regex #"^/dev/ptmx$") (regex #"^/dev/ttys"))
+
+;; ---- file contents: authorize this project's data and the installed runtimes
+(deny file-read-data
+  (subpath "/Users") (subpath "/Volumes")
+  (subpath "/private/tmp") (subpath "/private/var/tmp") (subpath "/private/var/folders")
+  (subpath "/opt/homebrew/var") (subpath "/usr/local/var")
+  (require-all (subpath "/opt/homebrew/etc") (require-not (subpath "/opt/homebrew/etc/openssl@3")) (require-not (subpath "/opt/homebrew/etc/ca-certificates")))
+  (require-all (subpath "/usr/local/etc") (require-not (subpath "/usr/local/etc/openssl@3")) (require-not (subpath "/usr/local/etc/ca-certificates"))))
+(allow file-read-data
+  (subpath (param "PROJECT_READ"))
+  (subpath (param "AGENT_DIR"))
+  (subpath (param "JOB_DIR"))
+  (literal (param "PI_BIN"))
+  (subpath (param "PI_INSTALL"))
+  (subpath (param "PI_NODE"))
+  (literal (param "PATH_NODE")))
+
+;; ---- secret paths stay denied even if nested in an authorized project
+(deny file-read* file-write*
+  (subpath (string-append (param "HOME") "/.ssh"))
+  (subpath (string-append (param "HOME") "/.aws"))
+  (subpath (string-append (param "HOME") "/.gnupg"))
+  (subpath (string-append (param "HOME") "/.config/gh"))
+  (subpath (string-append (param "HOME") "/.docker"))
+  (subpath (string-append (param "HOME") "/.gemini"))
+  (subpath (string-append (param "HOME") "/.config/gcloud"))
+  (subpath (string-append (param "HOME") "/.azure"))
+  (subpath (string-append (param "HOME") "/.kube"))
+  (subpath (string-append (param "HOME") "/.config/op"))
+  (subpath (string-append (param "HOME") "/.password-store"))
+  (subpath (string-append (param "HOME") "/.local/share/keyrings"))
+  (subpath (string-append (param "HOME") "/Library/Keychains"))
+  (subpath (string-append (param "HOME") "/Library/Messages"))
+  (subpath (string-append (param "HOME") "/Library/Mail"))
+  (subpath (string-append (param "HOME") "/Library/Cookies"))
+  (subpath (string-append (param "HOME") "/Library/Safari"))
+  (subpath (string-append (param "HOME") "/Library/Containers/com.apple.Safari"))
+  (subpath (string-append (param "HOME") "/Library/Application Support/Google/Chrome"))
+  (subpath (string-append (param "HOME") "/Library/Application Support/BraveSoftware"))
+  (subpath (string-append (param "HOME") "/Library/Application Support/Firefox"))
+  (subpath (string-append (param "HOME") "/Library/Application Support/Arc"))
+  (subpath (string-append (param "HOME") "/Library/Application Support/Dia"))
+  (subpath (string-append (param "HOME") "/Library/Application Support/Microsoft Edge"))
+  (subpath (string-append (param "HOME") "/.claude/projects"))
+  (subpath (string-append (param "HOME") "/.codex/sessions"))
+  (subpath (string-append (param "HOME") "/.pi/agent/sessions"))
+  (literal (string-append (param "HOME") "/.claude.json"))
+  (literal (string-append (param "HOME") "/.claude/.credentials.json"))
+  (literal (string-append (param "HOME") "/.claude/.env"))
+  (literal (string-append (param "HOME") "/.codex/auth.json"))
+  (literal (string-append (param "HOME") "/.pi/agent/auth.json"))
+  (literal (string-append (param "HOME") "/.pi/agent/mcp-auth.json"))
+  (literal (string-append (param "HOME") "/.pi/agent/models.json"))
+  (literal (string-append (param "HOME") "/.netrc"))
+  (literal (string-append (param "HOME") "/.npmrc")))
+
+;; ---- Atlas private runtime: unreadable / unwritable ...
+(deny file-read* file-write*
+  (subpath (string-append (param "ATLAS_ROOT") "/state"))
+  (subpath (string-append (param "ATLAS_ROOT") "/backups"))
+  (subpath (string-append (param "ATLAS_ROOT") "/logs")))
+;; ... and Atlas owner configuration is never writable by a worker
+(deny file-write*
+  (subpath (string-append (param "ATLAS_ROOT") "/config"))
+  (subpath (string-append (param "ATLAS_ROOT") "/providers")))
+;; ... the whole Atlas root (code, registries, agents, skills) is never writable by a worker
+(deny file-write* (subpath (param "ATLAS_ROOT")))
+;; ... nor the installed Atlas code that enforces these rules, even if it is inside the project
+(deny file-write* (subpath (param "ATLAS_SOURCE")))
+;; ... the workspace's git metadata is never writable: a planted hook/filter/fsmonitor
+;; would later execute outside the sandbox when any tool runs git
+(deny file-write*
+  (subpath (string-append (param "WORK_DIR") "/.git"))
+  (literal (string-append (param "WORK_DIR") "/.git"))
+  (literal (string-append (param "WORK_DIR") "/.gitmodules"))
+  (subpath (string-append (param "WORK_DIR") "/.plastic"))
+  (literal (string-append (param "WORK_DIR") "/.plastic")))
+;; ... the same at any depth of the workspace and in any letter case (nested repositories, submodules), and for files that
+;; other tools in the owner's session read as configuration or run as hooks
+(deny file-write*
+  (regex (string-append "^" (param "WORK_DIR_RE") "/(.*/)?\\.[gG][iI][tT](/|$)")) (regex (string-append "^" (param "WORK_DIR_RE") "/(.*/)?\\.[gG][iI][tT][mM][oO][dD][uU][lL][eE][sS]$"))
+  (regex (string-append "^" (param "WORK_DIR_RE") "/(.*/)?\\.[pP][lL][aA][sS][tT][iI][cC](/|$)")) (regex (string-append "^" (param "WORK_DIR_RE") "/(.*/)?\\.[hH][uU][sS][kK][yY](/|$)"))
+  (regex (string-append "^" (param "WORK_DIR_RE") "/(.*/)?\\.([cC][lL][aA][uU][dD][eE]|[cC][oO][dD][eE][xX]|[gG][eE][mM][iI][nN][iI]|[cC][uU][rR][sS][oO][rR]|[pP][iI]|[aA][gG][eE][nN][tT][sS]|[oO][pP][eE][nN][cC][oO][dD][eE]|[vV][sS][cC][oO][dD][eE])(/|$)"))
+  (regex (string-append "^" (param "WORK_DIR_RE") "/(.*/)?\\.([mM][cC][pP]\\.[jJ][sS][oO][nN]|[eE][nN][vV][rR][cC])$")))
+;; ... no preferences: cfprefsd would write them outside the sandbox on the worker's behalf
+(deny user-preference-write)
+;; ... except this job's own dir, and the Pi agent dir (read; bookkeeping files writable)
+(allow file-read* (subpath (param "AGENT_DIR")))
+(allow file-read* file-write* (subpath (param "JOB_DIR")))
+(allow file-write*
+  (regex (string-append "^" (param "AGENT_DIR_RE") "/(trust|auth|models-store|settings)\\.json(\\.lock(/.*)?|\\.tmp.*)?$")))
+;; path resolution needs metadata (lstat) of the ancestors of AGENT_DIR / JOB_DIR;
+;; this reveals only that the directories exist, never their listing or contents
+(allow file-read-metadata
+  (literal (string-append (param "ATLAS_ROOT") "/state"))
+  (literal (string-append (param "ATLAS_ROOT") "/state/jobs")))
+
+;; ---- network: only the local model server; no unix sockets
+(deny network*)
+(allow network-outbound (remote ip (param "LLM")))
+
+;; ---- process / IPC containment
+(deny signal)
+(allow signal (target same-sandbox))
+(deny appleevent-send)
+(deny mach-lookup
+  (global-name "com.apple.SecurityServer")
+  (global-name "com.apple.securityd.xpc")
+  (global-name "com.apple.pasteboard.1")
+  (global-name "com.apple.coreservices.launchservicesd"))

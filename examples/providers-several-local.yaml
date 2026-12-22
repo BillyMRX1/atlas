@@ -1,0 +1,18 @@
+# Authorizes two model servers on this Mac.
+schema_version: 1
+providers:
+  pi-local:
+    endpoint: http://127.0.0.1:8080/v1
+    delegation_authorized: true
+    models: [{id: example-small-model}]
+  second-server:
+    description: A second server; it answers its health check at another path
+    harness: pi
+    executor: pi
+    locality: local
+    auth: local
+    isolation: kernel_sandbox
+    endpoint: http://127.0.0.1:11434/v1
+    health_path: /api/version
+    delegation_authorized: true
+    models: [{id: example-large-model}]

@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "atlas:harness-adapter:1",
+  "title": "Capability-based harness adapter (integrations/adapters/<id>.yaml)",
+  "type": "object", "additionalProperties": false,
+  "required": ["schema_version", "id", "name", "detect"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$"},
+    "name": {"type": "string"},
+    "detect": {"type": "object", "additionalProperties": false, "properties": {
+      "binary": {"type": "string"}, "version_args": {"type": "array", "items": {"type": "string"}},
+      "paths": {"type": "array", "items": {"type": "string"}}}},
+    "caller_env": {"type": "array", "items": {"type": "string"}, "description": "env var names whose presence identifies this harness as the caller (trusted only as a hint unless set by the launcher/installer)"},
+    "skills": {"type": "object", "additionalProperties": false, "properties": {
+      "supported": {"type": "boolean"}, "dir": {"type": "string"}, "method": {"enum": ["symlink", "copy"]},
+      "shared_with": {"type": "array", "items": {"type": "string"}}}},
+    "mcp": {"type": "object", "additionalProperties": false, "properties": {
+      "supported": {"type": "boolean"},
+      "method": {"enum": ["cli", "json_merge", "none"]},
+      "config_path": {"type": "string"},
+      "json_key": {"type": "string"},
+      "add_argv": {"type": "array", "items": {"type": "string"}},
+      "remove_argv": {"type": "array", "items": {"type": "string"}},
+      "get_argv": {"type": "array", "items": {"type": "string"}}}},
+    "instructions": {"type": "object", "additionalProperties": false, "properties": {
+      "supported": {"type": "boolean"}, "path": {"type": "string"}, "method": {"enum": ["managed_block", "none"]}}},
+    "reload": {"type": "string"},
+    "notes": {"type": "array", "items": {"type": "string"}}
+  }
+}

@@ -1,0 +1,13 @@
+schema_version: 1
+id: file-digest
+name: Daily file digest
+trigger:
+  type: cron
+  expression: "0 9 * * 1-5"
+  timezone: Europe/Berlin
+project: website
+work:
+  - id: digest
+    kind: command
+    command: file-digest
+    params: {file: README.md}

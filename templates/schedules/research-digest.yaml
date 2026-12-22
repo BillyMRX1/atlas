@@ -1,0 +1,29 @@
+# Weekly research digest: fetch sources, then summarize them with the local model.
+# Change before use: project (example-project) and the task text.
+# Needs: the owner must register the command example-fetch; a local model route for the agent step.
+schema_version: 1
+id: research-digest
+name: Research digest
+description: Fetch research items and write a weekly digest with the local model.
+trigger:
+  type: cron
+  expression: "0 9 * * 1"
+  timezone: UTC            # your zone, for example Europe/Berlin
+project: example-project
+work:
+  # The owner must register this command in config/commands.yaml first.
+  - id: fetch
+    kind: command
+    command: example-fetch
+  - id: digest
+    kind: agent
+    needs: [fetch]
+    agent: example-agent
+    write: false
+    task: Read the fetched research items and write a short weekly digest of the most important findings.
+    execution:
+      mode: fixed
+      routes:
+        - harness: pi
+          provider: pi-local
+          model: example-local-model

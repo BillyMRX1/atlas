@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "atlas:schedule:1",
+  "title": "Atlas schedule definition (schedules/<id>.yaml). Never contains secrets. Unknown keys are refused.",
+  "type": "object", "additionalProperties": false,
+  "required": ["schema_version", "id", "name", "trigger", "project", "work"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "id": {"$ref": "#/$defs/slug"},
+    "name": {"type": "string", "minLength": 1, "maxLength": 120},
+    "description": {"type": "string", "maxLength": 1000},
+    "trigger": {"oneOf": [
+      {"type": "object", "additionalProperties": false, "required": ["type", "at"],
+       "properties": {"type": {"const": "once"}, "at": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2})?$", "description": "local wall time in `timezone`"}, "timezone": {"$ref": "#/$defs/tz"}}},
+      {"type": "object", "additionalProperties": false, "required": ["type", "every_seconds"],
+       "properties": {"type": {"const": "interval"}, "every_seconds": {"type": "integer", "minimum": 60}, "anchor": {"type": "string", "description": "ISO local time; default = activation time"}, "timezone": {"$ref": "#/$defs/tz"}}},
+      {"type": "object", "additionalProperties": false, "required": ["type", "expression"],
+       "properties": {"type": {"const": "cron"}, "expression": {"type": "string", "pattern": "^\\S+( \\S+){4}$", "description": "exactly 5 fields"}, "timezone": {"$ref": "#/$defs/tz"}}}
+    ]},
+    "expires_at": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}"},
+    "missed": {"type": "object", "additionalProperties": false, "properties": {
+      "policy": {"enum": ["coalesce", "skip", "run_all"], "default": "coalesce"},
+      "catchup_window_seconds": {"type": "integer", "minimum": 60, "default": 43200},
+      "max_catchup_runs": {"type": "integer", "minimum": 1, "maximum": 10, "default": 3}}},
+    "overlap": {"enum": ["skip", "queue_one", "cancel_previous", "allow"], "default": "skip"},
+    "project": {"$ref": "#/$defs/slug", "description": "id in config/projects.yaml; never a raw path"},
+    "subdir": {"type": "string", "pattern": "^(?!/)(?!.*\\.\\.).+$"},
+    "priority": {"type": "integer", "minimum": 0, "maximum": 100, "default": 50},
+    "work": {"type": "array", "minItems": 1, "maxItems": 20, "items": {"$ref": "#/$defs/step"}},
+    "session": {"type": "object", "additionalProperties": false, "properties": {
+      "policy": {"enum": ["fresh", "fresh_with_project_context", "fresh_with_task_history", "resume"], "default": "fresh"},
+      "history_runs": {"type": "integer", "minimum": 1, "maximum": 5, "default": 1}}},
+    "retry": {"$ref": "#/$defs/retry"},
+    "resources": {"$ref": "#/$defs/resources"},
+    "max_wait_seconds": {"type": "integer", "minimum": 0, "default": 21600, "description": "total time allowed in waiting_* states before the execution is skipped"},
+    "max_runtime_seconds": {"type": "integer", "minimum": 1, "maximum": 43200, "default": 3600},
+    "notify": {"type": "object", "additionalProperties": false, "properties": {
+      "events": {"type": "array", "uniqueItems": true, "items": {"enum": ["succeeded", "completed_unverified", "failed", "timed_out", "interrupted", "waiting_approval", "waiting_quota", "skipped"]}},
+      "channels": {"type": "array", "uniqueItems": true, "items": {"enum": ["inbox", "macos"]}}}},
+    "auto_pause_after_failures": {"type": "integer", "minimum": 1, "maximum": 20, "default": 3}
+  },
+  "$defs": {
+    "slug": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"},
+    "tz": {"type": "string", "default": "UTC", "pattern": "^[A-Za-z_]+(/[A-Za-z0-9_+-]+)*$"},
+    "retry": {"type": "object", "additionalProperties": false, "properties": {
+      "max_attempts": {"type": "integer", "minimum": 1, "maximum": 5, "default": 1},
+      "backoff_seconds": {"type": "integer", "minimum": 10, "default": 60},
+      "backoff_factor": {"type": "number", "minimum": 1, "maximum": 4, "default": 2},
+      "idempotent": {"type": "boolean", "default": false, "description": "owner's assertion; required for any retry after work may have started"}}},
+    "resources": {"type": "object", "additionalProperties": false, "properties": {
+      "class": {"enum": ["light", "local_llm", "build", "gpu_exclusive"], "default": "light"},
+      "min_free_disk_gb": {"type": "integer", "minimum": 1},
+      "only_when_idle_seconds": {"type": "integer", "minimum": 0}}},
+    "quota": {"type": "object", "additionalProperties": false, "required": ["min_remaining"], "properties": {
+      "min_remaining": {"type": "object", "minProperties": 1, "propertyNames": {"pattern": "^[A-Za-z]+$"},
+        "additionalProperties": {"type": "number", "minimum": 0, "maximum": 100}},
+      "on_unknown": {"enum": ["wait", "next_route", "fail"], "default": "wait"}}},
+    "route": {"type": "object", "additionalProperties": false, "required": ["harness", "provider", "model"], "properties": {
+      "harness": {"$ref": "#/$defs/slug"}, "provider": {"$ref": "#/$defs/slug"},
+      "model": {"type": "string", "minLength": 1, "not": {"const": "inherit"}},
+      "quota": {"$ref": "#/$defs/quota"},
+      "requires_approval": {"type": "boolean", "default": false}}},
+    "execution": {"type": "object", "additionalProperties": false, "required": ["mode", "routes"], "properties": {
+      "mode": {"enum": ["fixed", "local_first", "ordered", "quota_aware"]},
+      "routes": {"type": "array", "minItems": 1, "maxItems": 5, "items": {"$ref": "#/$defs/route"}},
+      "on_unavailable": {"enum": ["wait", "fail"], "default": "wait"}},
+      "if": {"properties": {"mode": {"const": "fixed"}}}, "then": {"properties": {"routes": {"maxItems": 1}}}},
+    "step": {"type": "object", "required": ["id", "kind"],
+      "properties": {"id": {"$ref": "#/$defs/slug"}, "kind": {"enum": ["agent", "command", "verify", "agent_verified", "qa", "approval"]},
+        "needs": {"type": "array", "items": {"$ref": "#/$defs/slug"}},
+        "agent": {"$ref": "#/$defs/slug"}, "task": {"type": "string", "minLength": 1, "maxLength": 100000},
+        "write": {"type": "boolean", "default": false},
+        "execution": {"$ref": "#/$defs/execution"},
+        "command": {"$ref": "#/$defs/slug", "description": "id in config/commands.yaml; argv is never accepted here"},
+        "params": {"type": "object", "additionalProperties": {"type": ["string", "integer", "boolean"]}},
+        "profile": {"$ref": "#/$defs/slug"}, "scenario": {"$ref": "#/$defs/slug"},
+        "max_repairs": {"type": "integer", "minimum": 0, "maximum": 3},
+        "message": {"type": "string", "maxLength": 500},
+        "timeout_seconds": {"type": "integer", "minimum": 5, "maximum": 3600},
+        "retry": {"$ref": "#/$defs/retry"}, "resources": {"$ref": "#/$defs/resources"},
+        "success": {"type": "object", "additionalProperties": false, "properties": {
+          "verify_profile": {"$ref": "#/$defs/slug"},
+          "artifact": {"type": "string", "description": "relative path that must be created or changed by this step"},
+          "result_json_schema": {"type": "object"}}}},
+      "additionalProperties": false,
+      "allOf": [
+        {"if": {"properties": {"kind": {"const": "agent"}}}, "then": {"required": ["agent", "task", "execution"], "not": {"anyOf": [{"required": ["command"]}, {"required": ["profile"]}, {"required": ["scenario"]}]}}},
+        {"if": {"properties": {"kind": {"const": "agent_verified"}}}, "then": {"required": ["agent", "task", "execution", "profile"]}},
+        {"if": {"properties": {"kind": {"const": "command"}}}, "then": {"required": ["command"], "not": {"anyOf": [{"required": ["agent"]}, {"required": ["execution"]}, {"required": ["task"]}]}}},
+        {"if": {"properties": {"kind": {"const": "verify"}}}, "then": {"required": ["profile"]}},
+        {"if": {"properties": {"kind": {"const": "qa"}}}, "then": {"required": ["scenario"]}},
+        {"if": {"properties": {"kind": {"const": "approval"}}}, "then": {"required": ["message"]}}
+      ]}
+  }
+}

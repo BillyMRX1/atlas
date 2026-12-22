@@ -1,0 +1,29 @@
+# Summarize today's progress on weekdays at 18:00.
+# Change before use: project (example-project) and the task text.
+# Needs: the pi harness, provider pi-local and a local model registered.
+schema_version: 1
+id: daily-progress-report
+name: Daily progress report
+description: A read-only agent writes a short summary of the day's progress.
+trigger:
+  type: cron
+  expression: "0 18 * * 1-5"
+  timezone: UTC            # your zone, for example Europe/Berlin
+project: example-project
+session:
+  policy: fresh_with_project_context
+retry:
+  max_attempts: 3
+  idempotent: true
+work:
+  - id: progress-report
+    kind: agent
+    agent: example-agent
+    write: false
+    task: Read the files of this project and the handoff notes, then write a short summary of today's progress.
+    execution:
+      mode: fixed
+      routes:
+        - harness: pi
+          provider: pi-local
+          model: example-local-model

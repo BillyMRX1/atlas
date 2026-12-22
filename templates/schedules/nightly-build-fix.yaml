@@ -1,0 +1,31 @@
+# Every night an agent repairs a failing check, then a person signs off. Atlas never merges or pushes.
+# Change before use: project (example-project), agent example-agent, profile example-profile, the model.
+# Needs: the pi harness, provider pi-local and a local model registered.
+schema_version: 1
+id: nightly-build-fix
+name: Nightly build fix
+description: Repair the build until its verification profile passes, then ask for human sign-off.
+trigger:
+  type: cron
+  expression: "0 2 * * *"
+  timezone: UTC            # your zone, for example Europe/Berlin
+project: example-project
+retry:
+  max_attempts: 1
+work:
+  - id: improve
+    kind: agent_verified
+    agent: example-agent
+    profile: example-profile
+    max_repairs: 2
+    task: Make the verification profile pass with the smallest change that fixes the cause.
+    execution:
+      mode: fixed
+      routes:
+        - harness: pi
+          provider: pi-local
+          model: example-local-model
+  - id: signoff
+    kind: approval
+    needs: [improve]
+    message: The nightly build fix is ready for sign-off. Atlas never merges or pushes.
