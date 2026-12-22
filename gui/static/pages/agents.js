@@ -1,4 +1,4 @@
-import { h, get, post, pill, yesNo, table, errorBox, emptyState, clear, fmtTime, icon, kv, announce, copyButton, agentHref } from "../lib.js";
+import { h, get, post, pill, yesNo, table, errorBox, emptyState, clear, fmtTime, icon, kv, announce, copyButton, agentHref, command } from "../lib.js";
 import { stageAndReview, openDialog } from "../review.js";
 import { eventSummary } from "./activity.js";
 
@@ -23,7 +23,7 @@ async function list(view, params, ctx) {
 
   if (!agents.length) {
     view.append(h("section", { class: "card" }, emptyState("No agents yet",
-      "Atlas starts with zero agents. Create one here, with the CLI (atlas agents create <slug>), or by asking any Atlas-aware harness to draft one — drafts from any path show up here for review.",
+      ["Atlas starts with zero agents. Create one here, with the CLI (", command("agents create <slug>"), "), or by asking any Atlas-aware harness to draft one — drafts from any path show up here for review."],
       h("a", { class: "btn btn-primary", href: "#/agents/new" }, icon("plus"), "Create agent"))));
     return;
   }

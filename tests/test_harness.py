@@ -699,3 +699,10 @@ def test_no_message_shows_a_command_that_may_reach_another_home():
         found += [f"{f.name}:{n.lineno}: {n.value.strip()[:140]}" for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)
                   and id(n) not in docs and re.search(r"(?<![\w/.-])atlas " + verbs + r"\b", n.value) and not any(a in n.value for a in allowed)]
     assert found == []
+
+
+def test_the_web_page_writes_out_no_command_for_the_home():
+    """Pages use `command(...)` from lib.js. Only the sign-in message cannot: the server does not answer there."""
+    static = Path(harness.__file__).resolve().parents[2] / "gui" / "static"
+    found = [f"{f.name}: {m[0]}" for f in sorted(static.rglob("*.js")) for m in re.finditer(r"\batlas (agents|changes|sync|schedule|run|install|doctor|projects|skills|gui)\b", f.read_text())]
+    assert found == ["app.js: atlas gui"]

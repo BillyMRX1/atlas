@@ -1,4 +1,4 @@
-import { h, get, post, pill, fmtTime, fmtDuration, table, emptyState, errorBox, announce, clear } from "../lib.js";
+import { h, get, post, pill, fmtTime, fmtDuration, table, emptyState, errorBox, announce, clear, command } from "../lib.js";
 import { openDialog } from "../review.js";
 
 // One readable line per event; every value is rendered as text (already redacted server-side).
@@ -58,7 +58,7 @@ export async function render(view, params, ctx) {
   // ------------------------------------------------------------------ jobs
   const jobsSection = h("section", { class: "card", "aria-labelledby": "jobs-h" }, h("h2", { id: "jobs-h" }, "Jobs (delegated runs)"));
   if (!jobs.length) {
-    jobsSection.append(emptyState("No jobs yet", "Jobs appear when a harness or the CLI delegates a run to a provider (atlas run …). The GUI never starts runs on its own."));
+    jobsSection.append(emptyState("No jobs yet", ["Jobs appear when a harness or the CLI delegates a run to a provider (", command("run …"), "). The GUI never starts runs on its own."]));
   } else if (!shownJobs.length) {
     jobsSection.append(emptyState("No matching jobs", "Clear the status or agent filter to see other recorded jobs."));
   } else {

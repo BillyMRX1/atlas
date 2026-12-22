@@ -1,5 +1,5 @@
 // Drafts persist on step transitions and when the user chooses Save draft.
-import { h, get, post, pill, errorBox, clear, announce, icon, copyButton, slugify, SLUG_RE, agentHref } from "../lib.js";
+import { h, get, post, pill, errorBox, clear, announce, icon, copyButton, slugify, SLUG_RE, agentHref, command } from "../lib.js";
 import { toYaml } from "../yaml.js";
 import { renderReview } from "../review.js";
 import { checksView, usage } from "./agents.js";
@@ -321,7 +321,7 @@ function step1(body, view, renderSide) {
       methodHost.append(field("w-dup", "Agent to duplicate", sel, "Copies its files into a new draft with a new slug; its grants are re-reviewed before apply."));
     } else if (f.method === "import") {
       methodHost.append(field("w-import", "Draft JSON file", importIn,
-        ["Use the same format as ", h("code", null, "atlas agents create <slug> --spec draft.json"), ". The files object can include profile.yaml, Markdown instructions, and agent-local files. The slug becomes the package id when you save in the wizard."]));
+        ["Use the same format as ", command("agents create <slug> --spec draft.json"), ". The files object can include profile.yaml, Markdown instructions, and agent-local files. The slug becomes the package id when you save in the wizard."]));
     } else if (f.method === "ai") {
       methodHost.append(h("div", { class: "notice notice-info" },
         h("p", null, h("strong", null, "AI-assisted drafting happens in your harness, not here. "),
