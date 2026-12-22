@@ -27,6 +27,18 @@ FAKE = textwrap.dedent('''\
         mode = json.load(open(os.path.join(here, "mode.json"))).get(name, "ok")
     except OSError:
         mode = "leak_key" if name == "pi" else "ok"
+    if name == "codex" and sys.argv[1:] == ["--version"]:
+        print(mode if mode.startswith("codex") else "codex-cli 0.179.0")
+        sys.exit(0)
+    if name == "codex" and sys.argv[-3:] == ["mcp", "list", "--json"]:      # answers like the real one: servers from a file, minus those switched off
+        if mode == "no_list":
+            sys.exit("unknown command")
+        try:
+            names = json.load(open(os.path.join(here, "codex-servers.json")))
+        except OSError:
+            names = []
+        print(json.dumps([{{"name": n, "enabled": f"mcp_servers.{{n}}.enabled=false" not in sys.argv or n == "stubborn"}} for n in names]))
+        sys.exit(0)
     data = "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.read()
     probe = {{}}
     if name == "pi":
@@ -660,3 +672,67 @@ except OSError:
     ("/p/agent/bin/pi", "/p/agent/install"), ("/n/node_modules/pi", "/n/install")])
 def test_pi_install_folder(program, folder):
     assert runner()._pi_install(Path(program)) == Path(folder)
+
+
+def test_a_codex_worker_gets_none_of_the_users_mcp_servers(env):
+    """Codex hides the worker's environment from its MCP servers, so the Atlas gateway there would serve a worker as if it were the user."""
+    go = lambda: api().run(None, "x", cwd=str(env.proj), caller="codex")
+    given = lambda: (lambda argv: [argv[i + 1] for i, a in enumerate(argv) if a == "-c"])(last_call(env, "codex")["argv"])
+    extras = ["features.plugins=false", "features.apps=false"]
+    go()
+    assert given() == extras
+    (env.fb / "codex-servers.json").write_text('["atlas", "my-issues"]')
+    go()
+    assert given() == [*extras, "mcp_servers.atlas.enabled=false", "mcp_servers.my-issues.enabled=false"]
+    jobs = len(list(env.paths.jobs.glob("j_*")))
+    (env.fb / "call-codex.json").unlink()
+    (env.fb / "codex-servers.json").write_text('["atlas", "stubborn"]')
+    with pytest.raises(Exception) as e:
+        go()
+    assert code_of(e) == "isolation_unavailable" and "stubborn" in str(e.value)
+    set_mode(env, codex="no_list")
+    with pytest.raises(Exception) as e:
+        go()
+    assert code_of(e) == "isolation_unavailable" and "unknown command" in str(e.value)
+    assert not (env.fb / "call-codex.json").exists() and len(list(env.paths.jobs.glob("j_*"))) == jobs
+
+
+def test_a_codex_that_does_not_answer_is_stopped_with_its_children(env, monkeypatch):
+    monkeypatch.setattr(runner(), "CODEX_LIST_TIMEOUT", 2)
+    (env.fb / "codex").write_text(f"#!/bin/sh\nsleep 300 &\necho $! > '{env.fb}/child.pid'\nwait\n")
+    with pytest.raises(Exception) as e:
+        api().run(None, "x", cwd=str(env.proj), caller="codex")
+    assert code_of(e) == "provider_unavailable"          # a schedule waits and tries again
+    pid = int((env.fb / "child.pid").read_text())
+    for _ in range(50):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.1)
+    raise AssertionError("the child of the stopped program is still running")
+
+
+@pytest.mark.parametrize("answer,ok", [
+    ("codex-cli 0.179.0", True), ("codex-cli 0.169.0", True), ("codex-cli 0.169.1-alpha.2", True), ("codex-cli 1.0.0", True), ("codex 0.170.0+build", True),
+    ("codex-cli 0.168.0", False), ("codex-cli 0.169.0-alpha.9", False), ("codex-cli 0.99.0", False), ("codex-cli 0.0.0", False), ("codex-cli", False),
+    ("", False), ("codex-cli 0.179", False), ("codex-cli 0.179.0\nnotice", False)])
+def test_which_codex_versions_may_be_workers(answer, ok):
+    if ok:
+        return runner()._codex_version(answer + "\n")
+    with pytest.raises(Exception) as e:
+        runner()._codex_version(answer + "\n")
+    assert code_of(e) == "isolation_unavailable" and "0.169.0 or later" in str(e.value)
+
+
+def test_an_old_codex_is_refused_as_a_worker_only(env):
+    set_mode(env, codex="codex-cli 0.168.0")
+    (env.fb / "call-codex.json").unlink(missing_ok=True)
+    for write in (False, True):
+        with pytest.raises(Exception) as e:
+            api().run(None, "x", cwd=str(env.proj), caller="codex", readonly=not write)
+        assert code_of(e) == "isolation_unavailable" and "0.168.0" in str(e.value) and "Update Codex" in str(e.value)
+    assert not (env.fb / "call-codex.json").exists() and not list(env.paths.jobs.glob("j_*"))
+    make_agent("fixture-load")
+    assert "instructions" in api().load_agent("fixture-load", caller="codex")
+    assert api().run(None, "x", cwd=str(env.proj), provider="pi-local", model="example-local", caller="codex")["status"] == "succeeded"

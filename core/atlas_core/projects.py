@@ -94,7 +94,7 @@ def unapproved(paths: AtlasPaths, entries: list[dict], target: Path, matched: di
     # a rule that was never approved, around or inside the folder, can only narrow it, so only approved ones are compared
     for e in [matched, *(e for e in entries if e["id"] != matched["id"] and e["id"] in approved and touches(e["path"]))]:
         if why := expansions(paths, approved.get(e["id"]), permissions(e)):
-            return f"project '{e['id']}' was changed outside the approval process ({'; '.join(why)}); use `atlas projects set`"
+            return f"project '{e['id']}' was changed outside the approval process ({'; '.join(why)}); use `{paths.command('projects set')}`"
     here = {e["id"]: e for e in entries}
     for pid, old in approved.items():
         if touches(old["path"]) and (pid not in here or not touches(here[pid]["path"])):

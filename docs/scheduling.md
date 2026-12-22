@@ -78,12 +78,12 @@ work:
 
 ## Which harness and model
 
-- Every agent step lists `routes`: harness, provider and model. Atlas never uses a route that is not listed.
+- Every agent step lists `routes`: harness, provider and model. Atlas may choose among them as the mode below says, and never uses a route that is not listed. Listing several is how you allow an alternative; activating the schedule approves it.
 - Validation checks each route against `config/providers.yaml`: the provider must be known and authorized for
   delegated runs, the harness must match, the model must be registered, inside the provider's allowlist and not marked unavailable.
 - Four modes: `fixed` (exactly one route), `ordered` (try the routes in the order you list them), `local_first`
   (ordered, but local routes must come before cloud routes) and `quota_aware` (ordered, but every cloud route must state a quota limit).
-- Atlas checks which model answered. If it is not the one you asked for, the step fails and is never retried.
+- Atlas checks which model answered. For a local model, the step fails unless exactly the one you asked for is reported. For a cloud tool, Atlas can check only if the tool names its model, and it compares the names loosely. A step that failed this way is never retried.
 - Cloud providers are refused in schedules until you list them in `config/scheduler.yaml` (`unattended_cloud: [codex]`). Being authorized for
   delegated runs is not enough: Codex's own sandbox, for example, lets it read every file of yours.
 - A route with `requires_approval: true` waits for your approval every time it is used (see Approvals).
@@ -110,8 +110,8 @@ work:
 | interrupted | a process died; what it did is unknown |
 | skipped | the due time was skipped, or a step it needed did not succeed |
 
-**`completed_unverified` is not success.** The work finished and no check looked at the result: the step set no
-`success` check. Add one (`artifact`, `result_json_schema` or `verify_profile`) or use kind `agent_verified` to get a real `succeeded`.
+**`completed_unverified` is not success.** An agent finished and no check looked at the result: the step set no
+`success` check. (A command step succeeds when the command does.) Add one (`artifact`, `result_json_schema` or `verify_profile`) or use kind `agent_verified` to get a real `succeeded`.
 
 ## Retries and crashes
 
@@ -211,7 +211,7 @@ it was written in. Parameters are checked against the entry: type (string, integ
   macOS sandbox that denies by default, never through a shell.
 - A provider must be authorized for delegated runs; a cloud provider without a sandbox is refused unless your policy allows unsandboxed cloud runs.
 - A writing step needs a project with access `write` and an agent with `workspace_write` permission; otherwise the agent runs read-only.
-- The model that answered is checked against the model you asked for; a mismatch fails the step. Error text is masked before it is stored or shown.
+- The model that answered is checked against the model you asked for, as far as the tool reports it; a mismatch fails the step. Error text is masked before it is stored or shown.
 - The scheduler runs as you, one instance per Atlas home; its database and folders are private to you.
 
 ## What it does not do

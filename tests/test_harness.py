@@ -1,8 +1,11 @@
 """Harness integration tests. All harness CLIs are FAKES living in the disposable
 HOME; PATH is restricted so the real claude/codex/agy/pi/opencode are never run."""
+import ast
 import dataclasses
 import json
 import os
+import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -211,24 +214,24 @@ def test_install_all_preserves_unmanaged_state(env):
     assert cj["numStartups"] == 42 and cj["projects"] == CLAUDE_JSON["projects"]
     assert cj["mcpServers"]["github"] == CLAUDE_JSON["mcpServers"]["github"]
     assert cj["mcpServers"]["atlas"]["command"] == mcp_cmd
-    assert cj["mcpServers"]["atlas"]["args"] == ["--caller", "claude"]
+    assert cj["mcpServers"]["atlas"]["args"] == ["--caller", "claude", "--home", str(env.root)]
 
     ct = tomllib.loads((home / ".codex" / "config.toml").read_text())
     assert ct["model"] == "gpt-test" and ct["mcp_servers"]["node_repl"]["command"] == "node"
-    assert ct["mcp_servers"]["atlas"] == {"command": mcp_cmd, "args": ["--caller", "codex"]}
+    assert ct["mcp_servers"]["atlas"] == {"command": mcp_cmd, "args": ["--caller", "codex", "--home", str(env.root)]}
 
     ag = json.loads((home / ".gemini" / "config" / "mcp_config.json").read_text())
-    assert ag == {"mcpServers": {"atlas": {"command": mcp_cmd, "args": ["--caller", "antigravity"]}}}
+    assert ag == {"mcpServers": {"atlas": {"command": mcp_cmd, "args": ["--caller", "antigravity", "--home", str(env.root)]}}}
 
     pj = json.loads((home / ".pi" / "agent" / "mcp.json").read_text())
     assert pj["autoEnableCodemode"] is False and pj["mcpServers"]["fs"] == PI_MCP["mcpServers"]["fs"]
-    assert pj["mcpServers"]["atlas"] == {"command": mcp_cmd, "args": ["--caller", "pi"]}
+    assert pj["mcpServers"]["atlas"] == {"command": mcp_cmd, "args": ["--caller", "pi", "--home", str(env.root)]}
     assert (home / ".pi" / "agent" / "mcp.json").read_text().startswith('{\n    "')  # indent kept
 
     oc_path = home / ".config" / "opencode" / "opencode.json"
     oc = json.loads(oc_path.read_text())
     assert oc["theme"] == "system" and oc["mcp"]["other"] == OPENCODE["mcp"]["other"]
-    assert oc["mcp"]["atlas"] == {"type": "local", "command": [mcp_cmd, "--caller", "opencode"], "enabled": True}
+    assert oc["mcp"]["atlas"] == {"type": "local", "command": [mcp_cmd, "--caller", "opencode", "--home", str(env.root)], "enabled": True}
     assert stat.S_IMODE(oc_path.stat().st_mode) == 0o640
 
     agents_md = (home / ".codex" / "AGENTS.md").read_text()
@@ -268,7 +271,7 @@ def test_second_install_is_a_noop(env):
 def test_zero_byte_mcp_config_roundtrip(env):
     f = env.home / ".gemini" / "config" / "mcp_config.json"
     _apply(env, harness.plan_install(env, ["antigravity"], ["mcp"]))
-    assert json.loads(f.read_text())["mcpServers"]["atlas"]["args"] == ["--caller", "antigravity"]
+    assert json.loads(f.read_text())["mcpServers"]["atlas"]["args"] == ["--caller", "antigravity", "--home", str(env.root)]
     _apply(env, harness.plan_uninstall(env, ["antigravity"]))
     assert f.read_bytes() == b""
 
@@ -392,7 +395,7 @@ def test_exec_ops_pin_home_and_absolute_fake_binary(env):
         assert o["argv"][2].startswith(str(env.home / ".local" / "bin"))
         assert o["affects"] == [o["path"]]
     codex = [o for o in execs if o["argv"][2].endswith("codex")][0]
-    assert codex["argv"][3:] == ["mcp", "add", "atlas", "--", str(env.launch_root / "bin" / "atlas-mcp"), "--caller", "codex"]
+    assert codex["argv"][3:] == ["mcp", "add", "atlas", "--", str(env.launch_root / "bin" / "atlas-mcp"), "--caller", "codex", "--home", str(env.root)]
 
 
 # ------------------------------------------------------------- uninstall
@@ -559,3 +562,147 @@ def test_import_inventory_never_returns_secrets(env):
     assert {s["name"] for s in inv["claude"]["skills"]} == {"my-own", "sync-a"}
     with pytest.raises(harness.HarnessError):
         harness.import_inventory(env, "nope")
+
+
+# ---- the registered home (a harness starts without the terminal's environment)
+
+HOMES = ["personal", "wörk space", "company"]
+
+
+def _registered(home: Path) -> dict[str, list[str]]:
+    js = lambda f, k: json.loads((home / f).read_text())[k]["atlas"]      # noqa: E731
+    out = {h: [e["command"], *e["args"]] for h, e in {
+        "claude": js(".claude.json", "mcpServers"), "antigravity": js(".gemini/config/mcp_config.json", "mcpServers"), "pi": js(".pi/agent/mcp.json", "mcpServers"),
+        "codex": tomllib.loads((home / ".codex" / "config.toml").read_text())["mcp_servers"]["atlas"]}.items()}
+    return {**out, "opencode": js(".config/opencode/opencode.json", "mcp")["command"]}
+
+
+@pytest.mark.parametrize("name", HOMES)
+def test_every_registration_and_fallback_names_its_home(env, name):
+    root = env.root.parent / name
+    shutil.copytree(env.root, root)
+    mine = dataclasses.replace(env, root=root)
+    plan = harness.plan_install(mine, ALL)
+    changes.apply(mine, plan["id"], channel="cli-tty")
+    for argv in _registered(env.home).values():
+        assert argv[argv.index("--home") + 1] == str(root)
+    block = (env.home / ".codex" / "AGENTS.md").read_text()
+    argv = shlex.split(re.search(r"fallback: `(.*?) <command>`", block)[1])
+    assert argv[argv.index("--home") + 1] == str(root)
+    assert harness.plan_sync(mine)["status"] == "noop"
+    other = harness.plan_install(env, ALL)          # a second home does not take over the first one's entries
+    assert {c["component"] for c in other["conflicts"]} >= {"mcp", "instructions"} and "--home" in _registered(env.home)["pi"]
+
+
+def test_an_older_registration_without_a_home_is_updated_by_sync(env, monkeypatch):
+    with monkeypatch.context() as m:
+        m.setattr(harness, "_mcp_args", lambda _p, hid: ["--caller", hid])
+        plan = harness.plan_install(env, ALL)
+        changes.apply(env, plan["id"], channel="cli-tty")
+    assert "--home" not in _registered(env.home)["claude"]
+    said = [i for h in harness.doctor(env) for i in h.get("issues", []) if "out of date" in i["message"]]
+    assert said and all(f"--home {shlex.quote(str(env.root))} sync" in i["fix"] for i in said)
+    plan = harness.plan_sync(env)
+    changes.apply(env, plan["id"], channel="cli-tty")
+    assert all(argv[-2:] == ["--home", str(env.root)] for argv in _registered(env.home).values())
+
+
+@pytest.mark.parametrize("program", ["cli", "gateway"])
+def test_the_home_argument_wins_and_is_never_guessed(tmp_path, program):
+    core = Path(harness.__file__).resolve().parents[1]
+    user = tmp_path / "user"
+    user.mkdir()
+
+    def run(*args, **env_):
+        return subprocess.run([sys.executable, "-P", "-m", f"atlas_core.{program if args[0] != 'init!' else 'cli'}", *[a for a in args if a != "init!"]],
+                              env={"PATH": "/usr/bin:/bin", "HOME": str(user), "PYTHONPATH": str(core), **env_}, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    named = tmp_path / HOMES[1]
+    (tmp_path / "two\nlines").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "two\nlines")
+    assert run("init!", "init").returncode == 0 and run("init!", "--home", str(named), "init").returncode == 0
+    if program == "cli":
+        r = run("--home", str(named), "--json", "status", ATLAS_HOME=str(user / ".atlas"))
+        assert json.loads(r.stdout)["atlas_root"] == str(named)
+    for bad, why in (("relative/home", "absolute"), ("", "absolute"), ("~no-such-user/x", "--home"), (str(tmp_path / "a`b"), "backtick"),
+                     (str(tmp_path / "a\nb"), "control character"), (str(tmp_path / "<!-- atlas:end -->"), "<!--"), (str(tmp_path / "link"), "control character"), (str(tmp_path / "missing"), "no Atlas home")):
+        r = run(f"--home={bad}", *(["status"] if program == "cli" else []), ATLAS_HOME=str(named))
+        assert r.returncode == 2 and why in r.stderr and not (tmp_path / "missing").exists(), r.stderr
+
+
+def test_commands_shown_to_the_owner_name_a_custom_home(env):
+    from atlas_core.paths import AtlasPaths
+    assert AtlasPaths(root=env.home / ".atlas", home=env.home).command("changes apply x") == "atlas changes apply x"
+    assert AtlasPaths(root=env.home / "my home", home=env.home).command("init") == f"atlas --home '{env.home}/my home' init"
+
+
+def test_a_tool_that_was_never_connected_has_nothing_to_fix(env):
+    d = env.root / "skills" / "global" / "my-skill"
+    d.mkdir(parents=True)
+    (d / "SKILL.md").write_text("---\nname: my-skill\ndescription: Use when testing.\n---\n\nText.\n")
+    assert not [i for h in harness.doctor(env) for i in h["issues"]]
+    plan = harness.plan_install(env, ["pi"], components=["mcp"])
+    changes.apply(env, plan["id"], channel="cli-tty")
+    said = {h["id"]: [i["message"] for i in h["issues"]] for h in harness.doctor(env)}
+    assert any("not linked yet" in m for m in said["pi"]) and not said["claude"]
+
+
+def test_following_a_printed_command_changes_the_home_it_came_from(tmp_path):
+    core = Path(harness.__file__).resolve().parents[1]
+    user, named = tmp_path / "user", tmp_path / "work home"
+    user.mkdir()
+
+    def run(*args):
+        return subprocess.run([sys.executable, "-P", "-m", "atlas_core.cli", *args], env={"PATH": "/usr/bin:/bin", "HOME": str(user), "PYTHONPATH": str(core)},
+                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    run("init")
+    out = run("--home", str(named), "init").stdout + run("--home", str(named), "starter", "list").stdout + run("--home", str(named), "projects", "list").stdout
+    for home in ((), ("--home", str(named))):
+        r = run(*home, "agents", "create", "my-agent", "--name", "My Agent", "--description", "Does one thing for a test.")
+        assert r.returncode == 0, r.stderr
+    out += r.stdout
+    shown = re.findall(r"atlas (?:--home '[^']+' )?(?:agents|starter|projects|doctor|sync)\b", out)
+    assert len(shown) >= 5 and all(f"--home '{named}'" in s for s in shown), shown
+    again = run("--home", str(named), "agents", "create", "my-agent", "--name", "My Agent", "--description", "Does one thing for a test.")
+    assert f"--home '{named}' agents discard my-agent" in again.stderr
+    argv = shlex.split(re.search(r"Next: atlas (.*?)   ", r.stdout)[1])
+    assert run(*argv).returncode == 0
+    state = lambda *h: json.loads(run(*h, "--json", "agents", "list").stdout)[0]["status"]
+    assert state("--home", str(named)) == "active" and state() != "active"
+
+
+def test_letter_case_of_the_home_does_not_change_the_entries(env, monkeypatch):
+    from atlas_core.paths import AtlasPaths
+    real = env.root.parent / "Work Home"
+    shutil.copytree(env.root, real)
+    other = real.parent / "WORK HOME"
+    if not other.exists():
+        pytest.skip("this disk tells upper and lower case apart")
+    monkeypatch.setenv("ATLAS_HOME", str(other))
+    assert AtlasPaths.from_env().root == real.resolve()
+
+
+def test_a_placeholder_in_the_home_path_is_not_filled_in(env):
+    odd = dataclasses.replace(env, root=env.root.parent / "{{harness}}")
+    assert "{{harness}}'" in harness._render_block(odd, "codex")
+
+
+def test_no_message_shows_a_command_that_may_reach_another_home():
+    """Every command in a message comes from `paths.command` or `hint`, which name the home. Only the texts below may write one out."""
+    core = Path(harness.__file__).resolve().parent
+    allowed = ("need it", "writes to the tool", "is refused. Loading agents", "with --home, if", "# `atlas agents create", "open the URL printed", "Open the URL printed",
+               "for a new one-time URL", "atlas skills import", "run any command while holding", "Enforced for all Atlas-mediated")                        # these name a command, they do not ask for it, or say how to reach the home
+    verbs = r"(agents|changes|sync|projects|policy|skills|starter|schedule|scheduler|runtime|install|uninstall|doctor|init|run|result|gui|resources|mcp|models|worker|handoff)"
+    found = []
+    for f in core.rglob("*.py"):
+        tree = ast.parse(f.read_text())
+        docs = {id(n.body[0].value) for n in ast.walk(tree) if isinstance(n, (ast.Module, ast.ClassDef, ast.FunctionDef)) and n.body and isinstance(n.body[0], ast.Expr)}
+        found += [f"{f.name}:{n.lineno}: {n.value.strip()[:140]}" for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)
+                  and id(n) not in docs and re.search(r"(?<![\w/.-])atlas " + verbs + r"\b", n.value) and not any(a in n.value for a in allowed)]
+    assert found == []
+
+
+def test_the_web_page_writes_out_no_command_for_the_home():
+    """Pages use `command(...)` from lib.js. Only the sign-in message cannot: the server does not answer there."""
+    static = Path(harness.__file__).resolve().parents[2] / "gui" / "static"
+    found = [f"{f.name}: {m[0]}" for f in sorted(static.rglob("*.js")) for m in re.finditer(r"\batlas (agents|changes|sync|schedule|run|install|doctor|projects|skills|gui)\b", f.read_text())]
+    assert found == ["app.js: atlas gui"]

@@ -56,7 +56,7 @@ packages = ["core/atlas_core"]
 # The source archive holds only what is listed here. Build it from committed files (docs/releasing.md).
 [tool.hatch.build.targets.sdist]
 only-include = [
-  ".editorconfig", ".gitattributes", ".github", ".gitignore", "CHANGELOG.md", "CONTRIBUTING.md", "README.md", "SECURITY.md",
+  ".editorconfig", ".gitattributes", ".github", ".gitignore", "CHANGELOG.md", "CONTRIBUTING.md", "README.md", "ROADMAP.md", "SECURITY.md",
   "bin", "core", "defaults", "docs", "examples", "gui", "integrations", "providers/pi-agent/settings.json", "sandbox", "schemas",
   "skills/atlas", "starter", "templates", "tests", "uv.lock",
 ]

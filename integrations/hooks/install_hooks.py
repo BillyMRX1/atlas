@@ -16,13 +16,17 @@ import argparse
 import difflib
 import json
 import os
+import shlex
 import shutil
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 HOME = Path(os.environ.get("ATLAS_TARGET_HOME") or Path.home())
-ATLAS_HOME = Path(os.environ.get("ATLAS_HOME") or HOME / ".atlas")
+ATLAS_HOME = Path(os.environ.get("ATLAS_HOME") or HOME / ".atlas").expanduser()
+if not ATLAS_HOME.is_absolute():
+    sys.exit("ATLAS_HOME must be an absolute path: the hook runs in other folders")
+ATLAS_HOME = ATLAS_HOME.resolve()
 _CODE = Path(__file__).resolve().parents[2]
 _CURRENT = Path(os.environ.get("ATLAS_RUNTIME_DIR") or HOME / ".local" / "share" / "atlas") / "current"
 ROOT = _CURRENT if _CURRENT.is_symlink() and _CURRENT.resolve() == _CODE else _CODE      # stable across updates
@@ -38,7 +42,8 @@ TARGETS = {
 
 
 def command(harness: str) -> str:
-    return f"'{PY}' -I '{SCRIPT}' hook --harness {harness}"
+    # names the home: the harness does not have the ATLAS_HOME of this terminal
+    return f"/usr/bin/env ATLAS_HOME={shlex.quote(str(ATLAS_HOME))} {shlex.quote(str(PY))} -I {shlex.quote(str(SCRIPT))} hook --harness {harness}"
 
 
 def is_ours(group: dict) -> bool:

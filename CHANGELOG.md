@@ -6,7 +6,7 @@ First version prepared for the public.
 
 ### Added
 
-- Shared agents, skills and MCP tools for Claude Code, Codex, Antigravity, Pi and OpenCode (not fully checked).
+- Shared agents, skills and MCP tools for Claude Code, Codex, Antigravity, Pi and OpenCode. What was tested: `docs/compatibility.md`.
 - Delegated runs with worker policies, project permissions and a macOS sandbox for local workers.
 - Sandboxed verification and an optional repair loop.
 - Scheduler with approvals, resource limits, quota limits and an inbox.
@@ -16,6 +16,13 @@ First version prepared for the public.
 - `atlas version` and `atlas doctor --system`.
 - Installation as a Python package, besides managed releases.
 - For local model servers: `health_path`, `max_concurrent_runs`, `model_processes` and `keychain:` key references.
+
+- `--home` for `atlas` and `atlas-mcp`, and guides for customizing Atlas, several homes, compatibility and maintaining.
+
+### Fixed before the first release
+
+- Codex workers got the MCP servers, plugins and connectors from your Codex settings. The Atlas gateway among them could have been used to start further workers. They are now switched off for workers, and a run is refused if that fails or if Codex is older than 0.169.0.
+- Connected tools always opened `~/.atlas`, even if they were connected from another home. Entries now name their home. If you tried an earlier build, run `atlas sync --apply`.
 
 ### Known limits
 

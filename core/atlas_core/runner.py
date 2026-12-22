@@ -14,6 +14,7 @@ Secrets are passed to a worker only in its environment, never on argv or disk.
 """
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import json
 import os
@@ -374,9 +375,56 @@ def _build_claude(bin_: str, *, model, write, fs, instructions, job_dir: Path, c
     return argv, True        # prompt on stdin
 
 
-def _build_codex(bin_: str, *, model, write, fs, instructions, job_dir: Path, cwd) -> tuple[list, bool]:
+CODEX_LIST_TIMEOUT = 20
+CODEX_OLDEST = (0, 169, 0)      # before this, `codex exec` could trust a project by itself and then start the servers in its .codex folder
+CODEX_NO_EXTRAS = ["-c", "features.plugins=false", "-c", "features.apps=false"]
+
+
+def _codex_version(answer: str) -> None:
+    """Refuse a Codex that is too old, or whose version cannot be told, as a worker. A preview of the oldest version counts as older."""
+    m = re.fullmatch(r"codex(?:-cli)? (\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(?:\+\S+)?", answer.strip())
+    oldest = ".".join(map(str, CODEX_OLDEST))
+    if m and ((v := tuple(map(int, m.group(1, 2, 3)))) > CODEX_OLDEST or (v == CODEX_OLDEST and not m[4])):
+        return
+    found = f"this is {answer.strip().split()[-1][:40]}" if m else "its version could not be read"
+    _fail(f"Codex workers need Codex {oldest} or later, and {found}. Older versions may start MCP servers from a project's own settings. "
+          "Update Codex, or use another provider. Loading agents and using Atlas from Codex still work", "isolation_unavailable")
+
+
+def _codex_isolation(bin_: str, cwd, env: dict) -> list[str]:
+    """Options that keep the user's MCP servers, plugins and account connectors from a Codex worker, as for the other workers.
+    Codex starts servers without the worker's environment, so the Atlas gateway among them could not tell that a worker calls.
+    Codex itself is asked, in the worker's folder, because servers can come from several settings files; and asked again afterwards."""
+    def ask(*args: str) -> str:
+        p = subprocess.Popen([bin_, *args], cwd=str(cwd), env=env, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        try:
+            out, err = p.communicate(timeout=CODEX_LIST_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(p.pid, signal.SIGKILL)          # with anything it started
+            p.communicate()
+            _fail(f"Codex did not answer `{args[-1] if len(args) == 1 else 'mcp list'}` within {CODEX_LIST_TIMEOUT} s, which Atlas asks before it starts a worker", "provider_unavailable")
+        if p.returncode:
+            raise ValueError((err.strip().splitlines() or ["no reason given"])[0][:200])
+        return out
+
+    def enabled(options: list[str]) -> list[str]:
+        return [s["name"] for s in json.loads(ask(*options, "mcp", "list", "--json")) if s.get("enabled", True)]
+    try:
+        _codex_version(ask("--version"))
+        options = CODEX_NO_EXTRAS + [x for n in enabled(CODEX_NO_EXTRAS) for x in ("-c", f"mcp_servers.{n}.enabled=false")]
+        left = enabled(options) if len(options) > len(CODEX_NO_EXTRAS) else []
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as e:
+        _fail(f"cannot find out which MCP servers Codex would give the worker: {e}", "isolation_unavailable")
+    if left:
+        _fail(f"cannot keep these MCP servers of your Codex settings from the worker: {', '.join(left)}", "isolation_unavailable")
+    return options
+
+
+def _build_codex(bin_: str, *, model, write, fs, instructions, job_dir: Path, cwd, isolation=None) -> tuple[list, bool]:
     argv = [bin_, "exec", "--json", "--color", "never", "-s", "workspace-write" if write else "read-only",
-            "-C", str(cwd), "--skip-git-repo-check", "--ephemeral"]
+            "-C", str(cwd), "--skip-git-repo-check", "--ephemeral", *(isolation or [])]
     if model:
         argv += ["-m", model]
     argv.append("-")         # read the prompt from stdin
@@ -1090,6 +1138,13 @@ def start(paths: AtlasPaths, agent: str | None = None, task: str = "", cwd: str 
             key = _read_secret(paths, ref)
             extra_env[PI_KEY_ENV] = key
             secret_values.append(key)
+    isolation = None
+    if executor == "codex":
+        from .api import AtlasError
+        try:
+            isolation = _codex_isolation(bin_, cwdp, {**_child_env(executor, depth, ""), "PATH": child_path})
+        except AtlasError as e:
+            _refuse(paths, e.code, str(e), **ctx)
     # 8. concurrency slot
     cap = min(int(ex.get("max_concurrency", 1)), int(pol["max_concurrency"]),
               prov.get("max_concurrent_runs") or (1 if prov.get("locality") == "local" else 10**6))   # a local server: one worker at a time unless configured
@@ -1125,7 +1180,7 @@ def start(paths: AtlasPaths, agent: str | None = None, task: str = "", cwd: str 
             argv, use_stdin = _build_claude(bin_, **kw)
         elif executor == "codex":
             kw["instructions"] = ""
-            argv, use_stdin = _build_codex(bin_, **kw)
+            argv, use_stdin = _build_codex(bin_, isolation=isolation, **kw)
             if instructions:
                 prompt = f"{instructions}\n\n---\n\n{prompt}"
         elif executor == "antigravity":

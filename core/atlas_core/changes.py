@@ -516,7 +516,7 @@ def apply(paths: AtlasPaths, change_id: str, *, channel: str, reviewed_id: str |
         raise Forbidden("a delegated worker cannot act as the owner")
     with file_lock(paths.state / "apply.lock"):
         if _journal_path(paths).exists():
-            raise RecoveryRequired("run atlas changes recover before applying another change")
+            raise RecoveryRequired(f"run {paths.command('changes recover')} before applying another change")
         plan = load(paths, change_id)
         if plan["status"] != "pending":
             raise ChangeError(f"change {change_id} is {plan['status']}")
@@ -531,7 +531,7 @@ def apply(paths: AtlasPaths, change_id: str, *, channel: str, reviewed_id: str |
         if plan["approval_reasons"] and channel not in OWNER_CHANNELS:
             raise ApprovalRequired(
                 "owner approval required (" + "; ".join(plan["approval_reasons"]) +
-                f"). Review and apply in a terminal: atlas changes apply {change_id}  — or in the GUI.")
+                f"). Review and apply in a terminal: {paths.command('changes apply ' + change_id)}  — or in the GUI.")
         extra = [Path(r) for r in plan.get("extra_roots", [])]
         d = paths.changes / change_id
         # re-validate targets and staleness against the reviewed digests
@@ -634,7 +634,7 @@ def plan_restore(paths: AtlasPaths, backup_id: str) -> dict:
     if not man:
         raise ChangeError(f"unknown backup {backup_id}")
     if "after" not in man:
-        raise RecoveryRequired("backup has no committed change; use atlas changes recover for an interrupted apply")
+        raise RecoveryRequired(f"backup has no committed change; use {paths.command('changes recover')} for an interrupted apply")
     after = man.get("after", {})
     after_modes = man.get("after_modes", {})
     ops: list[Op] = []

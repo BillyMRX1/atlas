@@ -10,6 +10,7 @@ from typing import Any
 
 from . import api
 from .api import AtlasError
+from .paths import AtlasPaths, PathError, use_home
 from .redact import visible
 
 JSON = False
@@ -77,7 +78,7 @@ def show_plan(plan: dict, with_diff: bool = True) -> None:
         if pv["diff"]:
             say("--- diff (secrets masked) ---")
             say(pv["diff"].rstrip())
-    say(f"Apply: atlas changes apply {plan['id']}   Discard: atlas changes discard {plan['id']}")
+    say(f"Apply: {api.P().command('changes apply ' + plan['id'])}   Discard: {api.P().command('changes discard ' + plan['id'])}")
 
 
 def apply_plan(change_id: str, assume_yes: bool = False) -> dict:
@@ -85,8 +86,7 @@ def apply_plan(change_id: str, assume_yes: bool = False) -> dict:
     pv = api.preview_change(change_id, None)
     if pv["requires_owner_approval"]:
         if not is_tty():
-            raise AtlasError("this change needs owner approval: run `atlas changes apply "
-                             f"{change_id}` yourself in an interactive terminal, or use the GUI", "approval_required")
+            raise AtlasError(f"this change needs owner approval: run `{api.P().command('changes apply ' + change_id)}` yourself in an interactive terminal, or use the GUI", "approval_required")
         show_plan(pv, with_diff=True)
         code = change_id[:6]
         ans = input(f"Type '{code}' to approve and apply (anything else cancels): ").strip()
@@ -201,7 +201,7 @@ def cmd_agents(a):
             return out(rows)
         if not rows:
             say("No specialist agents in this home yet.\n"
-                  "Create one: atlas agents create <slug> --name ... --description ...")
+                  f"Create one: {hint('agents create <slug> --name ... --description ...')}")
             return
         say(table(rows, ["slug", "status", "version", "name", "reason"]))
     elif sub == "show":
@@ -226,8 +226,8 @@ def cmd_agents(a):
         else:
             say(f"Draft '{a.slug}' at {d['draft_path']} (not discoverable until applied)")
             print_validation(rep)
-            say(f"Next: atlas agents apply {a.slug}   (or edit the draft files and re-validate)" if rep["ok"] else
-                  f"Next: correct the draft files, then `atlas agents validate {a.slug}`")
+            say(f"Next: {hint('agents apply ' + a.slug)}   (or edit the draft files and re-validate)" if rep["ok"] else
+                  f"Next: correct the draft files, then `{hint('agents validate ' + a.slug)}`")
     elif sub == "draft-files":
         files = {}
         for kv in a.file:
@@ -255,7 +255,7 @@ def cmd_agents(a):
         rep = api.validate_draft(a.slug)
         say(f"Draft created from v{a.version}; it is re-validated against current policy and its grants must be re-approved.")
         print_validation(rep)
-        say(f"Next: atlas agents apply {a.slug}")
+        say(f"Next: {hint('agents apply ' + a.slug)}")
     elif sub == "discard":
         out(api.discard_draft(a.slug))
     elif sub == "load":
@@ -283,7 +283,7 @@ def cmd_skills(a):
     elif a.sub == "delete":
         finish(api.stage_skill_delete(a.id), not a.stage_only, a.yes)
     if a.sub in ("import", "enable", "disable", "delete") and not a.stage_only and not JSON:
-        say("Connected tools see this after `atlas sync --apply`.")
+        say(f"Connected tools see this after `{hint('sync --apply')}`.")
 
 
 def cmd_mcp(a):
@@ -337,16 +337,21 @@ def cmd_worker_policy(a):
         out(res, f"worker policy cleared for '{res['cleared']}' (back to inherit)")
 
 
+def hint(rest: str) -> str:
+    """A command to show: it names the home if it is not the standard one, so that following it changes the right one."""
+    return AtlasPaths.from_env().command(rest)
+
+
 def cmd_init(a):
     r = api.init_home()
     out(r, f"Created an Atlas home at {r['path']}. Nothing is switched on: no provider, project, agent or schedule.\n"
-           "Next: `atlas doctor` checks this machine; `atlas starter list` shows example agents and skills to add.")
+           f"Next: `{hint('doctor')}` checks this machine; `{hint('starter list')}` shows example agents and skills to add.")
 
 
 def cmd_starter(a):
     if a.sub == "list":
         rows = api.list_starter()
-        return out(rows, table(rows, ["id", "kind", "installed", "description"]) + "\nAdd one: atlas starter add <id>")
+        return out(rows, table(rows, ["id", "kind", "installed", "description"]) + f"\nAdd one: {hint('starter add <id>')}")
     finish(api.stage_starter(a.id), not a.stage_only, a.yes)
 
 
@@ -374,7 +379,7 @@ def cmd_resources(a):
             raise AtlasError(f"cannot start {argv[0]}: {e.strerror}", "not_found") from e
     rows = [{"resource": r["resource"], "held_for": (r["hold"] or {}).get("reason", ""), "until": (r["hold"] or {}).get("until") or "",
              "in_use": ", ".join(f"{u['label']} (pid {u['pid']})" for u in r["in_use"])} for r in api.resources()]
-    out(api.resources(), table(rows, ["resource", "in_use", "held_for", "until"]) + "\nOnly Atlas takes part; other programs can join with `atlas resources run`.")
+    out(api.resources(), table(rows, ["resource", "in_use", "held_for", "until"]) + "\nOnly Atlas takes part; other programs can join with `" + hint("resources run") + "`.")
 
 
 def cmd_runtime(a):
@@ -402,7 +407,7 @@ def cmd_runtime(a):
         if a.sub == "install":
             r = release.install(p, Path(a.repo).expanduser().resolve(), a.ref)
             r.pop("files", None)
-            return out(r, f"Installed {r['id']} (not active). Next: atlas runtime activate {r['id']}")
+            return out(r, f"Installed {r['id']} (not active). Next: {hint('runtime activate ' + r['id'])}")
         if a.sub == "activate":
             owner("Activate release", a.id)
             r = release.activate(p, a.id)
@@ -423,7 +428,7 @@ def cmd_policy(a):
     r = api.policy_status()
     out(r if JSON else r["effective"])
     if r["ignored_loosenings"] and not JSON:
-        say(f"IGNORED, looser than the shipped limits and not approved: {', '.join(r['ignored_loosenings'])}. Approve with: atlas policy approve")
+        say(f"IGNORED, looser than the shipped limits and not approved: {', '.join(r['ignored_loosenings'])}. Approve with: {hint('policy approve')}")
 
 
 def cmd_projects(a):
@@ -432,7 +437,7 @@ def cmd_projects(a):
     if a.sub == "list":
         r = api.list_projects()
         out(r, table(r["projects"], ["id", "access", "workers", "approval", "path"]) +
-            ("" if r["baseline"] else "\nNo approved baseline yet: direct edits are not detected. Run: atlas projects baseline"))
+            ("" if r["baseline"] else f"\nNo approved baseline yet: direct edits are not detected. Run: {hint('projects baseline')}"))
     elif a.sub == "history":
         rows = api.project_history(a.id)
         out(rows, table([{**r, "change": f"{(r.get('previous') or {}).get('access', '-')} -> {(r.get('new') or {}).get('access', 'removed')}"}
@@ -484,7 +489,7 @@ def cmd_run(a):
             say("--- result (compact) ---")
             say(r["compact"])
         if r.get("handle"):
-            say(f"full output: atlas result {r['handle']}" + ("  (truncated above)" if r.get("truncated") else ""))
+            say(f"full output: {hint('result ' + r['handle'])}" + ("  (truncated above)" if r.get("truncated") else ""))
     elif r:
         say("--- result ---")
         say(r)
@@ -581,7 +586,7 @@ def cmd_activity(a):
 
 def cmd_gui(a):
     if not is_tty():
-        raise AtlasError("the web page can approve changes, so start it yourself in an interactive terminal: atlas gui", "approval_required")
+        raise AtlasError(f"the web page can approve changes, so start it yourself in an interactive terminal: {hint('gui')}", "approval_required")
     from . import gui_server  # optional component
     gui_server.serve(port=a.port, open_browser=not a.no_browser)
 
@@ -599,6 +604,7 @@ def build() -> argparse.ArgumentParser:
     ap.add_argument("--version", action="version", version=f"atlas {__version__}")
     ap.add_argument("--json", action="store_true", help="machine-readable output")
     ap.add_argument("--caller", dest="global_caller", help="calling harness id (claude|codex|antigravity|pi|...); set by Atlas-installed integrations")
+    ap.add_argument("--home", dest="atlas_home", help="the Atlas home to use, before $ATLAS_HOME; an absolute path")
     sp = ap.add_subparsers(dest="cmd", required=True)
 
     def add(name, fn, help_):
@@ -691,7 +697,7 @@ def build() -> argparse.ArgumentParser:
     q.add_argument("--allow", action="append", help="approved pool worker (provider or provider:model); repeatable")
     q.add_argument("--on-unavailable", default="refuse", choices=["refuse", "ask_leader", "direct_leader"])
     q = wsp.add_parser("clear", help="remove the session policy"); q.add_argument("--caller")
-    add("init", cmd_init, "create an empty Atlas home at $ATLAS_HOME or ~/.atlas")
+    add("init", cmd_init, "create an empty Atlas home at --home, $ATLAS_HOME or ~/.atlas")
     p = add("resources", cmd_resources, "model server, GPU and build slots shared by all Atlas homes on this Mac")
     rsp = p.add_subparsers(dest="sub", required=True)
     rsp.add_parser("status", help="locks and holds")
@@ -786,6 +792,11 @@ def main(argv: list[str] | None = None) -> int:
     if a.global_caller:
         os.environ["ATLAS_CALLER"] = a.global_caller
     try:
+        if a.atlas_home is not None:
+            try:
+                use_home(a.atlas_home)
+            except PathError as e:
+                raise AtlasError(str(e), "invalid") from None
         a.fn(a)
         return 0
     except AtlasError as e:

@@ -200,20 +200,24 @@ def _mcp_command(paths: AtlasPaths) -> str:
     return str(paths.program("atlas-mcp"))
 
 
-def _mcp_args(hid: str) -> list[str]:
-    return ["--caller", hid]
+def _mcp_args(paths: AtlasPaths, hid: str) -> list[str]:
+    """Always names the home: a harness that starts later does not have the ATLAS_HOME of the terminal that
+    registered it, and would open the standard home instead."""
+    return ["--caller", hid, "--home", str(paths.root)]
 
 
 def _json_entry(paths: AtlasPaths, hid: str) -> dict:
     if hid in _OPENCODE_STYLE:
-        return {"type": "local", "command": [_mcp_command(paths), *_mcp_args(hid)], "enabled": True}
-    return {"command": _mcp_command(paths), "args": _mcp_args(hid)}
+        return {"type": "local", "command": [_mcp_command(paths), *_mcp_args(paths, hid)], "enabled": True}
+    return {"command": _mcp_command(paths), "args": _mcp_args(paths, hid)}
 
 
 def _render_block(paths: AtlasPaths, hid: str) -> str:
     f = paths.adapters.parent / "bootstrap.md"
     body = f.read_text() if f.is_file() else "## Atlas\nUse the `atlas` skill or MCP server."
-    body = body.replace("{{atlas_root}}", str(paths.launch_root)).replace("{{atlas_cli}}", shlex.quote(str(paths.program("atlas")))).replace("{{harness}}", hid).strip("\n")
+    values = {"atlas_root": str(paths.launch_root), "harness": hid,
+              "atlas_cli": f"{shlex.quote(str(paths.program('atlas')))} --home {shlex.quote(str(paths.root))}"}
+    body = re.sub(r"\{\{(\w+)\}\}", lambda m: values.get(m[1], m[0]), body).strip("\n")      # one pass: a value is never read as a placeholder
     return f"{BEGIN}\n{body}\n{END}"
 
 
@@ -255,7 +259,7 @@ def _desired(paths: AtlasPaths, adapters: dict, selection: dict[str, set[str]],
             key = f"{m.get('json_key', 'mcpServers')}.{SERVER_NAME}"
             if m["method"] == "cli":
                 add(Entry("mcp", "cli_entry", cfg, key,
-                          {"command": _mcp_command(paths), "args": _mcp_args(hid)}, [hid], a))
+                          {"command": _mcp_command(paths), "args": _mcp_args(paths, hid)}, [hid], a))
             elif m["method"] == "json_merge":
                 add(Entry("mcp", "json_entry", cfg, key, _json_entry(paths, hid), [hid], a))
         if "instructions" in comps and _supported(a, "instructions"):
@@ -558,18 +562,18 @@ def _verification(paths: AtlasPaths) -> dict:
     return v if isinstance(v, dict) else {}
 
 
-def _fix(status: str, why: str | None, comp: str, path: Path, key: str, hid: str) -> str:
+def _fix(paths: AtlasPaths, status: str, why: str | None, comp: str, path: Path, key: str, hid: str) -> str:
     if status == "conflict":
         if why and "protected" in why:
             return f"{path} is a protected path; Atlas will not write there"
         if why and why.startswith("not valid"):
-            return f"fix or convert {path} to plain JSON, then re-run `atlas install {hid}`"
+            return f"fix or convert {path} to plain JSON, then re-run `{paths.command('install ' + hid)}`"
         return (f"rename or remove the existing '{key}' entry in {path} yourself (Atlas does not own it), "
-                f"then re-run `atlas install {hid}`")
+                f"then re-run `{paths.command('install ' + hid)}`")
     if why and "removed" in why:
-        return f"re-run `atlas install {hid}` to restore it"
+        return f"re-run `{paths.command('install ' + hid)}` to restore it"
     return (f"inspect {path}: revert the manual edit to the Atlas '{key}' entry and re-run "
-            f"`atlas sync`, or `atlas uninstall {hid}` (changed entries are left alone)")
+            f"`{paths.command('sync')}`, or `{paths.command('uninstall ' + hid)}` (changed entries are left alone)")
 
 
 def doctor(paths: AtlasPaths) -> list[dict]:
@@ -586,6 +590,7 @@ def doctor(paths: AtlasPaths) -> list[dict]:
         desired = _desired(paths, good, {hid: set(COMPONENTS)}, warnings)
         comps: dict[str, dict] = {}
         last_change = None
+        connected = any(hid in r["harnesses"] for r in own.values())
         for comp in COMPONENTS:
             if not _supported(a, comp):
                 comps[comp] = {"status": "unsupported"}
@@ -605,27 +610,27 @@ def doctor(paths: AtlasPaths) -> list[dict]:
                         any_owned_ok = True
                         if cur != ddig:
                             issues.append({"component": comp, "path": str(e.path), "message":
-                                           f"'{e.key}' is out of date", "fix": "run `atlas sync`"})
-                    elif st == "not_installed" and comp == "skills" and e.key != "atlas":
+                                           f"'{e.key}' is out of date", "fix": f"run `{paths.command('sync')}`"})
+                    elif st == "not_installed" and comp == "skills" and e.key != "atlas" and connected:
                         issues.append({"component": comp, "path": str(e.path), "message":
-                                       f"skill '{e.key}' not linked yet", "fix": "run `atlas sync`"})
+                                       f"skill '{e.key}' not linked yet", "fix": f"run `{paths.command('sync')}`"})
                 if rec:
                     last_change = max(filter(None, [last_change, rec.get("installed_at")]), default=None)
                 items.append({"path": str(e.path), "key": e.key, "status": st, **({"reason": why} if why else {})})
                 if st in ("conflict", "drift"):
                     issues.append({"component": comp, "path": str(e.path), "status": st,
-                                   "message": f"{e.key}: {why}", "fix": _fix(st, why, comp, e.path, e.key, hid)})
+                                   "message": f"{e.key}: {why}", "fix": _fix(paths, st, why, comp, e.path, e.key, hid)})
                     if worst is None or _STATUS_RANK[st] > _STATUS_RANK[worst]:
                         worst = st
             for eid, rec in own.items():  # owned entries no longer desired (e.g. skill disabled)
                 if rec["component"] == comp and hid in rec["harnesses"] and eid not in desired:
                     issues.append({"component": comp, "path": rec["path"], "message":
                                    f"'{rec['key']}' is no longer enabled in Atlas but still linked",
-                                   "fix": "run `atlas sync`"})
+                                   "fix": f"run `{paths.command('sync')}`"})
             if worst is None:
                 worst = "installed" if any_owned_ok else "not_installed"
             comps[comp] = {"status": worst, "items": items}
-        configured = any(hid in r["harnesses"] for r in own.values())
+        configured = connected
         v = ver.get(hid) if isinstance(ver.get(hid), dict) else None
         verified = v is not None
         reload_required = None
@@ -710,7 +715,7 @@ def _plan_install(paths: AtlasPaths, selection: dict[str, set[str]], kind: str, 
 
     def conflict(e: Entry, why: str, status: str = "conflict"):
         c = {"harnesses": list(e.harnesses), "component": e.component, "path": str(e.path), "key": e.key,
-             "status": status, "reason": why, "fix": _fix(status, why, e.component, e.path, e.key, e.harnesses[0])}
+             "status": status, "reason": why, "fix": _fix(paths, status, why, e.component, e.path, e.key, e.harnesses[0])}
         conflicts.append(c)
         preview(e.harnesses, {"component": e.component, "path": str(e.path), "key": e.key, "action": "skip",
                               "status": status, "reason": why})
@@ -1058,5 +1063,5 @@ def import_inventory(paths: AtlasPaths, harness_id: str) -> dict:
                     out["mcp_servers"].append(s)
         if harness_id == "claude":
             out["notes"].append("only user-scope servers (top-level mcpServers) are listed; project/local scopes are not")
-    out["notes"].append("skills are imported with `atlas skills import <path>` (staged, copied, provenance recorded)")
+    out["notes"].append(f"skills are imported with `{paths.command('skills import <path>')}` (staged, copied, provenance recorded)")
     return out

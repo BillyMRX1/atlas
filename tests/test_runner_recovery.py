@@ -22,6 +22,9 @@ def counting_codex(env, seconds=0.0):
     f.write_text(textwrap.dedent(f'''\
         #!{sys.executable}
         import json, os, sys, time
+        if sys.argv[1:] == ["--version"]: print("codex-cli 0.179.0"); sys.exit(0)
+        if sys.argv[-3:] == ["mcp", "list", "--json"]:      # a question about settings, not a start
+            print("[]"); sys.exit(0)
         sys.stdin.read()
         open({str(env.tmp / "starts")!r}, "a").write(str(os.getpid()) + "\\n")
         time.sleep({seconds})
@@ -343,6 +346,9 @@ def test_secrets_are_masked_in_every_kept_part(env):
 def test_long_codex_run_keeps_its_answer(env):
     f = env.fb / "codex"
     f.write_text(f"#!{sys.executable}\n" + PI.split("\n", 1)[1] + textwrap.dedent('''
+        if sys.argv[1:] == ["--version"]: print("codex-cli 0.179.0"); sys.exit(0)
+        if sys.argv[-3:] == ["mcp", "list", "--json"]:
+            print("[]"); sys.exit(0)
         sys.stdin.read()
         for i in range(60):
             w("item.completed", item={"type": "command_execution", "aggregated_output": "y" * 1_000_000})

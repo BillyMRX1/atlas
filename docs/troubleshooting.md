@@ -11,12 +11,12 @@ Start with `atlas doctor`. For the scheduler, use `atlas scheduler doctor`. Erro
 | `approval_required` | only you can approve this | run the command, or `atlas changes apply <id>`, yourself in a terminal |
 | `caller_unknown` | Atlas does not know which provider to use | add `--provider` |
 | `delegation_unauthorized` | the provider is off | [providers.md](providers.md#authorize-a-provider) |
-| `isolation_unavailable` | the provider has no sandbox that Atlas accepts | use `load`, another provider, or read [providers.md](providers.md#authorize-a-provider) |
-| `provider_unavailable` | program missing or model server not answering | `atlas doctor --system`; for a server, check `health_path` |
+| `isolation_unavailable` | the provider has no sandbox that Atlas accepts, or, for Codex, its version is older than 0.169.0 or cannot be read, or its MCP servers cannot be listed or switched off; the message says which | use `load`, another provider, update Codex, or read [providers.md](providers.md#authorize-a-provider) |
+| `provider_unavailable` | program missing or not answering, or model server not answering | `atlas doctor --system`; for a server, check `health_path` |
 | `model_required` | a local provider needs a model | add `--model`, or set `default_model` |
 | `workspace_unauthorized` | the folder is not registered, or holds a stricter project | `atlas projects list`, `atlas projects set` |
 | `worker_policy_denied` | a session or project policy forbids this worker | `atlas worker-policy show`, `atlas projects list` |
-| `agent_scope_denied` | this agent may not work in this project | `atlas projects set <id> --agent <slug> …` |
+| `agent_scope_denied` | this agent may not work in this project | `atlas projects set <id> --agent <slug> --reason …`. This replaces the list, so name every agent that may work there. Or change `scope` in the agent's profile |
 | `resource_held`, `resource_busy`, `concurrency_limit` | something else is using it | `atlas resources status`; try later |
 | `not_a_release` | a source checkout cannot be connected to a harness | install Atlas: [installation.md](installation.md) |
 | an agent is `modified` | its files were edited directly | `atlas agents create <slug> --from-agent <slug>`, then `apply` |

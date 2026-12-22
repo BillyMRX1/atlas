@@ -43,7 +43,7 @@ from mcp_types import TextContent
 from . import agents, api, config, events, policy
 from .fsutil import atomic_write, read_json, write_json
 from .sched import service
-from .paths import AtlasPaths, resolve_user_path
+from .paths import AtlasPaths, PathError, resolve_user_path, use_home
 from .redact import redact
 
 MODES = ("codemode", "search", "direct")
@@ -719,7 +719,7 @@ def _register_atlas_tools(gw: FastMCP, *, caller: str | None, gateway_info: dict
         plan = await _api("stage_agent", slug, activate=activate, origin="mcp")
         prev = await _api("preview_change", plan["id"])
         nxt = (f"Owner approval required ({'; '.join(plan['approval_reasons'])}): ask the user to run "
-               f"`atlas changes apply {plan['id']}` in a terminal or approve it in the Atlas GUI."
+               f"`{api.P().command('changes apply ' + plan['id'])}` in a terminal or approve it in the Atlas GUI."
                if plan.get("requires_owner_approval") else
                f"Low-risk plan: after the user confirms, call atlas_apply_change(change_id='{plan['id']}').")
         return {"plan": plan, "diff": prev.get("diff", ""), "diff_truncated": prev.get("diff_truncated", False),
@@ -733,7 +733,7 @@ def _register_atlas_tools(gw: FastMCP, *, caller: str | None, gateway_info: dict
         except ToolError as e:
             if str(e).startswith("approval_required"):
                 raise ToolError(f"{e} It cannot be applied over MCP; ask the user to approve it in a terminal "
-                                f"(`atlas changes apply {change_id}`) or in the Atlas GUI.") from None
+                                f"(`{api.P().command('changes apply ' + change_id)}`) or in the Atlas GUI.") from None
             raise
 
     @tool
@@ -970,11 +970,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--agent", help="scope this session to an active agent's MCP grants")
     ap.add_argument("--project", help="explicit authorized project ID for hosted MCP servers")
     ap.add_argument("--mode", choices=MODES, default="codemode")
+    ap.add_argument("--home", help="the Atlas home to use, before $ATLAS_HOME (written by the Atlas installer)")
     args = ap.parse_args(argv)
     _install_log_redaction()
     try:
+        if args.home is not None:
+            use_home(args.home)
         gw = build_gateway(caller=args.caller, agent=args.agent, project=args.project, mode=args.mode)
-    except GatewayError as e:
+    except (GatewayError, PathError) as e:
         print(f"atlas-mcp: {redact(str(e))}", file=sys.stderr)
         return 2
     gw.run(show_banner=False)

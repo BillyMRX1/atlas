@@ -64,7 +64,7 @@ def status() -> dict:
     p = P()
     ag = _agents.list_agents(p)
     out = {
-        "atlas_root": str(p.root), "atlas_source": str(p.source),
+        "atlas_root": str(p.root), "command": p.command("").strip(), "atlas_source": str(p.source),
         "skills": {"total": len(sk := _skills.list_skills(p)), "invalid": sum(not s["valid"] for s in sk),
                    "disabled": sum(not s["enabled"] for s in sk)},
         "mcp_servers": len(_config.mcp_registry(p)),
@@ -115,7 +115,7 @@ def system_checks() -> list[dict]:
         try:
             got = load()
             if name == "config/policy.yaml" and got["ignored"]:
-                add(name, "info", f"looser than the shipped limits and not approved, so ignored: {', '.join(got['ignored'])}; see `atlas policy approve`")
+                add(name, "info", f"looser than the shipped limits and not approved, so ignored: {', '.join(got['ignored'])}; see `{p.command('policy approve')}`")
         except (ValueError, OSError) as e:
             bad += 1
             add(name, "problem", str(e))
@@ -133,11 +133,11 @@ def system_checks() -> list[dict]:
                 {"ready": "ready", "binary_missing": f"the program '{live['binary']}' is not on PATH", "sandbox_missing": "sandbox-exec is missing",
                  "endpoint_down": f"no healthy answer from {live.get('endpoint')}; start the model server or set health_path"}[live["state"]])
         n = len(_config.projects(p))
-        add("projects", "ok" if n else "info", f"{n} registered" if n else "none registered; workers may use no folder until you run `atlas projects set`")
+        add("projects", "ok" if n else "info", f"{n} registered" if n else "none registered; workers may use no folder until you run `" + p.command("projects set") + "`")
     except (_config.ConfigError, ValueError) as e:
         add("configuration", "problem", str(e))
     n = sum(bool(a.get("invokable")) for a in _agents.list_agents(p))
-    add("agents", "ok" if n else "info", f"{n} active" if n else "none yet; see `atlas starter list` or `atlas agents create`")
+    add("agents", "ok" if n else "info", f"{n} active" if n else f"none yet; see `{p.command('starter list')}` or `{p.command('agents create')}`")
     return out
 
 
@@ -228,7 +228,7 @@ def stage_skill_delete(skill_id: str) -> dict:
         raise AtlasError(f"no skill '{skill_id}'", "not_found")
     d = p.global_skills / skill_id
     if s["kind"] != "global" or not d.is_dir():
-        raise AtlasError(f"'{skill_id}' ships with Atlas; use `atlas skills disable`", "invalid")
+        raise AtlasError(f"'{skill_id}' ships with Atlas; use `{P().command('skills disable ' + skill_id)}`", "invalid")
     users = [a["slug"] for a in _agents.list_agents(p) if skill_id in (a.get("skills") or [])]
     ops = [Op("delete", str(d), base=digest_path(d), note="remove skill (backed up)")]
     f = p.config / "skills.yaml"
@@ -462,7 +462,7 @@ def _release_only(p: AtlasPaths) -> AtlasPaths:
     """Harnesses may only be pointed at an installed release: a checkout changes under them."""
     if not PACKAGED and p.launch_root == p.source:
         raise AtlasError("this Atlas is not the active installed release, so harnesses cannot be connected to it; "
-                         "install one with `atlas runtime install` and `atlas runtime activate`", "not_a_release")
+                         f"install one with `{p.command('runtime install')}` and `{p.command('runtime activate <id>')}`", "not_a_release")
     return p
 
 

@@ -149,3 +149,18 @@ def test_installer_is_additive_idempotent_and_reversible(tmp_path, harness, rel)
     assert "PostToolUse" in doc["hooks"] and "atlas_efficiency.py" in json.dumps(doc["hooks"]["PostToolUse"])
     assert "no change" in run("apply").stdout                    # idempotent
     assert run("remove").returncode == 0 and f.read_bytes() == orig
+
+
+def test_the_installed_hook_names_the_home_and_runs_from_any_folder(tmp_path):
+    inst = SCRIPT.parent / "install_hooks.py"
+    root = tmp_path / "it's my home"
+    root.mkdir()
+    (tmp_path / ".codex").mkdir()
+    env = {**os.environ, "ATLAS_TARGET_HOME": str(tmp_path), "ATLAS_HOME": str(root)}
+    run = lambda **e: subprocess.run([sys.executable, "-I", str(inst), "apply", "--harness", "codex"], capture_output=True, text=True, env={**env, **e}, timeout=30, cwd=tmp_path)
+    r = run(ATLAS_HOME="relative")
+    assert r.returncode != 0 and "absolute" in r.stderr and not (tmp_path / "relative").exists()
+    assert run().returncode == 0
+    cmd = json.loads((tmp_path / ".codex" / "hooks.json").read_text())["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
+    shown = subprocess.run(["/bin/sh", "-c", "for a in " + cmd + "; do echo \"$a\"; done"], capture_output=True, text=True).stdout.splitlines()
+    assert f"ATLAS_HOME={root.resolve()}" in shown and shown[0] == "/usr/bin/env"

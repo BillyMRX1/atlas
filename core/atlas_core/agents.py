@@ -71,7 +71,7 @@ def create_draft(paths: AtlasPaths, slug: str, *, name: str | None = None, descr
     paths.ensure_private_dirs()
     d = draft_dir(paths, slug)
     if d.exists() and not overwrite:
-        raise AgentError(f"draft '{slug}' already exists (edit its files, `atlas agents discard {slug}`, or add --overwrite)")
+        raise AgentError(f"draft '{slug}' already exists (edit its files, `{paths.command('agents discard ' + slug)}`, or add --overwrite)")
     if (paths.agents / slug).exists() and from_agent != slug:
         raise AgentError(f"an agent named '{slug}' already exists — choose another slug (e.g. '{slug}-2')")
     if d.exists():
@@ -207,7 +207,7 @@ def validate_dir(paths: AtlasPaths, d: Path, *, slug: str, for_create: bool = Fa
         _chk(checks, "profile.parse", "fail", f"profile.yaml is not valid YAML ({e.__class__.__name__})")
     if not isinstance(prof, dict):
         if not any(c["id"] == "profile.parse" for c in checks):
-            _chk(checks, "profile.parse", "fail", "profile.yaml missing or not a mapping", "atlas agents create <slug>")
+            _chk(checks, "profile.parse", "fail", "profile.yaml missing or not a mapping", paths.command("agents create <slug>"))
         return _report(slug, checks, {})
     _chk(checks, "profile.parse", "pass", "profile.yaml parsed")
     errs = config.schema_errors(paths, "agent-profile", prof)
@@ -249,7 +249,7 @@ def validate_dir(paths: AtlasPaths, d: Path, *, slug: str, for_create: bool = Fa
     missing = [s for s in prof.get("skills") or [] if s not in usable]
     _chk(checks, "skills.shared", "fail" if missing else "pass",
          f"missing or disabled shared skills: {missing}" if missing else f"{len(prof.get('skills') or [])} shared skill(s) resolved",
-         "import the skill (atlas skills import) or remove the reference")
+         f"import the skill ({paths.command('skills import <folder>')}) or remove the reference")
     bad_private = []
     for s in prof.get("private_skills") or []:
         sd = d / "skills" / s
@@ -532,7 +532,7 @@ def get_agent(paths: AtlasPaths, slug: str, with_instructions: bool = False, *, 
     elif (s := next((a for a in list_agents(paths) if a["slug"] == slug and a["status"] == "draft"), None)):
         base = draft_dir(paths, slug)
     else:
-        raise AgentError(f"no agent or draft named '{slug}'. Offer to create a draft with: atlas agents create {slug}")
+        raise AgentError(f"no agent or draft named '{slug}'. Offer to create a draft with: {paths.command('agents create ' + slug)}")
     if with_instructions and base.is_dir() and not base.is_symlink():
         ins = (s["profile"] or {}).get("instructions", "AGENT.md")
         s["instructions_text"] = _package_text(base, ins)

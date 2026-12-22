@@ -186,6 +186,13 @@ export function errorBox(err, prefix) {
     extra.length ? h("ul", { class: "plain" }, extra) : null);
 }
 
+// A command to show. The server knows how this home is reached, so the text is completed when it answers.
+export function command(rest) {
+  const el = h("code", null, `atlas ${rest}`);
+  get("/api/status").then((s) => { el.textContent = `${s.command} ${rest}`; }, () => {});
+  return el;
+}
+
 export function emptyState(title, body, action) {
   return h("div", { class: "empty" }, h("p", { class: "empty-title" }, title), body ? h("p", { class: "muted" }, body) : null, action || null);
 }

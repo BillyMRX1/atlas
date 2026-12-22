@@ -1,22 +1,62 @@
 # Atlas
 
-Atlas gives the AI coding tools on your Mac one shared set of capabilities: specialist agents, skills, MCP tools, sandboxed delegated runs, and permissions per project. It works with Claude Code, Codex, Antigravity and Pi, and with any tool that can run a shell command.
+**Build your own AI workforce.** Atlas gives the AI coding tools on your Mac one shared set of agents, skills, tools and workflows, and hands work to a sandboxed local worker or to a cloud tool, as you decide. Use local models, connect the providers you already have, and customize all of it.
 
-You decide which models, agents, skills, projects and schedules exist. Atlas ships none switched on.
+For developers who use more than one AI coding tool, or who run models on their own Mac.
 
-> **Status: alpha (0.1.0a1), macOS only.** Expect changes between versions. No license has been chosen yet, so nobody but the owner has permission to use, copy or distribute this code.
+*Your models. Your tools. Your rules.*
 
-## What it does
+> **Alpha (0.1.0a1), macOS only.** Expect changes between versions. **No license has been chosen yet**, so this repository gives no permission to use, copy or distribute the code. Until there is one, the steps below are for the owner and invited testers.
 
-- **Specialist agents.** Write a role once and use it from every tool. *Load* it into your current session, or *run* it as a separate worker.
-- **Skills.** Keep one copy of each skill and link it into the tools that support skills.
-- **MCP gateway.** Register MCP servers once. Tools are denied until you grant them.
-- **Delegated runs.** Hand a task to a worker on a provider you authorized. Local workers run in a macOS sandbox.
+## Works with
+
+| | Shares agents, skills and tools with it | Can work as a delegated worker |
+|---|---|---|
+| Claude Code | yes | cloud; built in, not yet tested with the real service; needs your consent to run without a sandbox |
+| Codex | yes | cloud; built in, not yet tested with the real service |
+| Antigravity | built in, not yet tested with a signed-in session | cloud; built in, not yet tested with the real service; needs your consent to run without a sandbox |
+| Pi | yes | yes, with a model on your Mac |
+| OpenCode | yes | no |
+| Anything that runs shell commands | through the `atlas` command | no |
+
+Every worker is off until you turn it on. What was tested, and with which versions: [docs/compatibility.md](docs/compatibility.md).
+
+## Why
+
+Each AI tool keeps its own instructions, skills, tool servers and permissions. If you use two of them, you maintain everything twice, and neither knows what the other may do. Atlas keeps one copy, in a folder that belongs to you, and connects it to each tool.
+
+- **Agents.** Write a role once. *Load* it into your current session, or *run* it as a separate worker.
+- **Skills.** One copy of each method, linked into every tool that supports skills.
+- **MCP gateway.** Register tool servers once. Each tool is closed until you open it.
+- **Delegated runs.** Hand a task to a worker you authorized. Local workers run in a macOS sandbox.
 - **Verification.** Run a project's checks in a sandbox, and let a worker repair what fails.
-- **Schedules.** Run approved work at set times.
-- **Staged changes.** Every change is listed before it is applied, and backed up. Anything that widens access needs you, in a terminal or the local web page.
+- **Schedules.** Approved work at set times, on routes you listed.
+- **Staged changes.** Changes made through Atlas are recorded and backed up. If one widens access, you see it first and approve it.
 
-Atlas is not a chat app and does not choose models. If a provider is unavailable, it says so and stops. It never switches to another one.
+Atlas ships with nothing switched on: no provider, project, agent or schedule. It needs no account and has no limits on how many agents, skills or models you add.
+
+## For example
+
+- **An independent developer** uses the same reviewer agent in Claude Code and Codex.
+- **A local AI enthusiast** sends routine work to a model on their own Mac, with no network access beyond it.
+- **A game developer** runs the engine's tests in a sandbox with one command, or after a worker's change.
+- **A small team** keeps agents and skills in a shared repository, and each member imports them into their own Atlas.
+
+[docs/customization.md](docs/customization.md) shows how to build each of these.
+
+## How it fits together
+
+```mermaid
+flowchart LR
+  T["Your AI tools<br/>and terminal"] <--> A["<b>Atlas</b><br/>permissions, approvals,<br/>sandbox, history"]
+  H[("Your home<br/>agents, skills,<br/>settings")] <--> A
+  A --> L["Local worker<br/>(sandboxed)"] --> M["Your model server"]
+  A --> C["Cloud worker<br/>(your own login)"]
+  A --> S["Your MCP servers"]
+  A --> V["Your project's checks<br/>(sandboxed)"]
+```
+
+An update replaces Atlas. It never replaces your home.
 
 ## Install
 
@@ -29,46 +69,69 @@ atlas init
 atlas doctor
 ```
 
-`atlas init` creates your home folder at `~/.atlas`. It registers no project, turns on no provider, installs no background service and changes no other tool. Other ways to install: [docs/installation.md](docs/installation.md).
+`atlas init` creates your home at `~/.atlas` and changes no other tool. More ways to install: [docs/installation.md](docs/installation.md).
 
-## First steps
+## Try it
+
+No model, account or paid service is needed:
 
 ```sh
-atlas starter list                 # example agents and skills; none is installed yet
-atlas starter add code-reviewer    # copies one into your home
+atlas starter add code-reviewer    # copies an example agent into your home
 atlas agents load code-reviewer    # its instructions, ready for the session you are in
+atlas install claude --dry-run     # what connecting Claude Code would change
 ```
 
-This needs no model, account or paid service. The [quickstart](docs/quickstart.md) continues with a project, a sandboxed check and a connection to your coding tool.
+The [quickstart](docs/quickstart.md) goes on to a project, a sandboxed check and a connected coding tool.
+
+## Make it yours
+
+```sh
+atlas agents create api-reviewer --name "API Reviewer" --description "Reviews API changes for breaking behaviour."
+```
+
+This prints a folder with two files to edit: what the agent knows, and what it may do. `atlas agents apply api-reviewer` checks them and puts the agent to work in every connected tool.
+
+## Local and cloud models
+
+- **Local:** any server on your Mac with an OpenAI-compatible API, for example llama.cpp's. Workers use it through the Pi command-line tool. You can list several servers.
+- **Cloud:** Atlas starts the Claude Code, Codex or Antigravity command-line tool that you are signed in to. Usage counts toward that account.
+
+Atlas never silently switches providers or models. A direct run asks for exactly one, or stops and says why; it records which model answered if the tool tells. A scheduled workflow may choose among alternative routes only if you listed and approved them. See [docs/providers.md](docs/providers.md).
+
+## Security and privacy
+
+Atlas limits what a worker can use, asks you before a change made through it widens access, stores references instead of keys, and masks common secret formats in stored output. It sends no telemetry. It does not protect you from programs that you let run freely under your own account, and cloud workers send what they read to their provider. Read the [security model](docs/security-model.md) before you give a worker write access.
 
 ## Words used here
 
 | Word | Meaning |
 |---|---|
 | **Agent** | A role: instructions, permissions and limits. It is not a model. |
-| **Model** | What does the thinking. Any agent can use any model you allow. |
-| **Skill** | A reusable instruction for one kind of task (`SKILL.md`). Agents and sessions can both use it. |
+| **Skill** | A reusable instruction for one kind of task (`SKILL.md`). |
 | **Harness** | The tool you work in, such as Claude Code or Codex. |
 | **Provider** | A way for Atlas to start a worker, such as `codex` or `pi-local`. |
-| **Load** | Bring an agent's instructions into your current session. No new process and no extra model call by Atlas. |
+| **Load** | Bring an agent's instructions into your current session. Atlas makes no model call. |
 | **Run** | Start a separate worker with the agent's instructions and limits. |
-| **Program** | The Atlas code. Replaced by an update. |
-| **Home** | Your agents, skills, settings and history in `~/.atlas`. Never replaced by an update. |
+| **Home** | Your agents, skills, settings and history in `~/.atlas`. |
 
 A run that `succeeded` means the worker finished. It does not mean that the answer is right.
 
 ## Documentation
 
-[Quickstart](docs/quickstart.md) · [Installation](docs/installation.md) · [Configuration](docs/configuration.md) · [Agents](docs/agents.md) · [Skills](docs/skills.md) · [Providers](docs/providers.md) · [Harnesses](docs/harnesses.md) · [MCP](docs/mcp.md) · [Security model](docs/security-model.md) · [Scheduling](docs/scheduling.md) · [Architecture](docs/architecture.md) · [Extensions](docs/extensions.md) · [Troubleshooting](docs/troubleshooting.md) · [Upgrading](docs/upgrading.md) · [Uninstalling](docs/uninstalling.md)
+**Start:** [Quickstart](docs/quickstart.md) · [Installation](docs/installation.md) · [Customization](docs/customization.md) · [Compatibility](docs/compatibility.md) · [Troubleshooting](docs/troubleshooting.md)
+
+**Use:** [Agents](docs/agents.md) · [Skills](docs/skills.md) · [Providers](docs/providers.md) · [Harnesses](docs/harnesses.md) · [MCP](docs/mcp.md) · [Scheduling](docs/scheduling.md) · [Configuration](docs/configuration.md) · [Several homes](docs/homes.md) · [Upgrading](docs/upgrading.md) · [Uninstalling](docs/uninstalling.md)
+
+**Understand:** [Security model](docs/security-model.md) · [Architecture](docs/architecture.md) · [Extensions](docs/extensions.md) · [Roadmap](ROADMAP.md)
 
 ## Known limits
 
 - macOS only. Elsewhere Atlas stops with a message, because it has no equivalent of the macOS sandbox there.
-- Local workers need the [Pi](docs/providers.md#local-models) command-line tool and a model server with an OpenAI-compatible API.
+- You start the scheduler yourself, and again after each login. `atlas scheduler stop` ends it.
+- A coding tool can be connected to one Atlas home at a time.
 - `atlas qa` and `atlas qa-review` are experimental and undocumented. They always refuse to start a desktop app, because Atlas cannot sandbox one yet.
-- You start the scheduler yourself, and again after each login: this version does not install a background service. It keeps running if you close its terminal window; `atlas scheduler stop` ends it.
 - Subagents that your coding tool starts by itself run outside Atlas and its limits.
 
-## Contributing and security
+## Contributing and license
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
+Ideas and bug reports are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems as described in [SECURITY.md](SECURITY.md). The owner has not chosen a license yet, so please do not send code until then.

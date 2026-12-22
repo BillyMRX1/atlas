@@ -1,6 +1,6 @@
 // Schedules page: status, approvals, schedule table and details, run details,
 // YAML editor and inbox. All text goes through the safe helpers.
-import { h, append, clear, get, post, pill, table, errorBox, emptyState, announce, fmtTime, kv } from "../lib.js";
+import { h, append, clear, get, post, pill, table, errorBox, emptyState, announce, fmtTime, kv, command } from "../lib.js";
 import { openDialog, renderReview } from "../review.js";
 import { toYaml } from "../yaml.js";
 import { scheduleForm, quotaTable } from "./schedule_form.js";
@@ -90,7 +90,7 @@ export async function render(view, params, ctx) {
 
   const schedSec = h("section", { class: "card", "aria-labelledby": "sched-h" }, h("h2", { id: "sched-h" }, "Schedules"));
   if (!schedules.length) schedSec.append(emptyState("No schedules yet",
-    "Create one with “New schedule”, the CLI (atlas schedule …) or by staging a YAML definition here.",
+    ["Create one with “New schedule”, the CLI (", command("schedule …"), ") or by staging a YAML definition here."],
     h("button", { type: "button", class: "btn btn-primary", onclick: () => openEditor("", options, ctx) }, "New schedule")));
   else schedSec.append(table([
     { label: "Name", render: (s) => s.error ? h("code", null, s.id)

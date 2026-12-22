@@ -1,4 +1,4 @@
-import { h, get, post, pill, yesNo, table, errorBox, emptyState, clear, fmtTime, icon, kv, announce, copyButton, agentHref } from "../lib.js";
+import { h, get, post, pill, yesNo, table, errorBox, emptyState, clear, fmtTime, icon, kv, announce, copyButton, agentHref, command } from "../lib.js";
 import { stageAndReview, openDialog } from "../review.js";
 import { eventSummary } from "./activity.js";
 
@@ -23,7 +23,7 @@ async function list(view, params, ctx) {
 
   if (!agents.length) {
     view.append(h("section", { class: "card" }, emptyState("No agents yet",
-      "Atlas starts with zero agents. Create one here, with the CLI (atlas agents create <slug>), or by asking any Atlas-aware harness to draft one — drafts from any path show up here for review.",
+      ["Atlas starts with zero agents. Create one here, with the CLI (", command("agents create <slug>"), "), or by asking any Atlas-aware harness to draft one — drafts from any path show up here for review."],
       h("a", { class: "btn btn-primary", href: "#/agents/new" }, icon("plus"), "Create agent"))));
     return;
   }
@@ -263,10 +263,17 @@ const TAB_RENDER = {
 };
 
 export function usage(slug) {
-  const load = `atlas agents load ${slug}`;
-  const run = `atlas run ${slug} --task "…"`;
+  const box = h("div", { class: "usage" });
+  // the server knows the command that reaches this home
+  get("/api/status").then((s) => s.command, () => "atlas").then((atlas) => fillUsage(box, slug, atlas));
+  return box;
+}
+
+function fillUsage(box, slug, atlas) {
+  const load = `${atlas} agents load ${slug}`;
+  const run = `${atlas} run ${slug} --task "…"`;
   const mcp = `atlas_load_agent slug=${slug}`;
-  return h("div", { class: "usage" },
+  box.append(
     h("p", { class: "muted small" }, "Nothing runs automatically. Use the agent from a harness or the CLI:"),
     h("ul", { class: "plain" },
       h("li", null, h("code", null, load), " ", copyButton(load), h("span", { class: "muted small block" }, "Load its instructions into the current harness session (no second model call).")),

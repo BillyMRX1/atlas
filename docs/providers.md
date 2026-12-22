@@ -9,7 +9,7 @@ A provider is a way to start a worker. You need one only for `atlas run`, `--ver
 | `antigravity` | Antigravity CLI (`agy`) | cloud | the tool's own permission settings |
 | `pi-local` | Pi with your model server | this Mac | macOS sandbox set up by Atlas |
 
-These four are the only ones that can start workers. Atlas signs in to nothing: the cloud tools use the login you already have, and a run counts toward that account. `atlas models` shows each provider's state.
+These four are the only kinds that can start workers; you can add more local servers. "Compatible" is explained in [compatibility.md](compatibility.md). Atlas signs in to nothing: the cloud tools use the login you already have, and a run counts toward that account. `atlas models` shows each provider's state.
 
 ## Authorize a provider
 
@@ -30,6 +30,7 @@ Before you authorize a cloud provider, know that:
 
 - the task text, and any file the worker reads, goes to that company;
 - Codex's read-only sandbox stops writes, but does **not** stop it reading files outside the project;
+- Claude and Codex workers get none of the MCP servers, plugins or connectors that you set up in those tools. For Codex (0.169.0 or later, see [compatibility.md](compatibility.md#codex-versions)), Atlas asks it before each run and refuses the run if one is left. An Antigravity worker may load them;
 - `claude` and `antigravity` have no sandbox that Atlas can rely on, so runs are refused. You can accept that with `allow_unsandboxed_cloud_runs: true` in `config/policy.yaml` and `atlas policy approve`. Loading agents into a session is not affected.
 
 To choose a cloud model with `--model`, list it first under `models:` of that provider, as `- id: <name>`. Without `--model`, the tool uses its own setting.
@@ -106,4 +107,14 @@ An on-demand model must be asked for by name. Atlas stops the main server, waits
 
 ## If something is unavailable
 
-Atlas refuses and says why. It never uses another provider, model or account instead.
+Atlas never silently switches providers or models. What happens depends on how the work was started:
+
+| You | Atlas |
+|---|---|
+| name a provider or model (`--provider`, `--model`) | uses exactly that, or refuses |
+| name none | uses the provider of the harness you call from (`inherit`), or the one the agent or worker policy fixes. If that is unavailable, it refuses |
+| set `--on-unavailable ask_leader` or `direct_leader` | starts nothing else; it tells your session to ask you, or to do the work itself |
+| start a schedule with one route | waits or fails, as the schedule says |
+| start a schedule with several routes | tries the routes you listed, in your order, under the conditions you approved. It records which one was used. See [scheduling.md](scheduling.md#which-harness-and-model) |
+
+No setting allows Atlas to pick a provider, model or account that you did not list.

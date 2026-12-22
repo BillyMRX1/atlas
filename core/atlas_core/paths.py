@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import fcntl
 import os
+import shlex
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,6 +22,27 @@ _BUNDLED = Path(__file__).resolve().parent / "_dist"      # an installed package
 PACKAGED = _BUNDLED.is_dir()
 REPO_ROOT = _BUNDLED if PACKAGED else Path(__file__).resolve().parents[2]
 DEFAULT_HOME = ".atlas"
+
+
+def use_home(folder: str) -> None:
+    """`--home` of both programs: it wins over ATLAS_HOME, and everything this process starts inherits it."""
+    os.environ["ATLAS_HOME"] = str(_absolute("--home", folder))
+
+
+def _absolute(name: str, folder: str) -> Path:
+    try:
+        p = Path(folder).expanduser()
+    except RuntimeError as e:                 # ~unknown-user
+        raise PathError(f"{name}: {e}") from None
+    if not folder or not p.is_absolute():
+        raise PathError(f"{name} must be an absolute path, not {folder!r}: a relative one would mean another folder in every directory")
+    _printable(name, folder)
+    return p
+
+
+def _printable(name: str, folder: str) -> None:
+    if any(ord(c) < 32 or ord(c) == 127 or c == "`" for c in folder) or "<!--" in folder:
+        raise PathError(f"{name} contains a control character, a backtick or '<!--', which cannot be written safely into other tools' settings")
 
 
 class PathError(ValueError):
@@ -36,17 +58,23 @@ class AtlasPaths:
     @classmethod
     def from_env(cls) -> "AtlasPaths":
         for v in ("ATLAS_HOME", "ATLAS_TARGET_HOME"):
-            if (s := os.environ.get(v)) and not Path(s).expanduser().is_absolute():
-                raise PathError(f"{v} must be an absolute path, not {s!r}: a relative one would mean another folder in every directory")
+            if s := os.environ.get(v):
+                _absolute(v, s)
         home = Path(os.environ.get("ATLAS_TARGET_HOME") or Path.home()).expanduser().resolve()
         root = Path(os.environ.get("ATLAS_HOME") or home / DEFAULT_HOME).expanduser().resolve()
         a, b = canonical(root), canonical(REPO_ROOT)          # on-disk spelling: macOS ignores letter case
+        _printable("the Atlas home", str(a))                  # a link may lead to a folder with an unusable name
         if PACKAGED:                                          # the whole package and its environment are the program
             own = (canonical(REPO_ROOT.parent), canonical(Path(sys.prefix)))
             b = next((o for o in own if is_within(a, o)), b)
         if is_within(a, b) or is_within(b, a):
             raise PathError(f"the Atlas home ({root}) and the Atlas code ({REPO_ROOT}) must be separate folders")
-        return cls(root=root, home=home)
+        return cls(root=a, home=home)
+
+    def command(self, rest: str) -> str:
+        """The `atlas …` command to show a person. A home other than the standard one is named in it: the terminal
+        where it is typed may not have ATLAS_HOME."""
+        return ("atlas " if self.root == self.home / DEFAULT_HOME else f"atlas --home {shlex.quote(str(self.root))} ") + rest
 
     # shipped with the code
     @property
