@@ -41,6 +41,7 @@ from .paths import canonical, is_within
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 BROKERS = ("unity_licensing",)
 RUN_TMP = "/private/tmp"          # short on purpose: tools put Unix sockets here, whose paths are limited to 104 bytes
+METAL_COMPILER = "com.apple.MTLCompilerService"
 UNITY_TEAM = "9QW8UQUTAA"
 NETWORKS = ("none", "ports", "loopback", "outbound")
 DEVICES = ("none", "adb", "simulator")
@@ -126,7 +127,7 @@ def effective(caps: dict, profile: dict) -> dict:
     cap = capability(caps, name)
     r, e = profile.get("restrict") or {}, profile.get("extend") or {}
     if bad := (set(r) - {"executables", "project_writes", "limits", "network", "loopback_ports"}) | (
-            set(e) - {"executables", "toolchains", "read", "project_writes", "network", "devices", "gui", "loopback_ports", "project_executables"}):
+            set(e) - {"executables", "toolchains", "read", "project_writes", "network", "devices", "gui", "loopback_ports", "project_executables", "gpu"}):
         raise SandboxUnavailable(f"unsupported restrict/extend settings {sorted(bad)}")
     for k in ("executables", "project_writes"):
         if k in r:
@@ -161,6 +162,9 @@ def effective(caps: dict, profile: dict) -> dict:
     if e.get("project_executables") and not cap["project_executables"]:
         cap["project_executables"] = True
         cap["needs_grant"].append("run programs that are in the project")
+    if e.get("gpu"):                    # Metal without a window. OpenGL needs the window server, which stays closed
+        cap["gpu"], cap["xpc"] = True, list(dict.fromkeys([*cap["xpc"], METAL_COMPILER]))
+        cap["needs_grant"].append("the graphics card (Metal, no windows)")
     if len(cap["loopback_ports"]) > 64 or not all(isinstance(x, int) and 1024 <= x <= 65535 for x in cap["loopback_ports"]):
         raise SandboxUnavailable("loopback_ports must be at most 64 ports from 1024 to 65535")
     for flag, label in ((cap["network"] == "loopback", "every service on this Mac (loopback network)"),
@@ -378,7 +382,8 @@ def _resolve_argv0(cap: dict, argv0: str, cwd: Path, project: Path, env: dict) -
             return str(literal)                   # keep a venv's own path; the kernel decides what it may reach
         if name not in cap["executables"] or not any(is_within(path, r) for r in (Path("/usr"), Path("/bin"), *_roots(cap["toolchains"]))):
             raise SandboxUnavailable(f"'{argv0}' is not an executable this sandbox allows")
-        return str(path)
+        # an environment outside the project finds its packages by the path it was started with; the kernel checks both
+        return str(literal) if any(is_within(literal, r) for r in _roots(cap["toolchains"])) else str(path)
     if name not in cap["executables"]:
         raise SandboxUnavailable(f"'{name}' is not an executable this sandbox allows ({cap['executables']})")
     found = shutil.which(name, path=env["PATH"])

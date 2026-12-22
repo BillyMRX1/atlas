@@ -172,6 +172,10 @@ it was written in. Parameters are checked against the entry: type (string, integ
   ... was changed after it was approved") until you approve it again; at run time a changed command fails with
   `configuration_changed`. Shipped commands cannot be reused or shadowed; your own entries may not use `builtin`.
 
+- More access than the sandbox gives is named under `extend:` and shown to you before you approve: `toolchains` (folders
+  to read and run from, for example a Python environment outside the project, then started by its full path), `read`,
+  `executables`, `project_writes`, `network`, `loopback_ports` and `gpu: true` (Metal without a window). OpenGL and everything else that
+  needs the window server stays closed, because it could move your mouse and type into other apps.
 - An integration can bring its own file in `config/commands.d/`, in the same format. Adding or removing it leaves
   `commands.yaml` alone. A file with a mistake, a link, or a file that reuses an existing id is ignored as a whole; an id
   that two files claim belongs to neither. `atlas scheduler doctor` says so, and other files keep working.
@@ -206,9 +210,22 @@ echo '{"file": "notes.txt"}' | atlas schedule run file-report --inputs - --refer
 - **A reference** is your own id. Asking again with it returns the same run instead of starting another. This holds while
   the run is in the history (`history_days`).
 - **Limits**: more requests than allowed are refused with `too_many_waiting` or `rate_limited`. Requests of one schedule run one after another.
-- **Outputs** are files the step must leave in `{output}`; without them the run fails. `atlas schedule logs <run> --artifact <name> --save <file>` copies one, also if it is a video or an image.
+- **Outputs** are files the step must leave in `{output}`; without them the run fails. `atlas schedule logs <run> --artifact <name> --save <file>` copies one, also if it is a video or an image. See [files](#files-a-run-produces).
+- **Inputs that only the program can judge**, such as a chapter that does not exist: exit with code 65 and one plain
+  sentence on standard error. The run fails with the category `input_refused` and that sentence as its reason. It is
+  not tried again, and it does not count as a failure of the schedule, so a requester's mistakes never pause it.
 - An `approval` step makes each request wait for you. Pausing, failing several times in a row, and `expires_at` stop new requests.
 - Atlas does not know who asks: everything that runs as you may ask. A program that serves other people must decide who may ask for what.
+
+### Files a run produces
+
+- **Any format.** Atlas copies bytes and never converts, opens or checks them. `type` is what you say it is, for whoever
+  shows or delivers the file; Atlas checks only that it is written like a media type (`video/mp4`, `image/png`, `application/pdf`, `text/markdown`).
+- **Size**: 512 MB for `--save`; the sandbox stops a program that writes a larger file than its `file_mb` (1024 MB in most). A chat service may take much less.
+- **Count and names**: up to 50 files of each attempt are recorded, promised ones first. Names have up to 120 letters, digits, spaces, dots, dashes and underscores.
+- **Text** is shown with secrets masked, and `--save` refuses text that looks like it holds one. Other files are copied as they are, so a secret inside a video or an archive is not found.
+- **Time**: files are kept `output_days`. Copy what you want to keep.
+- One command step cannot read the files of another. Do work that shares large files in one command. An agent step gets the text files of the steps in its `needs`.
 
 ## Approvals
 

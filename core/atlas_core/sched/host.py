@@ -32,6 +32,7 @@ LEASE, BEAT, POLL = 60, 10.0, 0.3
 STOP_GRACE = 25.0               # a step child first stops its sandbox, which may take 10 s
 MAX_WAIT, MAX_RUNTIME = 21600, 3600
 MAX_FILES = 50
+INPUT_REFUSED = 65              # work on request: a command's exit code for "these inputs cannot be used"
 
 
 class Stopped(Exception):
@@ -157,7 +158,8 @@ class Host:
             if step is None:
                 final = planning.final_state([done.get(s["id"], "skipped") for s in self.definition["work"]])
                 last = next((a for a in reversed(attempts) if a["outcome"] == final and a["error"]), None)
-                return self.move(final, last["error"] if last else None)
+                asked = {a["error_category"] for a in attempts if a["outcome"] == "failed"} == {"input_refused"}
+                return self.move(final, last["error"] if last else None, counts=not (final == "failed" and asked))
             try:
                 self.check()
             except Stopped as e:
@@ -214,6 +216,8 @@ class Host:
         self._artifacts(a, step)
         if res["outcome"] == "succeeded" and (missing := self._missing_outputs(a, step)):
             res = {**res, "outcome": "failed", "category": "check_failed", "error": f"the step did not write '{missing[0]}'"}
+        if res.get("category") == "nonzero_exit" and res.get("exit_code") == INPUT_REFUSED and self.definition["trigger"]["type"] == "manual":
+            res = {**res, "category": "input_refused"}
         outcome, category = res["outcome"], res.get("category")
         done = {"phase": "done", "error_category": category, "error": redact(res.get("error") or "")[:500] or None, "exit_code": res.get("exit_code"),
                 "observed_model": res.get("observed_model"), "verification": res.get("verification"), "usage": res.get("usage")}

@@ -12,7 +12,7 @@ _GOOD = {"succeeded", "completed_unverified"}
 NEVER_RETRY = frozenset({"auth", "model_unavailable", "model_mismatch", "configuration_changed",
                          "workspace_unauthorized", "agent_scope_denied", "not_invokable",
                          "worker_policy_denied", "delegation_unauthorized", "isolation_unavailable",
-                         "depth_exceeded", "approval_required", "invalid", "check_failed_setup", "cancelled"})
+                         "depth_exceeded", "approval_required", "invalid", "check_failed_setup", "cancelled", "input_refused"})
 
 NOT_STARTED = {"concurrency_limit": "waiting_resources", "resource_held": "waiting_resources",
                "resource_busy": "waiting_resources", "project_busy": "waiting_resources",

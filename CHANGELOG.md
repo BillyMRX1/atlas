@@ -20,6 +20,8 @@ First version prepared for the public.
 - Work on request: schedules with trigger `manual`, declared inputs, request limits and promised output files.
 - For programs around Atlas (`docs/companion-programs.md`): `atlas schedule events`, `atlas schedule run --reference`, `atlas schedule logs --artifact … --save`, `atlas run --reference/--no-tools/--discard-trace`, `atlas jobs --reference`, and `interface` in `atlas version`.
 - `config/commands.d/`: one file of commands per integration.
+- Exit code 65 in work on request: the program refuses these inputs. Such a run does not count towards pausing the schedule.
+- `extend: {gpu: true}` for commands and checks: Metal without a window, after your approval. A Python environment outside the project keeps its packages.
 - `--home` for `atlas` and `atlas-mcp`, and guides for customizing Atlas, several homes, compatibility and maintaining.
 
 ### Fixed before the first release

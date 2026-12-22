@@ -194,8 +194,9 @@ class Store:
             db.execute("UPDATE executions SET lease_expires=? WHERE id=?", (now + lease_seconds, xid))
             return bool(row["cancel_requested"])
     def transition(self, xid: str, to: str, *, expect: str, actor: str, reason: str | None = None,
-                   fence: int | None = None, not_before=None, wait_deadline=None) -> bool:
-        """Compare-and-set the execution state; False (no change) when the row no longer matches."""
+                   fence: int | None = None, not_before=None, wait_deadline=None, counts: bool = True) -> bool:
+        """Compare-and-set the execution state; False (no change) when the row no longer matches. `counts` False: this
+        end says nothing about the schedule itself, so it does not move it towards being paused."""
         if to not in ALLOWED.get(expect, ()) or (to == "running" and expect != "verifying"):
             raise StoreError(f"illegal transition {expect!r} -> {to!r}", "illegal")
         if expect in ACTIVE and fence is None: raise StoreError("fence required to leave an active state", "fence")
@@ -212,7 +213,7 @@ class Store:
             if to in TERMINAL: sets.append("ended_at=?"); vals.append(now)
             vals.append(xid)
             db.execute(f"UPDATE executions SET {', '.join(sets)} WHERE id=?", vals)
-            if to in ("failed", "timed_out", "interrupted"):
+            if counts and to in ("failed", "timed_out", "interrupted"):
                 db.execute("UPDATE schedule_state SET consecutive_failures=consecutive_failures+1 "
                            "WHERE schedule_id=(SELECT schedule_id FROM executions WHERE id=?)", (xid,))
             elif to in ("succeeded", "completed_unverified"):

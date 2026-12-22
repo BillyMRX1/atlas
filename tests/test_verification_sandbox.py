@@ -222,6 +222,7 @@ def _prof(**kw):
     (_prof(sandbox="python", extend={"devices": "adb"}), "approval_required"),
     (_prof(sandbox="python", extend={"anything": 1}), "sandbox_unavailable"),
     (_prof(sandbox="python", extend={"gui": True}), "approval_required"),
+    (_prof(sandbox="python", extend={"gpu": True}), "approval_required"),
     (_prof(sandbox="python", restrict={"network": "loopback"}), "sandbox_unavailable"),
     (_prof(sandbox="python", restrict={"project_writes": ["src"]}), "sandbox_unavailable"),
     (_prof(sandbox="python", restrict={"limits": {"cpu_s": 10 ** 9}}), "sandbox_unavailable"),
@@ -241,6 +242,27 @@ def test_blocked_profiles_run_nothing(box, prof, code, monkeypatch, tmp_path):
 def test_executables_must_be_allowed(box, argv0):
     prof = {"sandbox": "python", "steps": [{"id": "s", "argv": [argv0], "parser": "exit_code"}]}
     assert verify_loop.run_profile(prof, str(box.project), box.ev, capabilities=CAPS)["status"] == "blocked"
+
+
+def test_an_environment_outside_the_project_keeps_its_packages(box):
+    made = box.outside / "tools"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(made)], check=True)
+    package = next((made / "lib").glob("python3*")) / "site-packages/only_here.py"
+    package.write_text("where = 'outside'")
+    cap = vsandbox.effective(CAPS, {"sandbox": "python", "extend": {"toolchains": [str(made)]}})
+    (box.project / "t.py").write_text(f"import only_here\nprint(only_here.where)\nopen({str(package)!r}, 'a')")
+    r = vsandbox.run([str(made / "bin/python"), "-I", "t.py"], cap=cap, project_root=str(box.project), evidence_dir=box.ev, timeout=20)
+    assert r.stdout == "outside\n", r.stderr
+    denied(r)                                                     # it may be read and run, never changed
+    r = vsandbox.run([str(made / "bin/python"), "t.py"], cap=vsandbox.capability(CAPS, "python"), project_root=str(box.project), evidence_dir=box.ev, timeout=20)
+    assert "No module named 'only_here'" in r.stderr              # not approved: only the ordinary interpreter
+
+
+def test_graphics_access_is_named_to_the_owner_and_opens_no_window():
+    cap = vsandbox.effective(CAPS, {"sandbox": "python", "extend": {"gpu": True}})
+    assert cap["needs_grant"] == ["the graphics card (Metal, no windows)"] and cap["gui"] is False
+    assert not vsandbox.effective(CAPS, {"sandbox": "python", "extend": {"gpu": False}})["gpu"]
+    assert vsandbox.capability(CAPS, "python")["gpu"] is False
 
 
 @pytest.mark.parametrize("root", ["~", "/", "/Users", "~/..", "/private"])

@@ -139,6 +139,35 @@ def test_the_owner_sees_who_may_ask_for_what(sched):
     assert "any program running as you" in text and "at most 2 waiting and 60 an hour" in text and "the requester chooses 'code' (integer)" in text
 
 
+def failing(s, sid, code, **top):
+    fragment(s, f"{sid}.yaml", sid, argv=["sh", "-c", f"echo 'there is no chapter 9' >&2; exit {code}"])
+    return {**{k: v for k, v in manual(sid, inputs={}, **top).items()}, "work": [{"id": "one", "kind": "command", "command": sid}]}
+
+
+def test_inputs_the_program_refuses_do_not_count_as_failures(sched):
+    activate(sched, failing(sched, "picky", 65, retry={"max_attempts": 3, "idempotent": True, "backoff_seconds": 10}, auto_pause_after_failures=1))
+    for _ in range(2):
+        x = service.run_now("picky")["execution"]
+        assert wait_for(sched, x, "failed", "succeeded")["reason"] == "there is no chapter 9"
+        sched.daemon.report()
+        [a] = service.execution(x)["attempts"]
+        assert (a["error_category"], a["exit_code"]) == ("input_refused", 65)
+    row = next(r for r in service.list_schedules() if r["id"] == "picky")
+    assert (row["paused"], row["consecutive_failures"]) == (False, 0)
+
+
+def test_other_failures_and_timed_schedules_still_count(sched):
+    activate(sched, failing(sched, "broken", 1, auto_pause_after_failures=1))
+    timed = failing(sched, "timed", 65, auto_pause_after_failures=1)
+    activate(sched, {**timed, "trigger": {"type": "interval", "every_seconds": 86400}})
+    for sid in ("broken", "timed"):
+        x = service.run_now(sid)["execution"]
+        wait_for(sched, x, "failed", "succeeded")
+        sched.daemon.report()
+        assert service.execution(x)["attempts"][0]["error_category"] == "nonzero_exit"
+        assert next(r for r in service.list_schedules() if r["id"] == sid)["paused"] is True
+
+
 def test_an_approval_step_makes_a_request_wait(sched):
     d = manual()
     d["work"].insert(0, {"id": "ok", "kind": "approval", "message": "really?"})
