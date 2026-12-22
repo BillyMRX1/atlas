@@ -35,7 +35,7 @@ export async function render(view) {
         h("dt", null, "Locality"), h("dd", null, p.locality || "—"),
         h("dt", null, "Auth"), h("dd", null, p.account_mode || "—"),
         h("dt", null, "Isolation"), h("dd", null, p.isolation || "—"),
-        h("dt", null, "Delegation authorized"), h("dd", null, yesNo(p.delegation_authorized)),
+        h("dt", null, "Delegated runs"), h("dd", null, p.delegation.eligible ? "accepted" : `refused: ${p.delegation.blockers.map((b) => b.reason).join("; ")}`),
         p.endpoint ? [h("dt", null, "Endpoint"), h("dd", null, h("code", null, p.endpoint))] : null,
         h("dt", null, "Live facts"), h("dd", null, Object.keys(live).length ? Object.entries(live).map(([k, v], i) => [i ? " · " : "", `${k}: ${typeof v === "object" ? JSON.stringify(v) : v}`]) : "—")),
       table([

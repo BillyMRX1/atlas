@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Start with `atlas doctor`. For the scheduler, use `atlas scheduler doctor`. Errors end with a code in brackets.
+Start with `atlas doctor`. `atlas resolve` says in `delegation` whether this provider and model may do delegated work, and if not, every reason. The project's own permissions are checked when a run starts. For the scheduler, use `atlas scheduler doctor`. Errors end with a code in brackets.
 
 | Code or symptom | Meaning | What to do |
 |---|---|---|

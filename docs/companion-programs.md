@@ -15,6 +15,7 @@ that needs your approval without it. A program that serves other people must its
 | Start approved work of a project | `schedule run <id> --inputs - --reference <yours>` → `execution` |
 | What can be asked, with which inputs and outputs | `schedule list`, `schedule show <id>` |
 | Notice progress and results | `schedule events --after <next>` |
+| May this provider do delegated work? | `resolve --agent <agent> --provider <p> --model <m> --cwd <project>` → `delegation` |
 | One run: steps, errors, files | `schedule logs <execution>` |
 | Get a file | `schedule logs <execution> --artifact <name>`, with `--save <file>` for any type |
 | Stop a run | `schedule cancel <execution>` |

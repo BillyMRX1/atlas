@@ -28,6 +28,9 @@ First version prepared for the public.
 
 - `atlas --json schedule logs <run> --artifact <name>` ignored `--artifact`. It now returns the artifact.
 - A run without tools is refused for workers that cannot do it, instead of ignoring the restriction.
+- `atlas doctor --system`, `atlas models` and `atlas resolve` say whether Atlas accepts delegated runs on a provider, and why not. Before, an authorized provider without a sandbox or with an old Codex was called ready.
+- The web page no longer shows a command for the standard home if it cannot find out which home it serves.
+- A requested run starts within about a second instead of at the scheduler's next round.
 - Codex workers got the MCP servers, plugins and connectors from your Codex settings. The Atlas gateway among them could have been used to start further workers. They are now switched off for workers, and a run is refused if that fails or if Codex is older than 0.169.0.
 - Connected tools always opened `~/.atlas`, even if they were connected from another home. Entries now name their home. If you tried an earlier build, run `atlas sync --apply`.
 

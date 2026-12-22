@@ -290,6 +290,48 @@ def test_unauthorized_provider_refused(env):
     assert not (env.fb / "call-codex.json").exists()
 
 
+@pytest.mark.parametrize("allowed", [True, False])
+@pytest.mark.parametrize("pid", ["claude", "codex", "antigravity", "pi-local"])
+def test_what_doctor_and_resolve_say_is_what_a_run_does(env, pid, allowed, monkeypatch):
+    from atlas_core import config, resolver
+    from atlas_core import api as front
+    set_yaml(env.paths.config / "providers.yaml", lambda d: d["providers"][pid].update(delegation_authorized=allowed))
+    prov = config.providers(env.paths)[pid]
+    model = (prov.get("models") or [{}])[0].get("id")
+    said = front.resolve(provider=pid, model=model, cwd=str(env.proj))["delegation"]
+    row = next(m for m in front.list_models() if m["provider"] == pid)["delegation"]
+    doctor = {c["check"]: c for c in front.system_checks()}
+    listed = doctor["providers"]["detail"].partition("may run delegated work: ")[2].split(", ")
+    try:
+        code = front.run(None, "x", cwd=str(env.proj), provider=pid, model=model)["status"]
+    except front.AtlasError as e:
+        code = e.code
+    refusals = {"delegation_unauthorized", "isolation_unavailable", "provider_unavailable"}
+    assert said["eligible"] == row["eligible"] == (pid in listed) == (code not in refusals), (said, row, listed, code)
+    if not said["eligible"]:
+        assert code in {b["code"] for b in said["blockers"]} and all(b["reason"] for b in said["blockers"])
+    if allowed and not said["eligible"]:
+        assert "delegated runs are refused" in doctor[f"provider {pid}"]["detail"]
+
+
+def test_an_old_codex_is_not_called_ready(env, monkeypatch):
+    from atlas_core import api as front
+    old = env.tmp / "old"
+    old.mkdir()
+    (old / "codex").write_text("#!/bin/sh\necho codex-cli 0.168.2\n")
+    (old / "codex").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{old}:{os.environ['PATH']}")
+    said = front.resolve(provider="codex", cwd=str(env.proj))["delegation"]
+    assert said["blockers"][0]["code"] == "isolation_unavailable" and "0.168.2" in said["blockers"][0]["reason"]
+    assert "0.168.2" in {c["check"]: c["detail"] for c in front.system_checks()}["provider codex"]
+
+
+def test_resolve_names_an_error_as_the_reason_against_a_run(env):
+    r = api().resolve(provider="codex", model="no-such-model", cwd=str(env.proj))
+    assert r["ok"] is False and r["delegation"]["eligible"] is False and r["delegation"]["blockers"]
+    assert "delegation" not in api().resolve(provider="codex", cwd=str(env.proj), mode="load")
+
+
 def test_isolation_refusal_and_owner_override(env):
     with pytest.raises(Exception) as ei:
         api().run(None, "x", cwd=str(env.proj), caller="claude")

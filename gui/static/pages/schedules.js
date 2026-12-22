@@ -3,7 +3,7 @@
 import { h, append, clear, get, post, pill, table, errorBox, emptyState, announce, fmtTime, kv, command } from "../lib.js";
 import { openDialog, renderReview } from "../review.js";
 import { toYaml } from "../yaml.js";
-import { scheduleForm, quotaTable } from "./schedule_form.js";
+import { scheduleForm, requestForm, quotaTable } from "./schedule_form.js";
 
 // State words are shown plainly; completed_unverified is never green.
 function stateWord(s) {
@@ -176,6 +176,7 @@ async function scheduleDetail(sch, ctx) {
     catch (e) { clear(body).append(errorBox(e, "Could not load schedule")); return; }
     const out = h("div");
     const refresh = () => ctx.refresh();
+    const def = d.definition || {}, manual = (def.trigger || {}).type === "manual";
     append(body, [
       kv([["When", d.when || "—"], ["Project", (d.definition || {}).project || "—"], ["Next times", (d.next || []).length ? (d.next || []).map((t) => fmtTime(t)).join(", ") : "—"],
         ["State", h("span", null, d.active ? pill("active") : pill("disabled", "inactive"), d.why ? ` — ${d.why}` : "")]]),
@@ -190,8 +191,18 @@ async function scheduleDetail(sch, ctx) {
         s.params ? h("span", { class: "muted small block" }, "params: " + JSON.stringify(s.params)) : null))),
       h("h3", null, "YAML"), h("pre", { class: "code", tabindex: "0" }, toYaml(d.definition || {})),
       h("h3", null, "Last 20 runs"), h("div", { id: "sched-runs" }),
+      manual ? h("section", null, h("h3", null, "Request a run"),
+        (def.outputs || []).length ? h("p", { class: "muted" }, "Produces: ", def.outputs.map((o) => `${o.file} (${o.type})`).join(", ")) : null,
+        d.active ? requestForm(def, async (inputs) => {
+          clear(out);
+          try {
+            const r = await post(`/api/schedules/${encodeURIComponent(sch.id)}/run`, { confirm: true, inputs });
+            out.append(h("p", { class: "notice notice-ok", role: "status" }, `Requested. Run ${r.execution}.${r.scheduler_running ? "" : " The scheduler is not running, so it waits."}`));
+            runDetail(r.execution, refresh);
+          } catch (e) { out.append(errorBox(e, "Atlas did not accept this request")); }
+        }) : h("p", { class: "muted" }, "It can be requested when it is active.")) : null,
       h("h3", null, "Actions"), out, h("div", { class: "actions" },
-        h("button", { type: "button", class: "btn btn-primary", onclick: () => {
+        manual ? null : h("button", { type: "button", class: "btn btn-primary", onclick: () => {
           clear(out).append(confirmAction(`Run schedule “${sch.id}” now?`, "Run now", async () => {
             const r = await post(`/api/schedules/${encodeURIComponent(sch.id)}/run`, { confirm: true });
             clear(out).append(h("p", { class: "notice notice-ok" }, `Queued. Execution ${r.execution}.`));
@@ -245,7 +256,7 @@ async function runDetail(xid, onDone) {
           (a.routing_reason || []).length ? h("p", { class: "small muted" }, "Routes considered: ", a.routing_reason.map((c) => `${c.provider}/${c.model}: ${stateWord(c.result)}${c.detail ? ` (${c.detail})` : ""}`).join("; ")) : null,
           a.error ? h("p", { class: "small" }, h("strong", null, "Error: "), `${a.error_category || "error"}: ${a.error}`) : null,
           (a.artifacts || []).length ? h("div", { class: "actions" }, a.artifacts.map((art) => h("button", { type: "button", class: "btn btn-small",
-            onclick: () => showArtifact(xid, a.id, art.name) }, `Artifact: ${art.name}`))) : null));
+            onclick: () => showArtifact(xid, a.id, art) }, `Artifact: ${art.name}`))) : null));
       }
       if (!e.ended_at) body.append(h("h3", null, "Cancel"), confirmAction(`Ask run ${xid} to stop?`, "Cancel run", async () => {
         await post(`/api/executions/${encodeURIComponent(xid)}/cancel`, {});
@@ -258,8 +269,15 @@ async function runDetail(xid, onDone) {
   }, { wide: true });
 }
 
-function showArtifact(xid, attemptId, name) {
+const TEXT_FILE = /\.(txt|md|json|jsonl|csv|tsv|log|ya?ml|xml|html?|srt|vtt|diff|patch|py|js|ts|css|toml|ini)$/i;
+
+function showArtifact(xid, attemptId, art) {
+  const name = art.name;
   openDialog(`Artifact ${name}`, async (body) => {
+    if (!TEXT_FILE.test(name)) {
+      body.append(h("p", null, `This file (${art.bytes} bytes) is not shown here. To copy it out of Atlas:`), h("p", null, command(`schedule logs ${xid} --attempt ${attemptId} --artifact "${name}" --save <new file>`)));
+      return;
+    }
     const pre = h("pre", { class: "code", tabindex: "0" });
     const out = h("div"); body.append(out, pre);
     let offset = 0;

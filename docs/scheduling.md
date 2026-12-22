@@ -214,6 +214,7 @@ echo '{"file": "notes.txt"}' | atlas schedule run file-report --inputs - --refer
 - **Inputs that only the program can judge**, such as a chapter that does not exist: exit with code 65 and one plain
   sentence on standard error. The run fails with the category `input_refused` and that sentence as its reason. It is
   not tried again, and it does not count as a failure of the schedule, so a requester's mistakes never pause it.
+- In the Atlas GUI, such a schedule shows a form with its inputs. You write or change the definition itself as text.
 - An `approval` step makes each request wait for you. Pausing, failing several times in a row, and `expires_at` stop new requests.
 - Atlas does not know who asks: everything that runs as you may ask. A program that serves other people must decide who may ask for what.
 

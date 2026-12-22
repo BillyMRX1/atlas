@@ -23,6 +23,7 @@ from .host import MAX_WAIT, child_env, open_store
 from .store import ACTIVE, TERMINAL, WAITING, Store
 
 TICK, BUSY_TICK = 15.0, 3.0
+LOOK = 1.0                     # between rounds, how often to look whether somebody asked for a run
 SPAWN_PATIENCE = 20             # seconds a new host gets to claim its execution
 MAX_TAKEOVERS = 5               # a run that keeps killing its host is given up
 MAX_HOST_FAILURES = 3
@@ -282,6 +283,17 @@ def replaced(paths: AtlasPaths) -> bool:
     return os.environ.get("ATLAS_SERVICE") == "1" and current.exists() and current.resolve() != paths.source.resolve()
 
 
+def _rest(d: Daemon, stop: threading.Event, pause: float) -> None:
+    """Sleep until the next round, or less if a new run was asked for: a person may be waiting for it."""
+    until, seen = time.monotonic() + pause, d.store.last_seq()
+    while (left := until - time.monotonic()) > 0 and not stop.wait(min(LOOK, left)):
+        try:
+            if d.store.last_seq() != seen:
+                return
+        except Exception:                      # a busy database: the next round is soon enough
+            pass
+
+
 def main() -> int:
     worker_policy.check_not_worker()
     paths = AtlasPaths.from_env()
@@ -311,7 +323,7 @@ def main() -> int:
         if replaced(paths):                   # launchd starts the new release; running work is not affected
             log_event(paths, "schedule.daemon", status="replaced", pid=os.getpid())
             return 0
-        stop.wait(pause)
+        _rest(d, stop, pause)
     log_event(paths, "schedule.daemon", status="stopped", pid=os.getpid())
     return 0
 

@@ -299,7 +299,7 @@ def cmd_mcp(a):
 
 def cmd_models(a):
     rows = api.list_models()
-    out(rows, table(rows, ["provider", "model", "status", "locality", "delegation_authorized", "live"]) +
+    out(rows, table([{**r, "delegated_runs": "accepted" if r["delegation"]["eligible"] else "refused"} for r in rows], ["provider", "model", "status", "locality", "delegated_runs", "live"]) +
         "\nNo global default model: runs inherit the calling harness unless --provider/--model is given.")
 
 

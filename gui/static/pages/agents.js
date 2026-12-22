@@ -1,4 +1,4 @@
-import { h, get, post, pill, yesNo, table, errorBox, emptyState, clear, fmtTime, icon, kv, announce, copyButton, agentHref, command } from "../lib.js";
+import { h, get, post, pill, yesNo, table, errorBox, emptyState, clear, fmtTime, icon, kv, announce, copyButton, agentHref, command, UNKNOWN_ATLAS } from "../lib.js";
 import { stageAndReview, openDialog } from "../review.js";
 import { eventSummary } from "./activity.js";
 
@@ -265,7 +265,7 @@ const TAB_RENDER = {
 export function usage(slug) {
   const box = h("div", { class: "usage" });
   // the server knows the command that reaches this home
-  get("/api/status").then((s) => s.command, () => "atlas").then((atlas) => fillUsage(box, slug, atlas));
+  get("/api/status").then((s) => s.command, () => UNKNOWN_ATLAS).then((atlas) => fillUsage(box, slug, atlas));
   return box;
 }
 
@@ -326,7 +326,7 @@ function resolvePreview(slug, models) {
             { label: "Check", render: (c) => h("code", null, c.id) }, { label: "Status", render: (c) => pill(c.status) }, { label: "Message", key: "message" },
           ], r.checks, { caption: "Resolution checks" }) : null,
           kv([["Caller", `${r.caller || "unknown"}${r.caller_source ? ` (${r.caller_source})` : ""}`], ["Isolation", r.isolation || "—"],
-            ["Delegation authorized", yesNo(r.delegation_authorized)], ["Model status", r.model_status || "—"], ["Auth", r.account_mode || "—"]]));
+            ["Delegated runs", r.delegation ? (r.delegation.eligible ? "accepted" : `refused: ${r.delegation.blockers.map((b) => b.reason).join("; ")}`) : "not used in this mode"], ["Model status", r.model_status || "—"], ["Auth", r.account_mode || "—"]]));
         announce(r.ok ? "Resolution succeeded" : "Resolution has errors");
       } catch (e) { clear(out).append(errorBox(e, "Resolve failed")); }
     } },

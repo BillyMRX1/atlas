@@ -376,19 +376,13 @@ def _build_claude(bin_: str, *, model, write, fs, instructions, job_dir: Path, c
 
 
 CODEX_LIST_TIMEOUT = 20
-CODEX_OLDEST = (0, 169, 0)      # before this, `codex exec` could trust a project by itself and then start the servers in its .codex folder
 CODEX_NO_EXTRAS = ["-c", "features.plugins=false", "-c", "features.apps=false"]
 
 
 def _codex_version(answer: str) -> None:
-    """Refuse a Codex that is too old, or whose version cannot be told, as a worker. A preview of the oldest version counts as older."""
-    m = re.fullmatch(r"codex(?:-cli)? (\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(?:\+\S+)?", answer.strip())
-    oldest = ".".join(map(str, CODEX_OLDEST))
-    if m and ((v := tuple(map(int, m.group(1, 2, 3)))) > CODEX_OLDEST or (v == CODEX_OLDEST and not m[4])):
-        return
-    found = f"this is {answer.strip().split()[-1][:40]}" if m else "its version could not be read"
-    _fail(f"Codex workers need Codex {oldest} or later, and {found}. Older versions may start MCP servers from a project's own settings. "
-          "Update Codex, or use another provider. Loading agents and using Atlas from Codex still work", "isolation_unavailable")
+    """Refuse a Codex that is too old, or whose version cannot be told, as a worker."""
+    if why := resolver.codex_refusal(answer):
+        _fail(why, "isolation_unavailable")
 
 
 def _codex_isolation(bin_: str, cwd, env: dict) -> list[str]:

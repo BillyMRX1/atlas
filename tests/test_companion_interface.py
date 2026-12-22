@@ -346,3 +346,22 @@ def test_the_command_line_offers_the_same(sched, tmp_path):
 def test_the_core_names_no_companion_program():
     words = re.compile(r"\b(telegram|slack|discord|whatsapp)\b", re.I)
     assert [str(f) for f in CORE.rglob("*.py") if words.search(f.read_text())] == []
+
+
+# ---- a person may be waiting
+
+def test_a_request_wakes_the_scheduler_before_its_next_round(sched, monkeypatch):
+    import threading
+    import time
+    from atlas_core.sched import daemon
+    activate(sched, manual())
+    monkeypatch.setattr(daemon, "LOOK", 0.05)
+    t0 = time.monotonic()
+    daemon._rest(sched.daemon, threading.Event(), 0.3)
+    assert time.monotonic() - t0 >= 0.3
+    ask = threading.Timer(0.2, lambda: service.run_now("ask"))
+    ask.start()
+    t0 = time.monotonic()
+    daemon._rest(sched.daemon, threading.Event(), 30)
+    ask.join()
+    assert time.monotonic() - t0 < 10
