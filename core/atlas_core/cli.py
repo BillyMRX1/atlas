@@ -379,7 +379,7 @@ def cmd_resources(a):
             raise AtlasError(f"cannot start {argv[0]}: {e.strerror}", "not_found") from e
     rows = [{"resource": r["resource"], "held_for": (r["hold"] or {}).get("reason", ""), "until": (r["hold"] or {}).get("until") or "",
              "in_use": ", ".join(f"{u['label']} (pid {u['pid']})" for u in r["in_use"])} for r in api.resources()]
-    out(api.resources(), table(rows, ["resource", "in_use", "held_for", "until"]) + "\nOnly Atlas takes part; other programs can join with `atlas resources run`.")
+    out(api.resources(), table(rows, ["resource", "in_use", "held_for", "until"]) + "\nOnly Atlas takes part; other programs can join with `" + hint("resources run") + "`.")
 
 
 def cmd_runtime(a):

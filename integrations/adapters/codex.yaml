@@ -3,7 +3,7 @@ id: codex
 name: Codex CLI
 detect:
   binary: codex
-  version_args: ["--version"]          # verified: "codex-cli 0.179.0"
+  version_args: ["--version"]          # verified: "codex-cli 0.179.0"; workers need 0.169.0 or later (runner.py)
   paths: ["~/.codex", "~/.codex/config.toml", "~/.agents/skills", "~/.codex/AGENTS.md"]
 caller_env: ["CODEX_THREAD_ID", "CODEX_SANDBOX"]   # names found in the 0.172.0 binary; presence in child env NOT verified (hint only)
 skills:

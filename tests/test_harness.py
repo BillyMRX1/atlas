@@ -1,5 +1,6 @@
 """Harness integration tests. All harness CLIs are FAKES living in the disposable
 HOME; PATH is restricted so the real claude/codex/agy/pi/opencode are never run."""
+import ast
 import dataclasses
 import json
 import os
@@ -686,9 +687,15 @@ def test_a_placeholder_in_the_home_path_is_not_filled_in(env):
 
 
 def test_no_message_shows_a_command_that_may_reach_another_home():
-    """A command that changes something is shown through `paths.command` or `hint`, never written out."""
+    """Every command in a message comes from `paths.command` or `hint`, which name the home. Only the texts below may write one out."""
     core = Path(harness.__file__).resolve().parent
-    verbs = r"(agents (create|apply|discard|delete)|changes (apply|discard|recover)|sync|projects (set|remove|baseline)|policy approve|skills (disable|delete)|starter (add|list)|scheduler start|runtime activate|install \{|uninstall \{)"
-    found = [f"{f.name}: {ln.strip()[:120]}" for f in core.rglob("*.py") for ln in f.read_text().splitlines()
-             if re.search(r"(raise|say\(|out\(|_fail\(|add\(|\"fix\"|return \(?f?\").*\batlas " + verbs, ln)]
+    allowed = ("need it", "writes to the tool", "is refused. Loading agents", "with --home, if", "# `atlas agents create", "open the URL printed", "Open the URL printed",
+               "for a new one-time URL", "atlas skills import", "run any command while holding", "Enforced for all Atlas-mediated")                        # these name a command, they do not ask for it, or say how to reach the home
+    verbs = r"(agents|changes|sync|projects|policy|skills|starter|schedule|scheduler|runtime|install|uninstall|doctor|init|run|result|gui|resources|mcp|models|worker|handoff)"
+    found = []
+    for f in core.rglob("*.py"):
+        tree = ast.parse(f.read_text())
+        docs = {id(n.body[0].value) for n in ast.walk(tree) if isinstance(n, (ast.Module, ast.ClassDef, ast.FunctionDef)) and n.body and isinstance(n.body[0], ast.Expr)}
+        found += [f"{f.name}:{n.lineno}: {n.value.strip()[:140]}" for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)
+                  and id(n) not in docs and re.search(r"(?<![\w/.-])atlas " + verbs + r"\b", n.value) and not any(a in n.value for a in allowed)]
     assert found == []

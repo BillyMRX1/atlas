@@ -376,15 +376,27 @@ def _build_claude(bin_: str, *, model, write, fs, instructions, job_dir: Path, c
 
 
 CODEX_LIST_TIMEOUT = 20
+CODEX_OLDEST = (0, 169, 0)      # before this, `codex exec` could trust a project by itself and then start the servers in its .codex folder
 CODEX_NO_EXTRAS = ["-c", "features.plugins=false", "-c", "features.apps=false"]
+
+
+def _codex_version(answer: str) -> None:
+    """Refuse a Codex that is too old, or whose version cannot be told, as a worker. A preview of the oldest version counts as older."""
+    m = re.fullmatch(r"codex(?:-cli)? (\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(?:\+\S+)?", answer.strip())
+    oldest = ".".join(map(str, CODEX_OLDEST))
+    if m and ((v := tuple(map(int, m.group(1, 2, 3)))) > CODEX_OLDEST or (v == CODEX_OLDEST and not m[4])):
+        return
+    found = f"this is {answer.strip().split()[-1][:40]}" if m else "its version could not be read"
+    _fail(f"Codex workers need Codex {oldest} or later, and {found}. Older versions may start MCP servers from a project's own settings. "
+          "Update Codex, or use another provider. Loading agents and using Atlas from Codex still work", "isolation_unavailable")
 
 
 def _codex_isolation(bin_: str, cwd, env: dict) -> list[str]:
     """Options that keep the user's MCP servers, plugins and account connectors from a Codex worker, as for the other workers.
     Codex starts servers without the worker's environment, so the Atlas gateway among them could not tell that a worker calls.
     Codex itself is asked, in the worker's folder, because servers can come from several settings files; and asked again afterwards."""
-    def enabled(options: list[str]) -> list[str]:
-        p = subprocess.Popen([bin_, *options, "mcp", "list", "--json"], cwd=str(cwd), env=env, stdin=subprocess.DEVNULL,
+    def ask(*args: str) -> str:
+        p = subprocess.Popen([bin_, *args], cwd=str(cwd), env=env, stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
         try:
             out, err = p.communicate(timeout=CODEX_LIST_TIMEOUT)
@@ -392,11 +404,15 @@ def _codex_isolation(bin_: str, cwd, env: dict) -> list[str]:
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(p.pid, signal.SIGKILL)          # with anything it started
             p.communicate()
-            _fail(f"Codex did not say within {CODEX_LIST_TIMEOUT} s which MCP servers it would give the worker", "provider_unavailable")
+            _fail(f"Codex did not answer `{args[-1] if len(args) == 1 else 'mcp list'}` within {CODEX_LIST_TIMEOUT} s, which Atlas asks before it starts a worker", "provider_unavailable")
         if p.returncode:
             raise ValueError((err.strip().splitlines() or ["no reason given"])[0][:200])
-        return [s["name"] for s in json.loads(out) if s.get("enabled", True)]
+        return out
+
+    def enabled(options: list[str]) -> list[str]:
+        return [s["name"] for s in json.loads(ask(*options, "mcp", "list", "--json")) if s.get("enabled", True)]
     try:
+        _codex_version(ask("--version"))
         options = CODEX_NO_EXTRAS + [x for n in enabled(CODEX_NO_EXTRAS) for x in ("-c", f"mcp_servers.{n}.enabled=false")]
         left = enabled(options) if len(options) > len(CODEX_NO_EXTRAS) else []
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as e:

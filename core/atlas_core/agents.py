@@ -207,7 +207,7 @@ def validate_dir(paths: AtlasPaths, d: Path, *, slug: str, for_create: bool = Fa
         _chk(checks, "profile.parse", "fail", f"profile.yaml is not valid YAML ({e.__class__.__name__})")
     if not isinstance(prof, dict):
         if not any(c["id"] == "profile.parse" for c in checks):
-            _chk(checks, "profile.parse", "fail", "profile.yaml missing or not a mapping", "atlas agents create <slug>")
+            _chk(checks, "profile.parse", "fail", "profile.yaml missing or not a mapping", paths.command("agents create <slug>"))
         return _report(slug, checks, {})
     _chk(checks, "profile.parse", "pass", "profile.yaml parsed")
     errs = config.schema_errors(paths, "agent-profile", prof)
@@ -249,7 +249,7 @@ def validate_dir(paths: AtlasPaths, d: Path, *, slug: str, for_create: bool = Fa
     missing = [s for s in prof.get("skills") or [] if s not in usable]
     _chk(checks, "skills.shared", "fail" if missing else "pass",
          f"missing or disabled shared skills: {missing}" if missing else f"{len(prof.get('skills') or [])} shared skill(s) resolved",
-         "import the skill (atlas skills import) or remove the reference")
+         f"import the skill ({paths.command('skills import <folder>')}) or remove the reference")
     bad_private = []
     for s in prof.get("private_skills") or []:
         sd = d / "skills" / s

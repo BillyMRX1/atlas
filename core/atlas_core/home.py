@@ -12,8 +12,8 @@ HOME_SCHEMA = 1
 MARKER = "atlas-home.json"
 STARTER = {
     "config/policy.yaml": "# Your additions to the shipped limits (defaults/policy.yaml in the Atlas code). Tighter values apply at once;\n"
-                          "# looser ones are ignored until you approve this file: atlas policy approve\nschema_version: 1\nprotected_paths: []\n",
-    "config/projects.yaml": "# Folders Atlas workers may use. Missing = denied. Change with: atlas projects set\nschema_version: 1\nprojects: []\n",
+                          "# looser ones are ignored until you approve this file: atlas policy approve (with --home, if this is not ~/.atlas)\nschema_version: 1\nprotected_paths: []\n",
+    "config/projects.yaml": "# Folders Atlas workers may use. Missing = denied. Change with: atlas projects set (with --home, if this is not ~/.atlas)\nschema_version: 1\nprojects: []\n",
     "config/providers.yaml": "# Turn on providers and describe your endpoints and models. Shipped facts: defaults/providers.yaml\nschema_version: 1\nproviders: {}\n",
     "config/verify_profiles.yaml": "# Your verification profiles, added to the shipped ones.\nschema_version: 1\nprofiles: {}\n",
     "config/qa_scenarios.yaml": "schema_version: 1\nbuilds: {}\nscenarios: {}\n",

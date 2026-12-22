@@ -32,7 +32,7 @@ def blockers(paths: AtlasPaths) -> list[str]:
     out = []
     current = release.active(paths)
     if paths.launch_root == paths.source or not current:
-        out.append("this is not the active installed release; install and activate one first: atlas runtime install, atlas runtime activate")
+        out.append(f"this is not the active installed release; install and activate one first: {paths.command('runtime install')}, {paths.command('runtime activate <id>')}")
     elif not (check := release.verify(paths, current))["ok"]:
         out.append(f"the active release {current} is damaged: {check}"[:300])
     if not (paths.root / "atlas-home.json").is_file():
@@ -61,7 +61,7 @@ def stage_install(paths: AtlasPaths, search_path: str | None = None) -> dict:
     if not f.parent.is_dir():
         raise ServiceError(f"{f.parent} does not exist")
     return changes.stage(paths, "scheduler.install", "Run the Atlas scheduler in the background after login",
-                         [Op("write", str(f), base=digest_path(f), data=data, mode=0o600, note="LaunchAgent; removed by atlas scheduler uninstall")],
+                         [Op("write", str(f), base=digest_path(f), data=data, mode=0o600, note=f"LaunchAgent; removed by {paths.command('scheduler uninstall')}")],
                          approval_reasons=["approved schedules start by themselves whenever you are logged in"], extra_roots=[f.parent], risk="high")
 
 

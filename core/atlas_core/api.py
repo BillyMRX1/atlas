@@ -462,7 +462,7 @@ def _release_only(p: AtlasPaths) -> AtlasPaths:
     """Harnesses may only be pointed at an installed release: a checkout changes under them."""
     if not PACKAGED and p.launch_root == p.source:
         raise AtlasError("this Atlas is not the active installed release, so harnesses cannot be connected to it; "
-                         "install one with `atlas runtime install` and `atlas runtime activate`", "not_a_release")
+                         f"install one with `{p.command('runtime install')}` and `{p.command('runtime activate <id>')}`", "not_a_release")
     return p
 
 

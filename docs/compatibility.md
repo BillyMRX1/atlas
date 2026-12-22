@@ -30,11 +30,22 @@ A tool without an integration can use the `atlas` command: [harnesses.md](harnes
 | Provider | Model runs | Limits kept by | Tested |
 |---|---|---|---|
 | `pi-local` and your own local entries | on this Mac | macOS sandbox set up by Atlas | a real task with Pi 1.10.0 and a local server, directly and from a schedule |
-| `codex` | cloud | Codex's sandbox; it does not limit reading | with a stand-in program; that the real 0.179.0 gives a worker none of your MCP servers. Use 0.172.0 or later: older versions may add a project's own servers after Atlas has checked |
+| `codex` | cloud | Codex's sandbox; it does not limit reading | with a stand-in program; and the real 0.179.0 reports your MCP servers as off for a worker. [Needs 0.169.0 or later](#codex-versions) |
 | `claude` | cloud | the tool's own permission settings; refused until you accept that | with a stand-in program |
 | `antigravity` | cloud | the tool's own permission settings; refused until you accept that | with a stand-in program |
 
 A stand-in program checks what Atlas sends and how it reads the answer. It does not prove that the current version of the real tool answers the same way.
+
+## Codex versions
+
+| Use | Oldest Codex version |
+|---|---|
+| Codex as a worker | **0.169.0**. Atlas checks this before each run and refuses an older version, a preview of 0.169.0, or a version it cannot read, with `isolation_unavailable` |
+| Codex as a harness (connecting it, loading agents, skills, MCP tools) | no limit is enforced; 0.179.0 was tested |
+
+Before 0.169.0, `codex exec` with permission to write marked a project it did not know as trusted and then started the MCP servers from that project's `.codex` folder, after Atlas had checked. This limit comes from Codex's source code and its own tests for these versions. Atlas ran only 0.179.0.
+
+To fix a refusal, update Codex, use another provider, or load the agent into your own session.
 
 ## Local model servers
 
