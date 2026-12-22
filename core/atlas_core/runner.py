@@ -922,8 +922,8 @@ def _finish(paths: AtlasPaths, spec: dict, *, rc, stdout: str, stderr: str, time
         category = "model_mismatch"
         parsed["error"] = "the on-demand worker did not report the selected model"
     status = "cancelled" if cancelled else "timeout" if timed_out else "succeeded" if category is None else "failed"
-    # Group requests deliberately retain only parsed/redacted result text. Pi's
-    # JSON stream may contain private source or base64 screenshot pixels.
+    # The caller asked to keep only the parsed, masked answer: Pi's JSON stream
+    # may contain private source or base64 image pixels.
     if not spec.get("retain_raw_trace", True):
         if not parsed.get("parsed"):
             text = ""

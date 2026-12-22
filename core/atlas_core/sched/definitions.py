@@ -248,7 +248,7 @@ def with_inputs(paths: AtlasPaths, data: dict, given: dict | None) -> dict:
     """The definition for one request: every input checked and put in its place. Values never become more than one
     argument of a registered command, and the command's own rules are checked again."""
     spec = data.get("inputs") or {}
-    if not isinstance(given or {}, dict):
+    if not isinstance(given or {}, dict) or not all(isinstance(k, str) for k in given or {}):
         raise DefinitionError("inputs must be a mapping of names to values", "invalid_input")
     if bad := commands.param_problems({"params": spec}, given):
         raise DefinitionError("; ".join(bad).replace("parameter '", "input '"), "invalid_input", bad)

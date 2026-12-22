@@ -56,7 +56,7 @@ def test_the_same_reference_starts_nothing_new(sched):
     assert len(service.executions("ask")) == 1
 
 
-@pytest.mark.parametrize("bad", [{"code": 9}, {"code": "1"}, {"code": True}, {"nope": 1}])
+@pytest.mark.parametrize("bad", [{"code": 9}, {"code": "1"}, {"code": True}, {"nope": 1}, {1: 2}])
 def test_inputs_outside_the_approval_are_refused(sched, bad):
     activate(sched, manual())
     refused("invalid_input", service.run_now, "ask", inputs=bad)

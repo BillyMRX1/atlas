@@ -27,6 +27,7 @@ that needs your approval without it. A program that serves other people must its
 - **After a crash** use the same reference again. For runs you get the run that already exists. For jobs a second start is refused with `duplicate_ref`; `jobs --reference` finds the first one.
 - **Events** arrive at least once if you store `next` after you have acted. `position_unknown` means the history was replaced: start from `--after -1` and look at current runs. Old events disappear with their runs.
 - **Text from strangers** in a task: use `--no-tools`, so the worker can only answer, and `--discard-trace`, so only the answer is kept.
+- **Images**: put one into the job's folder as `image.png` or `image.jpg`. The job says `visual_image_read: true` only if a Pi worker really opened it.
 - **Environment**: start `atlas` with a short, fixed `PATH` that has your worker programs. Do not pass on the environment of a larger host program.
 
 ## Where its things belong
