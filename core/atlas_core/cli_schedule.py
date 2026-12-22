@@ -125,7 +125,7 @@ def cmd_schedule(a):
     elif sub == "run":
         r = service.run_now(a.id, owner=cli.is_tty() and not os.environ.get("ATLAS_DELEGATION_DEPTH", "0").strip("0"))
         cli.out(r, f"execution {r['execution']}" + ("" if r["scheduler_running"] else
-                 "\nThe scheduler is not running; the run will start when it does: atlas scheduler start"))
+                 f"\nThe scheduler is not running; the run will start when it does: {cli.hint('scheduler start')}"))
     elif sub == "cancel":
         cli.out(service.cancel(a.xid))
     elif sub == "history":
@@ -141,11 +141,11 @@ def cmd_schedule(a):
     elif sub == "approvals":
         if a.action == "approve":
             if not a.xid:
-                raise AtlasError("give an execution id: atlas schedule approvals approve <execution id>", "usage")
+                raise AtlasError(f"give an execution id: {cli.hint('schedule approvals approve <execution id>')}", "usage")
             cli.finish(service.stage_approval(a.xid, a.route), not a.stage_only, a.yes)
         elif a.action == "reject":
             if not a.xid:
-                raise AtlasError("give an execution id: atlas schedule approvals reject <execution id>", "usage")
+                raise AtlasError(f"give an execution id: {cli.hint('schedule approvals reject <execution id>')}", "usage")
             cli.out(service.reject(a.xid))
         else:
             rows = service.approvals()
@@ -210,7 +210,7 @@ def cmd_scheduler(a):
         for r in _hold_resources(a.klass):
             cli.out(_api().release_resource(r), f"{r} is released")
     else:  # install / uninstall
-        raise AtlasError("this version of Atlas does not install a background service; run `atlas scheduler start` in a terminal and leave it open", "not_available")
+        raise AtlasError(f"this version of Atlas does not install a background service; run `{cli.hint('scheduler start')}` in a terminal and leave it open", "not_available")
 
 
 def _api():

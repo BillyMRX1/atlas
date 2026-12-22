@@ -462,9 +462,9 @@ def test_apply_change_over_mcp_low_risk_vs_approval(gw_env):
             await c.call_tool("atlas_update_draft", {"slug": "writer",
                                                      "files": {"profile.yaml": yaml.safe_dump(prof)}})
             st = (await c.call_tool("atlas_stage_agent", {"slug": "writer"})).structured_content
-            assert st["plan"]["requires_owner_approval"] is True and "atlas changes apply" in st["next_step"]
+            assert st["plan"]["requires_owner_approval"] is True and gw_env.paths.command("changes apply " + st["plan"]["id"]) in st["next_step"]
             r = await c.call_tool("atlas_apply_change", {"change_id": st["plan"]["id"]}, raise_on_error=False)
-            assert r.is_error and text(r).startswith("approval_required") and "terminal" in text(r)
+            assert r.is_error and text(r).startswith("approval_required") and "terminal" in text(r) and gw_env.paths.command("changes apply ") in text(r)
             assert not (gw_env.paths.agents / "writer").exists()
             r = await c.call_tool("atlas_get_agent", {"slug": "nope"}, raise_on_error=False)
             assert r.is_error and ":" in text(r)

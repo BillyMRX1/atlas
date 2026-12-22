@@ -25,6 +25,7 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -374,9 +375,24 @@ def _build_claude(bin_: str, *, model, write, fs, instructions, job_dir: Path, c
     return argv, True        # prompt on stdin
 
 
+def _codex_without_mcp() -> list[str]:
+    """Codex workers get none of the user's MCP servers, like the other workers. Codex starts servers without the worker's
+    environment, so the Atlas gateway among them could not tell that a worker is calling."""
+    f = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "config.toml"
+    try:
+        names = list(tomllib.loads(f.read_text(encoding="utf-8")).get("mcp_servers") or {})
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError, AttributeError) as e:
+        _fail(f"cannot read {f}, so its MCP servers cannot be kept from the worker: {type(e).__name__}", "provider_unavailable")
+    if odd := [n for n in names if not re.fullmatch(r"[A-Za-z0-9_-]+", n)]:
+        _fail(f"cannot keep the MCP server {odd[0]!r} in {f} from the worker; rename it", "provider_unavailable")
+    return [x for n in names for x in ("-c", f"mcp_servers.{n}.enabled=false")]
+
+
 def _build_codex(bin_: str, *, model, write, fs, instructions, job_dir: Path, cwd) -> tuple[list, bool]:
     argv = [bin_, "exec", "--json", "--color", "never", "-s", "workspace-write" if write else "read-only",
-            "-C", str(cwd), "--skip-git-repo-check", "--ephemeral"]
+            "-C", str(cwd), "--skip-git-repo-check", "--ephemeral", *_codex_without_mcp()]
     if model:
         argv += ["-m", model]
     argv.append("-")         # read the prompt from stdin

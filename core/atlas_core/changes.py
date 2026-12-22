@@ -516,7 +516,7 @@ def apply(paths: AtlasPaths, change_id: str, *, channel: str, reviewed_id: str |
         raise Forbidden("a delegated worker cannot act as the owner")
     with file_lock(paths.state / "apply.lock"):
         if _journal_path(paths).exists():
-            raise RecoveryRequired("run atlas changes recover before applying another change")
+            raise RecoveryRequired(f"run {paths.command('changes recover')} before applying another change")
         plan = load(paths, change_id)
         if plan["status"] != "pending":
             raise ChangeError(f"change {change_id} is {plan['status']}")

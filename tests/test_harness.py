@@ -620,8 +620,9 @@ def test_the_home_argument_wins_and_is_never_guessed(tmp_path, program):
     if program == "cli":
         r = run("--home", str(named), "--json", "status", ATLAS_HOME=str(user / ".atlas"))
         assert json.loads(r.stdout)["atlas_root"] == str(named)
-    for bad, why in (("relative/home", "absolute"), (str(tmp_path / "missing"), "no Atlas home")):
-        r = run("--home", bad, *(["status"] if program == "cli" else []), ATLAS_HOME=str(named))
+    for bad, why in (("relative/home", "absolute"), ("", "absolute"), ("~no-such-user/x", "--home"), (str(tmp_path / "a`b"), "backtick"),
+                     (str(tmp_path / "a\nb"), "control character"), (str(tmp_path / "missing"), "no Atlas home")):
+        r = run(f"--home={bad}", *(["status"] if program == "cli" else []), ATLAS_HOME=str(named))
         assert r.returncode == 2 and why in r.stderr and not (tmp_path / "missing").exists(), r.stderr
 
 
@@ -640,3 +641,41 @@ def test_a_tool_that_was_never_connected_has_nothing_to_fix(env):
     changes.apply(env, plan["id"], channel="cli-tty")
     said = {h["id"]: [i["message"] for i in h["issues"]] for h in harness.doctor(env)}
     assert any("not linked yet" in m for m in said["pi"]) and not said["claude"]
+
+
+def test_following_a_printed_command_changes_the_home_it_came_from(tmp_path):
+    core = Path(harness.__file__).resolve().parents[1]
+    user, named = tmp_path / "user", tmp_path / "work home"
+    user.mkdir()
+
+    def run(*args):
+        return subprocess.run([sys.executable, "-P", "-m", "atlas_core.cli", *args], env={"PATH": "/usr/bin:/bin", "HOME": str(user), "PYTHONPATH": str(core)},
+                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    run("init")
+    out = run("--home", str(named), "init").stdout + run("--home", str(named), "starter", "list").stdout + run("--home", str(named), "projects", "list").stdout
+    for home in ((), ("--home", str(named))):
+        r = run(*home, "agents", "create", "my-agent", "--name", "My Agent", "--description", "Does one thing for a test.")
+        assert r.returncode == 0, r.stderr
+    out += r.stdout
+    shown = re.findall(r"atlas (?:--home '[^']+' )?(?:agents|starter|projects|doctor|sync)\b", out)
+    assert len(shown) >= 5 and all(f"--home '{named}'" in s for s in shown), shown
+    argv = shlex.split(re.search(r"Next: atlas (.*?)   ", r.stdout)[1])
+    assert run(*argv).returncode == 0
+    state = lambda *h: json.loads(run(*h, "--json", "agents", "list").stdout)[0]["status"]
+    assert state("--home", str(named)) == "active" and state() != "active"
+
+
+def test_letter_case_of_the_home_does_not_change_the_entries(env, monkeypatch):
+    from atlas_core.paths import AtlasPaths
+    real = env.root.parent / "Work Home"
+    shutil.copytree(env.root, real)
+    other = real.parent / "WORK HOME"
+    if not other.exists():
+        pytest.skip("this disk tells upper and lower case apart")
+    monkeypatch.setenv("ATLAS_HOME", str(other))
+    assert AtlasPaths.from_env().root == real.resolve()
+
+
+def test_a_placeholder_in_the_home_path_is_not_filled_in(env):
+    odd = dataclasses.replace(env, root=env.root.parent / "{{harness}}")
+    assert "{{harness}}'" in harness._render_block(odd, "codex")

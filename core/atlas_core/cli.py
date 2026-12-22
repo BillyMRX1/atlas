@@ -10,7 +10,7 @@ from typing import Any
 
 from . import api
 from .api import AtlasError
-from .paths import PathError, use_home
+from .paths import AtlasPaths, PathError, use_home
 from .redact import visible
 
 JSON = False
@@ -226,8 +226,8 @@ def cmd_agents(a):
         else:
             say(f"Draft '{a.slug}' at {d['draft_path']} (not discoverable until applied)")
             print_validation(rep)
-            say(f"Next: atlas agents apply {a.slug}   (or edit the draft files and re-validate)" if rep["ok"] else
-                  f"Next: correct the draft files, then `atlas agents validate {a.slug}`")
+            say(f"Next: {hint('agents apply ' + a.slug)}   (or edit the draft files and re-validate)" if rep["ok"] else
+                  f"Next: correct the draft files, then `{hint('agents validate ' + a.slug)}`")
     elif sub == "draft-files":
         files = {}
         for kv in a.file:
@@ -255,7 +255,7 @@ def cmd_agents(a):
         rep = api.validate_draft(a.slug)
         say(f"Draft created from v{a.version}; it is re-validated against current policy and its grants must be re-approved.")
         print_validation(rep)
-        say(f"Next: atlas agents apply {a.slug}")
+        say(f"Next: {hint('agents apply ' + a.slug)}")
     elif sub == "discard":
         out(api.discard_draft(a.slug))
     elif sub == "load":
@@ -283,7 +283,7 @@ def cmd_skills(a):
     elif a.sub == "delete":
         finish(api.stage_skill_delete(a.id), not a.stage_only, a.yes)
     if a.sub in ("import", "enable", "disable", "delete") and not a.stage_only and not JSON:
-        say("Connected tools see this after `atlas sync --apply`.")
+        say(f"Connected tools see this after `{hint('sync --apply')}`.")
 
 
 def cmd_mcp(a):
@@ -337,16 +337,21 @@ def cmd_worker_policy(a):
         out(res, f"worker policy cleared for '{res['cleared']}' (back to inherit)")
 
 
+def hint(rest: str) -> str:
+    """A command to show: it names the home if it is not the standard one, so that following it changes the right one."""
+    return AtlasPaths.from_env().command(rest)
+
+
 def cmd_init(a):
     r = api.init_home()
     out(r, f"Created an Atlas home at {r['path']}. Nothing is switched on: no provider, project, agent or schedule.\n"
-           "Next: `atlas doctor` checks this machine; `atlas starter list` shows example agents and skills to add.")
+           f"Next: `{hint('doctor')}` checks this machine; `{hint('starter list')}` shows example agents and skills to add.")
 
 
 def cmd_starter(a):
     if a.sub == "list":
         rows = api.list_starter()
-        return out(rows, table(rows, ["id", "kind", "installed", "description"]) + "\nAdd one: atlas starter add <id>")
+        return out(rows, table(rows, ["id", "kind", "installed", "description"]) + f"\nAdd one: {hint('starter add <id>')}")
     finish(api.stage_starter(a.id), not a.stage_only, a.yes)
 
 
@@ -432,7 +437,7 @@ def cmd_projects(a):
     if a.sub == "list":
         r = api.list_projects()
         out(r, table(r["projects"], ["id", "access", "workers", "approval", "path"]) +
-            ("" if r["baseline"] else "\nNo approved baseline yet: direct edits are not detected. Run: atlas projects baseline"))
+            ("" if r["baseline"] else f"\nNo approved baseline yet: direct edits are not detected. Run: {hint('projects baseline')}"))
     elif a.sub == "history":
         rows = api.project_history(a.id)
         out(rows, table([{**r, "change": f"{(r.get('previous') or {}).get('access', '-')} -> {(r.get('new') or {}).get('access', 'removed')}"}
@@ -787,7 +792,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.global_caller:
         os.environ["ATLAS_CALLER"] = a.global_caller
     try:
-        if a.atlas_home:
+        if a.atlas_home is not None:
             try:
                 use_home(a.atlas_home)
             except PathError as e:

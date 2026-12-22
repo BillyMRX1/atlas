@@ -64,7 +64,7 @@ def status() -> dict:
     p = P()
     ag = _agents.list_agents(p)
     out = {
-        "atlas_root": str(p.root), "atlas_source": str(p.source),
+        "atlas_root": str(p.root), "command": p.command("").strip(), "atlas_source": str(p.source),
         "skills": {"total": len(sk := _skills.list_skills(p)), "invalid": sum(not s["valid"] for s in sk),
                    "disabled": sum(not s["enabled"] for s in sk)},
         "mcp_servers": len(_config.mcp_registry(p)),
@@ -115,7 +115,7 @@ def system_checks() -> list[dict]:
         try:
             got = load()
             if name == "config/policy.yaml" and got["ignored"]:
-                add(name, "info", f"looser than the shipped limits and not approved, so ignored: {', '.join(got['ignored'])}; see `atlas policy approve`")
+                add(name, "info", f"looser than the shipped limits and not approved, so ignored: {', '.join(got['ignored'])}; see `{p.command('policy approve')}`")
         except (ValueError, OSError) as e:
             bad += 1
             add(name, "problem", str(e))
@@ -133,11 +133,11 @@ def system_checks() -> list[dict]:
                 {"ready": "ready", "binary_missing": f"the program '{live['binary']}' is not on PATH", "sandbox_missing": "sandbox-exec is missing",
                  "endpoint_down": f"no healthy answer from {live.get('endpoint')}; start the model server or set health_path"}[live["state"]])
         n = len(_config.projects(p))
-        add("projects", "ok" if n else "info", f"{n} registered" if n else "none registered; workers may use no folder until you run `atlas projects set`")
+        add("projects", "ok" if n else "info", f"{n} registered" if n else "none registered; workers may use no folder until you run `" + p.command("projects set") + "`")
     except (_config.ConfigError, ValueError) as e:
         add("configuration", "problem", str(e))
     n = sum(bool(a.get("invokable")) for a in _agents.list_agents(p))
-    add("agents", "ok" if n else "info", f"{n} active" if n else "none yet; see `atlas starter list` or `atlas agents create`")
+    add("agents", "ok" if n else "info", f"{n} active" if n else f"none yet; see `{p.command('starter list')}` or `{p.command('agents create')}`")
     return out
 
 

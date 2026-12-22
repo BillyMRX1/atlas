@@ -215,7 +215,9 @@ def _json_entry(paths: AtlasPaths, hid: str) -> dict:
 def _render_block(paths: AtlasPaths, hid: str) -> str:
     f = paths.adapters.parent / "bootstrap.md"
     body = f.read_text() if f.is_file() else "## Atlas\nUse the `atlas` skill or MCP server."
-    body = body.replace("{{atlas_root}}", str(paths.launch_root)).replace("{{atlas_cli}}", f"{shlex.quote(str(paths.program('atlas')))} --home {shlex.quote(str(paths.root))}").replace("{{harness}}", hid).strip("\n")
+    values = {"atlas_root": str(paths.launch_root), "harness": hid,
+              "atlas_cli": f"{shlex.quote(str(paths.program('atlas')))} --home {shlex.quote(str(paths.root))}"}
+    body = re.sub(r"\{\{(\w+)\}\}", lambda m: values.get(m[1], m[0]), body).strip("\n")      # one pass: a value is never read as a placeholder
     return f"{BEGIN}\n{body}\n{END}"
 
 

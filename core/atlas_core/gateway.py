@@ -974,7 +974,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     _install_log_redaction()
     try:
-        if args.home:
+        if args.home is not None:
             use_home(args.home)
         gw = build_gateway(caller=args.caller, agent=args.agent, project=args.project, mode=args.mode)
     except (GatewayError, PathError) as e:

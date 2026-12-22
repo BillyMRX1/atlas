@@ -660,3 +660,23 @@ except OSError:
     ("/p/agent/bin/pi", "/p/agent/install"), ("/n/node_modules/pi", "/n/install")])
 def test_pi_install_folder(program, folder):
     assert runner()._pi_install(Path(program)) == Path(folder)
+
+
+def test_a_codex_worker_gets_none_of_the_users_mcp_servers(env, monkeypatch, tmp_path):
+    """Codex hides the worker's environment from its MCP servers, so the Atlas gateway there would serve a worker as if it were the user."""
+    ch = tmp_path / "codex home"
+    ch.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(ch))
+    go = lambda: api().run(None, "x", cwd=str(env.proj), caller="codex")
+    go()
+    assert not [a for a in last_call(env, "codex")["argv"] if "mcp_servers" in a]
+    (ch / "config.toml").write_text('[mcp_servers.atlas]\ncommand = "atlas-mcp"\n[mcp_servers.my-issues]\ncommand = "x"\n')
+    go()
+    argv = last_call(env, "codex")["argv"]
+    assert [argv[i + 1] for i, a in enumerate(argv) if a == "-c"] == ["mcp_servers.atlas.enabled=false", "mcp_servers.my-issues.enabled=false"]
+    for bad in ("not = [toml", '[mcp_servers."a.b"]\ncommand = "x"\n'):
+        (env.fb / "call-codex.json").unlink(missing_ok=True)
+        (ch / "config.toml").write_text(bad)
+        with pytest.raises(Exception) as e:
+            go()
+        assert code_of(e) == "provider_unavailable" and not (env.fb / "call-codex.json").exists()

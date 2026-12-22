@@ -26,9 +26,19 @@ DEFAULT_HOME = ".atlas"
 
 def use_home(folder: str) -> None:
     """`--home` of both programs: it wins over ATLAS_HOME, and everything this process starts inherits it."""
-    if not Path(folder).expanduser().is_absolute():
-        raise PathError(f"--home must be an absolute path, not {folder!r}")
-    os.environ["ATLAS_HOME"] = str(Path(folder).expanduser())
+    os.environ["ATLAS_HOME"] = str(_absolute("--home", folder))
+
+
+def _absolute(name: str, folder: str) -> Path:
+    try:
+        p = Path(folder).expanduser()
+    except RuntimeError as e:                 # ~unknown-user
+        raise PathError(f"{name}: {e}") from None
+    if not folder or not p.is_absolute():
+        raise PathError(f"{name} must be an absolute path, not {folder!r}: a relative one would mean another folder in every directory")
+    if any(ord(c) < 32 or ord(c) == 127 or c == "`" for c in folder):
+        raise PathError(f"{name} contains a control character or a backtick, which cannot be written safely into other tools' settings")
+    return p
 
 
 class PathError(ValueError):
@@ -44,8 +54,8 @@ class AtlasPaths:
     @classmethod
     def from_env(cls) -> "AtlasPaths":
         for v in ("ATLAS_HOME", "ATLAS_TARGET_HOME"):
-            if (s := os.environ.get(v)) and not Path(s).expanduser().is_absolute():
-                raise PathError(f"{v} must be an absolute path, not {s!r}: a relative one would mean another folder in every directory")
+            if s := os.environ.get(v):
+                _absolute(v, s)
         home = Path(os.environ.get("ATLAS_TARGET_HOME") or Path.home()).expanduser().resolve()
         root = Path(os.environ.get("ATLAS_HOME") or home / DEFAULT_HOME).expanduser().resolve()
         a, b = canonical(root), canonical(REPO_ROOT)          # on-disk spelling: macOS ignores letter case
@@ -54,7 +64,7 @@ class AtlasPaths:
             b = next((o for o in own if is_within(a, o)), b)
         if is_within(a, b) or is_within(b, a):
             raise PathError(f"the Atlas home ({root}) and the Atlas code ({REPO_ROOT}) must be separate folders")
-        return cls(root=root, home=home)
+        return cls(root=a, home=home)
 
     def command(self, rest: str) -> str:
         """The `atlas …` command to show a person. A home other than the standard one is named in it: the terminal
