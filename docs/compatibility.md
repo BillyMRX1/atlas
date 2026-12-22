@@ -30,7 +30,7 @@ A tool without an integration can use the `atlas` command: [harnesses.md](harnes
 | Provider | Model runs | Limits kept by | Tested |
 |---|---|---|---|
 | `pi-local` and your own local entries | on this Mac | macOS sandbox set up by Atlas | a real task with Pi 1.10.0 and a local server, directly and from a schedule |
-| `codex` | cloud | Codex's sandbox; it does not limit reading | with a stand-in program |
+| `codex` | cloud | Codex's sandbox; it does not limit reading | with a stand-in program; that the real 0.179.0 gives a worker none of your MCP servers. Use 0.172.0 or later: older versions may add a project's own servers after Atlas has checked |
 | `claude` | cloud | the tool's own permission settings; refused until you accept that | with a stand-in program |
 | `antigravity` | cloud | the tool's own permission settings; refused until you accept that | with a stand-in program |
 

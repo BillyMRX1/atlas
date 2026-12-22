@@ -692,3 +692,19 @@ def test_a_codex_worker_gets_none_of_the_users_mcp_servers(env):
         go()
     assert code_of(e) == "isolation_unavailable" and "unknown command" in str(e.value)
     assert not (env.fb / "call-codex.json").exists() and len(list(env.paths.jobs.glob("j_*"))) == jobs
+
+
+def test_a_codex_that_does_not_answer_is_stopped_with_its_children(env, monkeypatch):
+    monkeypatch.setattr(runner(), "CODEX_LIST_TIMEOUT", 2)
+    (env.fb / "codex").write_text(f"#!/bin/sh\nsleep 300 &\necho $! > '{env.fb}/child.pid'\nwait\n")
+    with pytest.raises(Exception) as e:
+        api().run(None, "x", cwd=str(env.proj), caller="codex")
+    assert code_of(e) == "provider_unavailable"          # a schedule waits and tries again
+    pid = int((env.fb / "child.pid").read_text())
+    for _ in range(50):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.1)
+    raise AssertionError("the child of the stopped program is still running")

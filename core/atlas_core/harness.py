@@ -1063,5 +1063,5 @@ def import_inventory(paths: AtlasPaths, harness_id: str) -> dict:
                     out["mcp_servers"].append(s)
         if harness_id == "claude":
             out["notes"].append("only user-scope servers (top-level mcpServers) are listed; project/local scopes are not")
-    out["notes"].append("skills are imported with `atlas skills import <path>` (staged, copied, provenance recorded)")
+    out["notes"].append(f"skills are imported with `{paths.command('skills import <path>')}` (staged, copied, provenance recorded)")
     return out

@@ -57,7 +57,7 @@ def cmd_schedule(a):
         d = AtlasPaths.from_env().templates / "schedules"
         names = sorted(f.stem for f in d.glob("*.yaml"))
         if a.id is None:
-            cli.out(names, "\n".join(names) + "\nPrint one: atlas schedule template <name> > my-schedule.yaml")
+            cli.out(names, "\n".join(names) + f"\nPrint one: {cli.hint('schedule template <name>')} > my-schedule.yaml")
         elif a.id not in names:
             raise AtlasError(f"no template '{a.id}'; choose one of {names}", "not_found")
         else:

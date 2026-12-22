@@ -14,6 +14,7 @@ Secrets are passed to a worker only in its environment, never on argv or disk.
 """
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import json
 import os
@@ -374,6 +375,7 @@ def _build_claude(bin_: str, *, model, write, fs, instructions, job_dir: Path, c
     return argv, True        # prompt on stdin
 
 
+CODEX_LIST_TIMEOUT = 20
 CODEX_NO_EXTRAS = ["-c", "features.plugins=false", "-c", "features.apps=false"]
 
 
@@ -382,11 +384,18 @@ def _codex_isolation(bin_: str, cwd, env: dict) -> list[str]:
     Codex starts servers without the worker's environment, so the Atlas gateway among them could not tell that a worker calls.
     Codex itself is asked, in the worker's folder, because servers can come from several settings files; and asked again afterwards."""
     def enabled(options: list[str]) -> list[str]:
-        r = subprocess.run([bin_, *options, "mcp", "list", "--json"], cwd=str(cwd), env=env, stdin=subprocess.DEVNULL,
-                           capture_output=True, text=True, timeout=20)
-        if r.returncode:
-            raise ValueError((r.stderr.strip().splitlines() or ["no reason given"])[0][:200])
-        return [s["name"] for s in json.loads(r.stdout) if s.get("enabled", True)]
+        p = subprocess.Popen([bin_, *options, "mcp", "list", "--json"], cwd=str(cwd), env=env, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        try:
+            out, err = p.communicate(timeout=CODEX_LIST_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(p.pid, signal.SIGKILL)          # with anything it started
+            p.communicate()
+            _fail(f"Codex did not say within {CODEX_LIST_TIMEOUT} s which MCP servers it would give the worker", "provider_unavailable")
+        if p.returncode:
+            raise ValueError((err.strip().splitlines() or ["no reason given"])[0][:200])
+        return [s["name"] for s in json.loads(out) if s.get("enabled", True)]
     try:
         options = CODEX_NO_EXTRAS + [x for n in enabled(CODEX_NO_EXTRAS) for x in ("-c", f"mcp_servers.{n}.enabled=false")]
         left = enabled(options) if len(options) > len(CODEX_NO_EXTRAS) else []
@@ -1117,7 +1126,7 @@ def start(paths: AtlasPaths, agent: str | None = None, task: str = "", cwd: str 
     if executor == "codex":
         from .api import AtlasError
         try:
-            isolation = _codex_isolation(bin_, cwdp, _child_env(executor, depth, ""))
+            isolation = _codex_isolation(bin_, cwdp, {**_child_env(executor, depth, ""), "PATH": child_path})
         except AtlasError as e:
             _refuse(paths, e.code, str(e), **ctx)
     # 8. concurrency slot
