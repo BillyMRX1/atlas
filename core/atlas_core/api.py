@@ -601,11 +601,20 @@ def load_agent(slug: str, caller: str | None = None, cwd: str | None = None) -> 
 @_wrap
 def run(agent: str | None, task: str, *, cwd: str, provider: str | None = None, model: str | None = None,
         caller: str | None = None, readonly: bool = True, wait: bool = True, timeout: int | None = None,
-        worker_policy: dict | None = None) -> dict:
+        worker_policy: dict | None = None, reference: str | None = None, no_tools: bool = False, keep_trace: bool = True) -> dict:
     from . import runner
     return runner.start(P(), agent=agent, task=task, cwd=cwd, provider=provider, model=model,
                         caller=caller, readonly=readonly, wait=wait, timeout=timeout,
-                        worker_policy=worker_policy)
+                        worker_policy=worker_policy, client_ref=reference, no_tools=no_tools, retain_raw_trace=keep_trace)
+
+
+@_wrap
+def find_job(reference: str) -> dict:
+    """The job that was started with this reference."""
+    from . import runner
+    if (found := runner.find_job(P(), reference)) is None:
+        raise AtlasError(f"no job was started with the reference '{reference}'", "not_found")
+    return found
 
 
 @_wrap

@@ -172,6 +172,44 @@ it was written in. Parameters are checked against the entry: type (string, integ
   ... was changed after it was approved") until you approve it again; at run time a changed command fails with
   `configuration_changed`. Shipped commands cannot be reused or shadowed; your own entries may not use `builtin`.
 
+- An integration can bring its own file in `config/commands.d/`, in the same format. Adding or removing it leaves
+  `commands.yaml` alone. A file with a mistake, a link, or a file that reuses an existing id is ignored as a whole; an id
+  that two files claim belongs to neither. `atlas scheduler doctor` says so, and other files keep working.
+
+## Work on request
+
+With trigger `manual` a schedule has no time: it runs when asked. You approve once what may run, in which project and
+within which limits; a request only fills in the inputs you declared.
+
+```yaml
+schema_version: 1
+id: file-report
+name: Digest of one file
+trigger: {type: manual}
+project: demo
+inputs:
+  file: {type: string, description: file in the project, pattern: "[a-z]+[.]txt", required: true}
+requests: {max_waiting: 3, max_per_hour: 20}      # default 5 and 60
+work:
+  - {id: digest, kind: command, command: file-digest, params: {file: {input: file}}}
+outputs:
+  - {step: digest, file: stdout.txt, type: text/plain}
+```
+
+```sh
+echo '{"file": "notes.txt"}' | atlas schedule run file-report --inputs - --reference request-17
+```
+
+- **Inputs** go only into parameters of registered commands. They are checked against the schedule and again against the
+  command. They are stored and shown as they are, so anything that looks like a secret is refused. An agent step cannot
+  use an input directly; it gets the output of the steps in its `needs`, as quoted data.
+- **A reference** is your own id. Asking again with it returns the same run instead of starting another. This holds while
+  the run is in the history (`history_days`).
+- **Limits**: more requests than allowed are refused with `too_many_waiting` or `rate_limited`. Requests of one schedule run one after another.
+- **Outputs** are files the step must leave in `{output}`; without them the run fails. `atlas schedule logs <run> --artifact <name> --save <file>` copies one, also if it is a video or an image.
+- An `approval` step makes each request wait for you. Pausing, failing several times in a row, and `expires_at` stop new requests.
+- Atlas does not know who asks: everything that runs as you may ask. A program that serves other people must decide who may ask for what.
+
 ## Approvals
 
 - Saving and activating a schedule is a high-risk change; the plan lists what you must know: when it runs unattended,

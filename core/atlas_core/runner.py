@@ -1070,6 +1070,8 @@ def start(paths: AtlasPaths, agent: str | None = None, task: str = "", cwd: str 
     executor = prov.get("executor", "none")
     if executor not in PARSERS:
         _refuse(paths, "provider_unavailable", f"provider '{pid}' has no executor", **ctx)
+    if no_tools and executor != "pi":              # never drop a restriction silently
+        _refuse(paths, "no_tools_unsupported", f"a run without tools needs a Pi worker; provider '{pid}' uses {executor}", **ctx)
     # a Pi run without file access is kept out of the folder by its sandbox; every other worker gets all of it
     if (fs != "none" or executor != "pi") and (nested := _policy.nested_refusal(
             paths, cwdp, agent=agent, provider=pid, model=res.get("model"), need_write=need_write,

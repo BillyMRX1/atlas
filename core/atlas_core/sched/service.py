@@ -1,16 +1,17 @@
 """The single entry point for schedules: CLI, GUI and MCP call these functions and nothing else.
 Every function takes no paths, opens the store itself, returns JSON-serialisable data and raises api.AtlasError."""
 from __future__ import annotations
-import os, re, secrets, time
+import hashlib, os, re, secrets, time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from .. import agents, api, config, coordination, resolver, verify_loop, worker_policy
 from ..fsutil import read_json
 from ..redact import redact
+from ..runner import CLIENT_REF_RE
 from . import admission, daemon, definitions, host, planning, records, routing, triggers
 from . import approvals as grants
 from .quota import HELPER, OpenUsage
-from .store import ACTIVE, ALLOWED, WAITING
+from .store import ACTIVE, ALLOWED, TERMINAL, WAITING, StoreError
 _XID, _AID = re.compile(r"^x_[0-9a-f]{16}$"), re.compile(r"^a_[0-9a-f]{16}$")
 _TIMEZONES = ["UTC", "America/Los_Angeles", "America/New_York", "America/Sao_Paulo", "Europe/London", "Europe/Berlin", "Africa/Johannesburg",
               "Asia/Dubai", "Asia/Kolkata", "Asia/Singapore", "Asia/Tokyo", "Australia/Sydney"]
@@ -172,21 +173,69 @@ def resume(sid: str) -> dict:
 
 
 @api._wrap
-def run_now(sid: str, *, owner: bool = False) -> dict:
-    """Queue one run now; an inactive schedule needs the owner and a problem-free definition."""
+def run_now(sid: str, *, owner: bool = False, inputs: dict | None = None, reference: str | None = None) -> dict:
+    """Queue one run now; an inactive schedule needs the owner and a problem-free definition. Work on request
+    (trigger manual) takes inputs and keeps its limits. Asking again with the same reference starts nothing new."""
     worker_policy.check_not_worker()
     with _store() as (paths, s):
         d = definitions.load(paths, sid)
         if not d.active and not (owner and not definitions.problems(paths, d.data)):
             raise api.AtlasError("this schedule is not active; only the owner can run it, from a terminal", "approval_required")
+        if reference is not None and (not isinstance(reference, str) or not CLIENT_REF_RE.fullmatch(reference)):
+            raise api.AtlasError("a reference has 1 to 80 letters, digits, dots, dashes or underscores", "invalid")
+        if d.data["trigger"]["type"] == "manual":
+            return {"execution": _request(paths, s, d, inputs, reference), "scheduler_running": daemon.status(paths)["running"]}
+        if inputs or reference:
+            raise api.AtlasError("inputs and references need a schedule with trigger type manual", "invalid")
         xid = s.fire(sid, f"manual:{secrets.token_hex(8)}", digest=d.digest, definition=daemon.frozen(paths, d), scheduled_for=int(time.time()), priority=d.data.get("priority", 50), advance=False)
         return {"execution": xid, "scheduler_running": daemon.status(paths)["running"]}
+
+
+def _request(paths, s, d, inputs, reference) -> str:
+    now = int(time.time())
+    if daemon.ended(d, daemon.utc(now)):
+        raise api.AtlasError(f"schedule '{d.id}' has expired", "expired")
+    if (row := s.schedule(d.id)) and row["paused"]:
+        raise api.AtlasError(f"schedule '{d.id}' is paused: {row['pause_reason']}", "paused")
+    ask = d.data.get("requests") or {}
+    frozen = definitions.with_inputs(paths, daemon.frozen(paths, d), inputs)
+    key = f"request:{reference}" if reference else f"manual:{secrets.token_hex(8)}"
+    try:
+        return s.request(d.id, key, max_waiting=ask.get("max_waiting", definitions.MAX_WAITING), max_per_hour=ask.get("max_per_hour", definitions.MAX_PER_HOUR),
+                         digest=d.digest, definition=frozen, scheduled_for=now, priority=d.data.get("priority", 50))
+    except StoreError as e:
+        raise api.AtlasError(str(e), e.code) from e
+
+
+def _reference(e: dict) -> str | None:
+    kind, _, ref = e["fire_key"].partition(":")
+    return ref if kind == "request" else None
+
+
+@api._wrap
+def events(after: int = 0, limit: int = 100) -> dict:
+    """State changes of all executions after a position, oldest first. Keep `next` and ask again with it: nothing is
+    missed or repeated. `after` -1 gives only the current position."""
+    _range(after, "after", -1, 2 ** 62)
+    _range(limit, "limit", 1, 500)
+    with _store() as (paths, s):
+        latest = s.last_seq()
+        if after > latest:                             # the history was replaced, for example by a restored home
+            raise api.AtlasError(f"position {after} is after the newest one ({latest}); start again from a position of this history", "position_unknown")
+        rows, known = [] if after < 0 else s.transitions_after(after, limit), {}
+        for t in rows:
+            if t["execution_id"] not in known:
+                known[t["execution_id"]] = s.execution(t["execution_id"]) or {}
+        out = [{"seq": t["seq"], "at": iso(t["ts"]), "execution": t["execution_id"], "schedule_id": e.get("schedule_id"), "reference": _reference(e) if e else None,
+                "project": (e.get("definition") or {}).get("project"), "from": t["from_state"], "to": t["to_state"], "reason": t["reason"], "final": t["to_state"] in TERMINAL}
+               for t in rows for e in [known[t["execution_id"]]]]
+        return {"events": out, "next": rows[-1]["seq"] if rows else latest if after < 0 else after, "latest": latest}
 
 
 def _exec_row(e: dict) -> dict:
     start, end = e.get("started_at"), e.get("ended_at")
     return {"id": e["id"], "schedule_id": e["schedule_id"], "name": (e.get("definition") or {}).get("name", e["schedule_id"]),
-            "state": e["state"], "reason": e.get("reason"), "scheduled_for": iso(e.get("scheduled_for")), "started_at": iso(start),
+            "state": e["state"], "reason": e.get("reason"), "reference": _reference(e), "scheduled_for": iso(e.get("scheduled_for")), "started_at": iso(start),
             "ended_at": iso(end), "duration_s": (end - start) if start is not None and end is not None else None}
 
 
@@ -208,7 +257,7 @@ def execution(xid: str) -> dict:
     with _store() as (paths, s):
         if (e := s.execution(xid)) is None:
             raise api.AtlasError(f"unknown execution {xid}", "not_found")
-        return _exec_row(e) | {"definition": {k: v for k, v in (e.get("definition") or {}).items() if k != "_commands"}, "not_before": iso(e.get("not_before")),
+        return _exec_row(e) | {"definition": {k: v for k, v in (e.get("definition") or {}).items() if not k.startswith("_")}, "inputs": (e.get("definition") or {}).get("_inputs"), "not_before": iso(e.get("not_before")),
                                "wait_deadline": iso(e.get("wait_deadline")), "cancel_requested": bool(e.get("cancel_requested")), "attempts": [_attempt_row(s, a) for a in s.attempts(xid)],
                                "timeline": [{"at": iso(t["ts"]), "from": t["from_state"], "to": t["to_state"], "reason": t["reason"], "actor": t["actor"]} for t in s.transitions(xid)]}
 
@@ -220,6 +269,51 @@ def _attempt_row(s, a: dict) -> dict:
             "job_id": a.get("job_id"), "started_at": iso(a.get("started_at")), "ended_at": iso(a.get("ended_at")), "artifacts": records.artifacts(s._db, a["id"])}
 
 
+MAX_SAVE = 512 * 1024 * 1024
+
+
+@api._wrap
+def save_artifact(xid: str, attempt_id: str, name: str, target: str) -> dict:
+    """Copy one recorded artifact, whatever its type, to a new file. Text that looks like it holds a secret is refused:
+    `artifact` shows it masked."""
+    worker_policy.check_not_worker()
+    with _store() as (paths, s):
+        source, entry = _artifact_file(paths, s, xid, attempt_id, name)
+        if entry["bytes"] > MAX_SAVE:
+            raise api.AtlasError(f"artifact '{name}' is larger than {MAX_SAVE} bytes", "too_large")
+        data = source.read_bytes()
+        if hashlib.sha256(data).hexdigest() != entry["sha256"]:
+            raise api.AtlasError(f"artifact '{name}' is missing or has changed", "artifact_changed")
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            text = ""
+        if redact(text) != text:
+            raise api.AtlasError(f"artifact '{name}' looks like it holds a secret; read it masked instead", "secret_found")
+        to = os.path.abspath(os.path.expanduser(target))
+        try:
+            fd = os.open(to, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        except OSError as e:
+            raise api.AtlasError(f"cannot create {to}: {e.strerror}", "exists" if isinstance(e, FileExistsError) else "invalid") from None
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        return {"name": name, "saved": to, "bytes": len(data), "sha256": entry["sha256"]}
+
+
+def _artifact_file(paths, s, xid, attempt_id, name):
+    """The file of a recorded artifact and its record, after checking that it is still the recorded one."""
+    _xid(xid)
+    if not isinstance(attempt_id, str) or not _AID.match(attempt_id):
+        raise api.AtlasError(f"invalid attempt id {attempt_id!r}", "invalid")
+    if s.execution(xid) is None or attempt_id not in {a["id"] for a in s.attempts(xid)}:
+        raise api.AtlasError(f"unknown execution {xid} or attempt {attempt_id}", "not_found")
+    root = host.run_dir(paths, xid, attempt_id) / "out"
+    entry = next((a for a in records.artifacts(s._db, attempt_id) if a["name"] == name), None)
+    if entry is None or not records.check_artifact(s._db, attempt_id, name, root):
+        raise api.AtlasError(f"artifact '{name}' is missing or has changed", "artifact_changed")
+    return root / entry["path"], entry
+
+
 @api._wrap
 def artifact(xid: str, attempt_id: str, name: str, offset: int = 0, limit: int = 20000) -> dict:
     """One recorded artifact's text, paged by bytes."""
@@ -228,13 +322,8 @@ def artifact(xid: str, attempt_id: str, name: str, offset: int = 0, limit: int =
         raise api.AtlasError(f"invalid attempt id {attempt_id!r} or offset {offset!r}", "invalid")
     _range(limit, "limit", 1, 200000)
     with _store() as (paths, s):
-        if s.execution(xid) is None or attempt_id not in {a["id"] for a in s.attempts(xid)}:
-            raise api.AtlasError(f"unknown execution {xid} or attempt {attempt_id}", "not_found")
-        root = host.run_dir(paths, xid, attempt_id) / "out"
-        entry = next((a for a in records.artifacts(s._db, attempt_id) if a["name"] == name), None)
-        if entry is None or not records.check_artifact(s._db, attempt_id, name, root):
-            raise api.AtlasError(f"artifact '{name}' is missing or has changed", "artifact_changed")
-        data = (root / entry["path"]).read_bytes(); end = min(offset + limit, len(data))
+        source, entry = _artifact_file(paths, s, xid, attempt_id, name)
+        data = source.read_bytes(); end = min(offset + limit, len(data))
         return {"name": name, "content": redact(data[offset:end].decode("utf-8", errors="replace")), "offset": offset,
                 "next_offset": end if end < len(data) else None, "total_bytes": len(data), "sha256": entry["sha256"]}
 
@@ -378,6 +467,11 @@ def doctor() -> list[dict]:
         checks.append({"id": "definitions", "ok": not bad, "detail": "; ".join(bad[:5]) or f"{len(defs)} definition(s), no problems"})
     except Exception as e:
         checks.append({"id": "definitions", "ok": False, "detail": str(e)})
+    try:
+        ignored = definitions.command_problems(paths)
+        checks.append({"id": "commands", "ok": not ignored, "detail": "; ".join(ignored[:5]) or "all command files can be used"})
+    except Exception as e:
+        checks.append({"id": "commands", "ok": False, "detail": str(e)})
     try:
         providers = config.providers(paths)
         down = [pid for pid, p in providers.items() if p.get("locality") == "local" and p.get("endpoint")

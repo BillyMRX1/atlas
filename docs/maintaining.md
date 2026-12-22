@@ -20,6 +20,7 @@ If you are unsure, leave it out of the core.
 |---|---|
 | Formats of agents, skills and settings files (`schemas/`) | versioned; an incompatible change needs a new `schema_version` |
 | `atlas --json …`, its exit codes, and error codes | kept where possible in the alpha; changes are in the changelog |
+| `interface` in `atlas --json version` | a number; it rises only when something in [companion-programs.md](companion-programs.md) stops working as described |
 | MCP tools named `atlas_*` | the same |
 | Everything else, including all Python modules | internal; may change at any time |
 

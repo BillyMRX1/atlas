@@ -128,10 +128,10 @@ def cmd_status(a):
 
 
 def cmd_version(a):
-    from . import __version__
+    from . import INTERFACE, __version__
     from .paths import PACKAGED, REPO_ROOT
     kind = "package" if PACKAGED else "release" if (REPO_ROOT / "RELEASE.json").is_file() else "source checkout"
-    out({"version": __version__, "installed_as": kind, "location": str(REPO_ROOT)}, f"atlas {__version__} ({kind})")
+    out({"version": __version__, "interface": INTERFACE, "installed_as": kind, "location": str(REPO_ROOT)}, f"atlas {__version__} ({kind})")
 
 
 def cmd_doctor(a):
@@ -470,12 +470,15 @@ def cmd_run(a):
     if not task:
         raise AtlasError("give --task or --task-file", "usage")
     if getattr(a, "verify", None):
+        if a.reference or a.no_tools or a.discard_trace:
+            raise AtlasError("--reference, --no-tools and --discard-trace do not work with --verify", "usage")
         if not a.write or a.background:
             raise AtlasError("--verify needs --write and runs in the foreground (no --background)", "usage")
         return out(api.run_verified(a.agent, task, cwd=a.cwd or os.getcwd(), profile_id=a.verify,
                                     max_repairs=a.max_repairs, caller=caller, provider=a.provider, model=a.model, timeout=a.timeout))
     res = api.run(a.agent, task, cwd=a.cwd or os.getcwd(), provider=a.provider, model=a.model,
-                  caller=caller, readonly=not a.write, wait=not a.background, timeout=a.timeout)
+                  caller=caller, readonly=not a.write, wait=not a.background, timeout=a.timeout,
+                  reference=a.reference, no_tools=a.no_tools, keep_trace=not a.discard_trace)
     if JSON:
         return out(res)
     for k in ("job_id", "status", "provider", "model_requested", "model_observed", "duration_s", "error"):
@@ -521,6 +524,8 @@ def cmd_verify(a):
 
 
 def cmd_jobs(a):
+    if a.reference:
+        return out(api.find_job(a.reference))
     if a.id:
         return out(api.job(a.id))
     rows = api.list_jobs(a.limit)
@@ -737,6 +742,9 @@ def build() -> argparse.ArgumentParser:
     p.add_argument("--provider"); p.add_argument("--model"); p.add_argument("--caller")
     p.add_argument("--cwd"); p.add_argument("--write", action="store_true", help="allow workspace writes (if agent+project permit)")
     p.add_argument("--background", action="store_true"); p.add_argument("--timeout", type=int)
+    p.add_argument("--reference", help="your own id for this job; find it again with: atlas jobs --reference")
+    p.add_argument("--no-tools", action="store_true", help="the worker can only answer, not read or run anything (Pi workers)")
+    p.add_argument("--discard-trace", action="store_true", help="keep only the answer, not the worker's raw output")
     p.add_argument("--verify", metavar="PROFILE", help="opt-in: verify with a registered profile and repair on failure")
     p.add_argument("--max-repairs", type=int, default=2, help="repair attempts after the first (max 3)")
     p = add("verify", cmd_verify, "run a registered verification profile (no worker)")
@@ -751,6 +759,7 @@ def build() -> argparse.ArgumentParser:
     p.add_argument("--criterion"); p.add_argument("--criterion-file"); p.add_argument("--cwd")
     p.add_argument("--agent", required=True, help="an active agent of yours that judges the evidence"); p.add_argument("--caller")
     p = add("jobs", cmd_jobs, "delegated jobs"); p.add_argument("id", nargs="?"); p.add_argument("--limit", type=int, default=50)
+    p.add_argument("--reference", help="the job started with this --reference")
     p = add("cancel", cmd_cancel, "cancel an Atlas-owned job"); p.add_argument("id")
     p = add("result", cmd_result, "authorized raw result retrieval"); p.add_argument("handle")
     p.add_argument("--offset", type=int, default=0); p.add_argument("--limit", type=int, default=20000)

@@ -23,6 +23,7 @@ from ..fsutil import digest_path, dump_yaml, read_json, read_yaml, sha256_bytes
 from ..paths import AtlasPaths
 from . import admission, commands, planning, routing, triggers
 
+MAX_WAITING, MAX_PER_HOUR = 5, 60       # work on request, unless the definition says otherwise
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 
 
@@ -62,8 +63,41 @@ def _commands_file(paths: AtlasPaths, file: Path) -> dict:
     return data.get("commands") or {}
 
 
+def _command_folder(paths: AtlasPaths, taken: set[str]) -> tuple[dict[str, dict], list[str]]:
+    """Entries of config/commands.d/*.yaml and what is wrong there. One integration, one file: a file that cannot be
+    used costs only its own commands, and an id that two files claim belongs to neither."""
+    found: dict[str, list[tuple[str, dict]]] = {}
+    wrong: list[str] = []
+    folder = paths.config / "commands.d"
+    for file in sorted(folder.glob("*.yaml")) if folder.is_dir() else ():
+        try:
+            if file.is_symlink():
+                raise DefinitionError("is a link", "commands")
+            entries = _commands_file(paths, file)
+            if bad := sorted(c for c, e in entries.items() if c in taken or "builtin" in e):
+                raise DefinitionError(f"command '{bad[0]}' reuses an id or uses 'builtin'", "commands")
+        except Exception as e:
+            wrong.append(f"commands.d/{file.name}: {e}")
+            continue
+        for cid, entry in entries.items():
+            found.setdefault(cid, []).append((file.name, entry))
+    wrong += [f"command '{c}' is in {' and '.join(n for n, _ in v)}; neither is used" for c, v in found.items() if len(v) > 1]
+    return {c: v[0][1] for c, v in found.items() if len(v) == 1}, wrong
+
+
+def command_problems(paths: AtlasPaths) -> list[str]:
+    """Files in config/commands.d that are ignored, and why."""
+    return _command_folder(paths, set(_own_commands(paths)))[1]
+
+
 def load_commands(paths: AtlasPaths) -> dict[str, dict]:
-    """Shipped plus home commands; a home entry may not reuse a shipped id or use builtin."""
+    """All usable commands: shipped, config/commands.yaml and config/commands.d/."""
+    own = _own_commands(paths)
+    return own | _command_folder(paths, set(own))[0]
+
+
+def _own_commands(paths: AtlasPaths) -> dict[str, dict]:
+    """Shipped plus commands.yaml; a home entry may not reuse a shipped id or use builtin."""
     shipped = _commands_file(paths, paths.defaults / "commands.yaml")
     out = dict(shipped)
     for cid, entry in _commands_file(paths, paths.config / "commands.yaml").items():
@@ -144,13 +178,26 @@ def _agent_step_problems(paths, data, step, providers, projects) -> list[str]:
     return out
 
 
-def _command_step_problems(paths: AtlasPaths, step: dict, cmds: dict, project: str, projects: dict | None) -> list[str]:
+def _command_step_problems(paths: AtlasPaths, step: dict, cmds: dict, project: str, projects: dict | None, inputs: dict) -> list[str]:
     """Command steps: the id is registered, every parameter fits its entry and the sandbox exists."""
     prefix, entry = f"step '{step['id']}': ", cmds.get(step["command"])
     if entry is None:
-        return [prefix + f"command '{step['command']}' is not registered in commands.yaml"]
+        return [prefix + f"command '{step['command']}' is not registered in commands.yaml or commands.d"]
+    fixed, asked, spec = {}, {}, entry.get("params") or {}
+    for name, value in (step.get("params") or {}).items():
+        (asked if isinstance(value, dict) else fixed)[name] = value
     try:
-        out = commands.param_problems(entry, step.get("params"))
+        out = commands.param_problems({"params": {k: v for k, v in spec.items() if k not in asked}}, fixed)
+        for name, ref in asked.items():
+            source = inputs.get(ref["input"])
+            if name not in spec:
+                out.append(f"unknown parameter '{name}'")
+            elif source is None:
+                out.append(f"parameter '{name}' uses the input '{ref['input']}', which is not declared")
+            elif source["type"] != spec[name]["type"]:
+                out.append(f"parameter '{name}' is a {spec[name]['type']}, but the input '{ref['input']}' is a {source['type']}")
+            elif spec[name].get("required") and not source.get("required") and "default" not in source:
+                out.append(f"parameter '{name}' is required, so the input '{ref['input']}' needs required: true or a default")
     except re.error:
         out = [f"command '{step['command']}' has a parameter pattern that is not a valid expression"]
     if not entry.get("builtin"):
@@ -178,6 +225,47 @@ def _verify_problems(paths, data, profile_id, prefix) -> list[str]:
         return [prefix + str(e)]
 
 
+def _request_problems(data: dict) -> list[str]:
+    """Settings that belong to work on request, or that it cannot use, and the files a run promises."""
+    out, manual = [], data["trigger"]["type"] == "manual"
+    out += [f"'{k}' needs trigger type manual" for k in ("inputs", "requests") if k in data and not manual]
+    out += [f"'{k}' has no effect with trigger type manual" for k in ("missed", "overlap") if k in data and manual]
+    for name, spec in (data.get("inputs") or {}).items():
+        try:
+            if "default" in spec and (bad := commands.param_problems({"params": {name: spec}}, {name: spec["default"]})):
+                out.append(f"input '{name}': the default is not allowed ({bad[0]})")
+            re.compile(spec.get("pattern") or "")
+        except re.error:
+            out.append(f"input '{name}' has a pattern that is not a valid expression")
+    kinds = {s.get("id"): s.get("kind") for s in data["work"]}
+    for o in data.get("outputs") or []:
+        if kinds.get(o["step"]) != "command":
+            out.append(f"output '{o['file']}' must name a command step, not '{o['step']}'")
+    return out
+
+
+def with_inputs(paths: AtlasPaths, data: dict, given: dict | None) -> dict:
+    """The definition for one request: every input checked and put in its place. Values never become more than one
+    argument of a registered command, and the command's own rules are checked again."""
+    spec = data.get("inputs") or {}
+    if not isinstance(given or {}, dict):
+        raise DefinitionError("inputs must be a mapping of names to values", "invalid_input")
+    if bad := commands.param_problems({"params": spec}, given):
+        raise DefinitionError("; ".join(bad).replace("parameter '", "input '"), "invalid_input", bad)
+    if redact.contains_secret(json.dumps(given or {})):
+        raise DefinitionError("an input looks like a secret; inputs are stored and shown in plain text", "invalid_input")
+    values = {k: s["default"] for k, s in spec.items() if "default" in s} | (given or {})
+    work, cmds = [], load_commands(paths)
+    for step in data["work"]:
+        if step.get("params"):
+            step = {**step, "params": {k: values[v["input"]] if isinstance(v, dict) else v for k, v in step["params"].items()
+                                       if not isinstance(v, dict) or v["input"] in values}}
+            if step["command"] in cmds and (bad := commands.param_problems(cmds[step["command"]], step["params"])):
+                raise DefinitionError("; ".join(bad), "invalid_input", bad)
+        work.append(step)
+    return {**data, "work": work, "_inputs": values}
+
+
 def problems(paths: AtlasPaths, data) -> list[str]:
     """Every reason why a definition cannot be used, in plain sentences; [] when fine."""
     if not isinstance(data, dict):
@@ -190,6 +278,7 @@ def problems(paths: AtlasPaths, data) -> list[str]:
         triggers.validate(with_anchor(data, datetime.now(timezone.utc)))
     except Exception as e:
         out.append(f"trigger: {e}")
+    out += _request_problems(data)
     if "expires_at" in data and not _real_date(data["expires_at"]):
         out.append("expires_at must be a real date or date-time")
     if redact.contains_secret(dump_yaml(data)):
@@ -229,7 +318,7 @@ def problems(paths: AtlasPaths, data) -> list[str]:
         if kind in ("agent", "agent_verified"):
             out.extend(_agent_step_problems(paths, data, step, providers, projects))
         elif kind == "command" and cmds is not None:
-            out.extend(_command_step_problems(paths, step, cmds, data["project"], projects))
+            out.extend(_command_step_problems(paths, step, cmds, data["project"], projects, data.get("inputs") or {}))
         if kind in ("verify", "agent_verified"):
             out.extend(_verify_problems(paths, data, step.get("profile"), prefix))
         vp = (step.get("success") or {}).get("verify_profile")
@@ -260,7 +349,12 @@ def approval_reasons(paths: AtlasPaths, data) -> list[str]:
         when = triggers.describe(with_anchor(data, datetime.now(timezone.utc)))
     except Exception:
         when = trigger.get("expression") or trigger.get("at") or str(trigger.get("type"))
-    out = [f"runs unattended: {when}"]
+    if trigger.get("type") == "manual":
+        ask = data.get("requests") or {}
+        out = [f"runs whenever you or any program running as you asks for it: at most {ask.get('max_waiting', MAX_WAITING)} waiting and {ask.get('max_per_hour', MAX_PER_HOUR)} an hour"]
+        out += [f"the requester chooses '{k}' ({v['type']}{', ' + v['description'] if v.get('description') else ''})" for k, v in (data.get("inputs") or {}).items()]
+    else:
+        out = [f"runs unattended: {when}"]
     steps = data.get("work") or []
     try:
         providers = config.providers(paths)

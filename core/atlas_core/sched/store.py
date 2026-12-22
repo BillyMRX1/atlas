@@ -122,6 +122,21 @@ class Store:
             if advance:
                 db.execute("UPDATE schedule_state SET next_fire_at=?, last_fire_key=? WHERE schedule_id=?", (next_fire_at, fire_key, sid))
             return xid
+    def request(self, sid: str, fire_key: str, *, max_waiting: int, max_per_hour: int, **row) -> str:
+        """Insert one requested execution within its limits. The same key again returns the execution it already
+        started, so a requester that is unsure can simply ask again."""
+        with self._tx() as db:
+            old = db.execute("SELECT id, definition_json FROM executions WHERE schedule_id=? AND fire_key=?", (sid, fire_key)).fetchone()
+            if old is not None:
+                if (_loads(old["definition_json"]) or {}).get("_inputs") != row["definition"].get("_inputs"):
+                    raise StoreError("this reference was already used with other inputs", "reference_used")
+                return old["id"]
+            waiting = db.execute("SELECT COUNT(*) FROM executions WHERE schedule_id=? AND state IN (%s)" % ",".join("?" * len(("queued", *WAITING))),
+                                 (sid, "queued", *WAITING)).fetchone()[0]
+            if waiting >= max_waiting: raise StoreError(f"{waiting} requests are already waiting", "too_many_waiting")
+            if db.execute("SELECT COUNT(*) FROM executions WHERE schedule_id=? AND created_at>?", (sid, self._now() - 3600)).fetchone()[0] >= max_per_hour:
+                raise StoreError(f"more than {max_per_hour} requests in one hour", "rate_limited")
+            return self._insert(db, sid, fire_key, **row)
     def fire_batch(self, sid: str, rows: list[dict], *, planned_from: int, next_fire_at: int | None) -> list[str]:
         """Insert everything planned from one cursor position and move the cursor, or do nothing at all because
         another scheduler already handled that position."""
@@ -246,6 +261,10 @@ class Store:
     def transitions_after(self, seq: int, limit: int = 500) -> list[dict]:
         """State changes of all executions after a position, oldest first."""
         return [dict(r) for r in self._db.execute("SELECT * FROM transitions WHERE seq>? ORDER BY seq LIMIT ?", (seq, limit))]
+    def last_seq(self) -> int:
+        """The position of the newest state change ever recorded, even if it was removed since."""
+        row = self._db.execute("SELECT seq FROM sqlite_sequence WHERE name='transitions'").fetchone()
+        return row[0] if row else 0
     def meta(self, key: str, default: str | None = None) -> str | None:
         """A stored setting of the scheduler itself."""
         row = self._db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()

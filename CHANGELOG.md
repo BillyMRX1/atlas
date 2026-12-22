@@ -17,10 +17,15 @@ First version prepared for the public.
 - Installation as a Python package, besides managed releases.
 - For local model servers: `health_path`, `max_concurrent_runs`, `model_processes` and `keychain:` key references.
 
+- Work on request: schedules with trigger `manual`, declared inputs, request limits and promised output files.
+- For programs around Atlas (`docs/companion-programs.md`): `atlas schedule events`, `atlas schedule run --reference`, `atlas schedule logs --artifact … --save`, `atlas run --reference/--no-tools/--discard-trace`, `atlas jobs --reference`, and `interface` in `atlas version`.
+- `config/commands.d/`: one file of commands per integration.
 - `--home` for `atlas` and `atlas-mcp`, and guides for customizing Atlas, several homes, compatibility and maintaining.
 
 ### Fixed before the first release
 
+- `atlas --json schedule logs <run> --artifact <name>` ignored `--artifact`. It now returns the artifact.
+- A run without tools is refused for workers that cannot do it, instead of ignoring the restriction.
 - Codex workers got the MCP servers, plugins and connectors from your Codex settings. The Atlas gateway among them could have been used to start further workers. They are now switched off for workers, and a run is refused if that fails or if Codex is older than 0.169.0.
 - Connected tools always opened `~/.atlas`, even if they were connected from another home. Entries now name their home. If you tried an earlier build, run `atlas sync --apply`.
 
