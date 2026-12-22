@@ -235,6 +235,20 @@ def _acquire_worker(paths: AtlasPaths, pid: str, prov: dict, cap: int):
     return fh, (0 if fh else None)
 
 
+def _hold_note(paths: AtlasPaths, hold: dict | None) -> str:
+    """What to do about a hold whose own job has ended. Only a hint: a hold is never released on a guess."""
+    by, resource = str((hold or {}).get("by") or ""), (hold or {}).get("resource")
+    if not JOB_RE.match(by) or not _job_file(paths, by).is_file():
+        return ""
+    status = job(paths, by).get("status")
+    if status in ACTIVE:
+        return ""
+    if any(r["resource"] == resource and r["in_use"] for r in coordination.status()):
+        return f"; job {by} has ended ({status}) and the main model is being restored, try again shortly"
+    return (f"; job {by} has ended ({status}) without removing it: check that the main model server answers, "
+            f"then run `{paths.command(f'resources release {resource}')}`")
+
+
 def _release_slot(fh) -> None:
     if fh is None:
         return
@@ -376,19 +390,13 @@ def _build_claude(bin_: str, *, model, write, fs, instructions, job_dir: Path, c
 
 
 CODEX_LIST_TIMEOUT = 20
-CODEX_OLDEST = (0, 169, 0)      # before this, `codex exec` could trust a project by itself and then start the servers in its .codex folder
 CODEX_NO_EXTRAS = ["-c", "features.plugins=false", "-c", "features.apps=false"]
 
 
 def _codex_version(answer: str) -> None:
-    """Refuse a Codex that is too old, or whose version cannot be told, as a worker. A preview of the oldest version counts as older."""
-    m = re.fullmatch(r"codex(?:-cli)? (\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(?:\+\S+)?", answer.strip())
-    oldest = ".".join(map(str, CODEX_OLDEST))
-    if m and ((v := tuple(map(int, m.group(1, 2, 3)))) > CODEX_OLDEST or (v == CODEX_OLDEST and not m[4])):
-        return
-    found = f"this is {answer.strip().split()[-1][:40]}" if m else "its version could not be read"
-    _fail(f"Codex workers need Codex {oldest} or later, and {found}. Older versions may start MCP servers from a project's own settings. "
-          "Update Codex, or use another provider. Loading agents and using Atlas from Codex still work", "isolation_unavailable")
+    """Refuse a Codex that is too old, or whose version cannot be told, as a worker."""
+    if why := resolver.codex_refusal(answer):
+        _fail(why, "isolation_unavailable")
 
 
 def _codex_isolation(bin_: str, cwd, env: dict) -> list[str]:
@@ -922,8 +930,8 @@ def _finish(paths: AtlasPaths, spec: dict, *, rc, stdout: str, stderr: str, time
         category = "model_mismatch"
         parsed["error"] = "the on-demand worker did not report the selected model"
     status = "cancelled" if cancelled else "timeout" if timed_out else "succeeded" if category is None else "failed"
-    # Group requests deliberately retain only parsed/redacted result text. Pi's
-    # JSON stream may contain private source or base64 screenshot pixels.
+    # The caller asked to keep only the parsed, masked answer: Pi's JSON stream
+    # may contain private source or base64 image pixels.
     if not spec.get("retain_raw_trace", True):
         if not parsed.get("parsed"):
             text = ""
@@ -1070,6 +1078,8 @@ def start(paths: AtlasPaths, agent: str | None = None, task: str = "", cwd: str 
     executor = prov.get("executor", "none")
     if executor not in PARSERS:
         _refuse(paths, "provider_unavailable", f"provider '{pid}' has no executor", **ctx)
+    if no_tools and executor != "pi":              # never drop a restriction silently
+        _refuse(paths, "no_tools_unsupported", f"a run without tools needs a Pi worker; provider '{pid}' uses {executor}", **ctx)
     # a Pi run without file access is kept out of the folder by its sandbox; every other worker gets all of it
     if (fs != "none" or executor != "pi") and (nested := _policy.nested_refusal(
             paths, cwdp, agent=agent, provider=pid, model=res.get("model"), need_write=need_write,
@@ -1129,7 +1139,7 @@ def start(paths: AtlasPaths, agent: str | None = None, task: str = "", cwd: str 
             # reports busy instead of a misleading endpoint-down refusal.
             resource = local_resource(prov["endpoint"])
             if resource and (hold := coordination.active_hold(resource)):
-                _refuse(paths, "resource_held", f"local model is reserved: {hold.get('reason') or 'held'}", **ctx)
+                _refuse(paths, "resource_held", f"local model is reserved: {hold.get('reason') or 'held'}{_hold_note(paths, hold)}", **ctx)
             h = resolver.probe_provider(prov)
             if not h["healthy"]:
                 _refuse(paths, "provider_unavailable", f"local endpoint {h['url']} is not healthy", **ctx)
@@ -1152,7 +1162,8 @@ def start(paths: AtlasPaths, agent: str | None = None, task: str = "", cwd: str 
         slot_fh, slot_n = _acquire_worker(paths, pid, prov, cap)
     except coordination.CoordinationError as e:
         secret_values.clear()
-        _refuse(paths, "resource_held" if e.code == "held" else "coordination_unavailable", str(e), **ctx)
+        _refuse(paths, "resource_held" if e.code == "held" else "coordination_unavailable",
+                str(e) + _hold_note(paths, getattr(e, "hold", None)), **ctx)
     if slot_fh is None:
         secret_values.clear()
         _refuse(paths, "concurrency_limit", f"all {cap} slot(s) for provider '{pid}' are busy; retry later", **ctx)

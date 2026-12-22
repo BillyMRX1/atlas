@@ -15,7 +15,7 @@ MIN_INTERVAL = 60
 _ONCE_KEYS = {"at", "timezone"}
 _INTERVAL_KEYS = {"every_seconds", "anchor", "timezone"}
 _CRON_KEYS = {"expression", "timezone"}
-_TYPE_KEYS = {"once": _ONCE_KEYS, "interval": _INTERVAL_KEYS, "cron": _CRON_KEYS}
+_TYPE_KEYS = {"once": _ONCE_KEYS, "interval": _INTERVAL_KEYS, "cron": _CRON_KEYS, "manual": set()}
 
 
 class TriggerError(ValueError):
@@ -75,6 +75,8 @@ def _validate(trigger: dict) -> tuple[str, ZoneInfo]:
 
 def validate(trigger: dict) -> None:
     ttype, zone = _validate(trigger)
+    if ttype == "manual":
+        return
     if ttype == "once":
         _local_str(trigger["at"], "'at'")
     elif ttype == "interval":
@@ -124,6 +126,8 @@ _SETTLE = timedelta(hours=4)      # longer than any clock change, so nothing ear
 def _stream(trigger: dict, after: datetime) -> Iterator[Due]:
     """Every due time strictly after `after`, in real-time order."""
     kind, zone = trigger["type"], _zone(trigger.get("timezone", DEFAULT_TZ))
+    if kind == "manual":
+        return
     if kind == "once":
         due = _instants(datetime.fromisoformat(trigger["at"]), zone, True)[0]
         if due.at > after:
@@ -187,6 +191,8 @@ def describe(trigger: dict) -> str:
     """Short plain English for people; anything unusual shows the expression itself."""
     validate(trigger)
     tz = trigger.get("timezone", DEFAULT_TZ)
+    if trigger["type"] == "manual":
+        return "when asked"
     if trigger["type"] == "once":
         return f"once on {trigger['at'][:10]} at {trigger['at'][11:16]} ({tz})"
     if trigger["type"] == "interval":

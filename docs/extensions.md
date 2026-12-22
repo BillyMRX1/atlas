@@ -11,8 +11,10 @@ Most needs are met without code:
 | your own project checks | a profile in `config/verify_profiles.yaml` |
 | scheduled scripts | [a registered command](scheduling.md#commands-you-register-yourself) |
 | messages to a chat service | a registered command in a schedule, or an MCP server |
+| work that somebody asks for, with choices | [a schedule with trigger `manual`](scheduling.md#work-on-request) |
+| your own program, bot or service around Atlas | [a companion program](companion-programs.md) |
 
-There is no plugin interface, and none is planned while these cover the known needs. What an outside tool may rely on is listed in [maintaining.md](maintaining.md#what-extensions-may-rely-on). These need a change to the code:
+There is no plugin interface, and none is planned while these cover the known needs. Your code never runs inside Atlas. What an outside tool may rely on is listed in [maintaining.md](maintaining.md#what-extensions-may-rely-on). These need a change to the code:
 
 - **A harness**: one YAML file in `integrations/adapters/`, checked by `schemas/harness-adapter.schema.json`.
 - **A worker type**: a command builder and an output parser in `runner.py`, and an entry in `defaults/providers.yaml`. It must state its isolation truthfully.

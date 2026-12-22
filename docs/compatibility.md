@@ -45,7 +45,7 @@ A stand-in program checks what Atlas sends and how it reads the answer. It does 
 
 Before 0.169.0, `codex exec` with permission to write marked a project it did not know as trusted and then started the MCP servers from that project's `.codex` folder, after Atlas had checked. This limit comes from Codex's source code and its own tests for these versions. Atlas ran only 0.179.0.
 
-Only the run itself checks this. `atlas doctor` and `atlas resolve` may still call an older Codex ready.
+`atlas doctor --system`, `atlas models` and `atlas resolve` ask Codex for its version and say the same before a run.
 
 To fix a refusal, update Codex, use another provider, or load the agent into your own session.
 

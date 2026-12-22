@@ -103,7 +103,7 @@ If two models do not fit in memory, one can stay loaded and another be loaded on
           startup_seconds: 300
 ```
 
-An on-demand model must be asked for by name. Atlas stops the main server, waits until known model servers have exited and memory is free, runs the job, and starts the main server again, also after a failure. If that fails, it leaves a hold that keeps other runs away: see `atlas resources status` and the job's `model-switch.log`. This feature stops and starts your model server, so try your script by hand first.
+An on-demand model must be asked for by name. Atlas stops the main server, waits until known model servers have exited and memory is free, runs the job, and starts the main server again, also after a failure or when the program that asked for the job is stopped. If that fails, it leaves a hold that keeps other runs away: see `atlas resources status` and the job's `model-switch.log`, whose last line starting with `atlas:` says whether the main server was restored. Once the main server answers again, remove the hold with `atlas resources release <resource>`. This feature stops and starts your model server, so try your script by hand first.
 
 ## If something is unavailable
 

@@ -24,6 +24,31 @@ const check = (input, label) => h("div", { class: "check" }, input, h("label", {
 
 const routeText = (r) => `${r.harness || "—"} / ${r.provider} / ${r.model}`;
 
+// Work on request: one field per declared input. `ask(inputs)` gets only what was filled in; Atlas checks every value.
+export function requestForm(definition, ask) {
+  const inputs = Object.entries(definition.inputs || {});
+  const fields = inputs.map(([name, spec]) => {
+    const id = `rq-${name}`, start = spec.default === undefined ? "" : String(spec.default);
+    const input = spec.type === "boolean" ? sel(id, [["", "not set"], ["true", "yes"], ["false", "no"]], start)
+      : h("input", { id, type: spec.type === "integer" ? "number" : "text", value: start, required: Boolean(spec.required), min: spec.minimum, max: spec.maximum, autocomplete: "off" });
+    const rule = [spec.description, spec.required ? "required" : null, spec.pattern ? `form: ${spec.pattern}` : null,
+      spec.minimum !== undefined || spec.maximum !== undefined ? `from ${spec.minimum ?? "any"} to ${spec.maximum ?? "any"}` : null].filter(Boolean).join(" · ");
+    return { name, spec, input, el: field(id, name, input, rule) };
+  });
+  const send = (e) => {
+    e.preventDefault();
+    const out = {};
+    for (const { name, spec, input } of fields) {
+      if (input.value === "") continue;
+      out[name] = spec.type === "integer" ? Number(input.value) : spec.type === "boolean" ? input.value === "true" : input.value;
+    }
+    ask(out);
+  };
+  return h("form", { onsubmit: send, "aria-label": "Request a run" }, fields.map((f) => f.el),
+    inputs.length ? null : h("p", { class: "muted" }, "This work takes no inputs."),
+    h("div", { class: "actions" }, h("button", { type: "submit", class: "btn btn-primary" }, "Request a run")));
+}
+
 export function scheduleForm(options, onBuild) {
   const o = options || {};
   const routes = [];

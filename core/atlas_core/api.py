@@ -125,9 +125,15 @@ def system_checks() -> list[dict]:
     try:
         provs = _config.providers(p)
         on = {k: v for k, v in provs.items() if v.get("delegation_authorized")}
-        add("providers", "ok" if on else "info", "may run delegated work: " + ", ".join(sorted(on)) if on else
+        can = {k: resolver.delegation(p, k, v) for k, v in on.items()}
+        able = sorted(k for k, c in can.items() if c["eligible"])
+        add("providers", "ok" if able else "info", "may run delegated work: " + ", ".join(able) if able else
+            "authorized, but Atlas refuses delegated runs on: " + ", ".join(sorted(on)) if on else
             "none is authorized, so `atlas run` is refused. Loading agents into your own session works without one. To authorize one: config/providers.yaml")
         for pid, prov in sorted(on.items()):
+            if not can[pid]["eligible"]:
+                add(f"provider {pid}", "info", "authorized, but delegated runs are refused: " + "; ".join(b["reason"] for b in can[pid]["blockers"]))
+                continue
             live = resolver.provider_live(pid, prov)
             add(f"provider {pid}", "ok" if live["state"] == "ready" else "problem",
                 {"ready": "ready", "binary_missing": f"the program '{live['binary']}' is not on PATH", "sandbox_missing": "sandbox-exec is missing",
@@ -601,11 +607,20 @@ def load_agent(slug: str, caller: str | None = None, cwd: str | None = None) -> 
 @_wrap
 def run(agent: str | None, task: str, *, cwd: str, provider: str | None = None, model: str | None = None,
         caller: str | None = None, readonly: bool = True, wait: bool = True, timeout: int | None = None,
-        worker_policy: dict | None = None) -> dict:
+        worker_policy: dict | None = None, reference: str | None = None, no_tools: bool = False, keep_trace: bool = True) -> dict:
     from . import runner
     return runner.start(P(), agent=agent, task=task, cwd=cwd, provider=provider, model=model,
                         caller=caller, readonly=readonly, wait=wait, timeout=timeout,
-                        worker_policy=worker_policy)
+                        worker_policy=worker_policy, client_ref=reference, no_tools=no_tools, retain_raw_trace=keep_trace)
+
+
+@_wrap
+def find_job(reference: str) -> dict:
+    """The job that was started with this reference."""
+    from . import runner
+    if (found := runner.find_job(P(), reference)) is None:
+        raise AtlasError(f"no job was started with the reference '{reference}'", "not_found")
+    return found
 
 
 @_wrap

@@ -186,10 +186,14 @@ export function errorBox(err, prefix) {
     extra.length ? h("ul", { class: "plain" }, extra) : null);
 }
 
-// A command to show. The server knows how this home is reached, so the text is completed when it answers.
+// Only the server knows how this home is reached. Without its answer the command names no home that might be the wrong one.
+export const UNKNOWN_ATLAS = "atlas --home <folder of this Atlas>";
 export function command(rest) {
-  const el = h("code", null, `atlas ${rest}`);
-  get("/api/status").then((s) => { el.textContent = `${s.command} ${rest}`; }, () => {});
+  const el = h("code", { title: "asking the server which home this is" }, `… ${rest}`);
+  get("/api/status").then((s) => { el.removeAttribute("title"); el.textContent = `${s.command} ${rest}`; }, () => {
+    el.title = "The server did not say which home this is. Fill in its folder, or reload the page.";
+    el.textContent = `${UNKNOWN_ATLAS} ${rest}`;
+  });
   return el;
 }
 

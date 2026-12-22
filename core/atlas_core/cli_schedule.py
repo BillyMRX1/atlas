@@ -123,7 +123,8 @@ def cmd_schedule(a):
     elif sub == "resume":
         cli.out(service.resume(a.id))
     elif sub == "run":
-        r = service.run_now(a.id, owner=cli.is_tty() and not os.environ.get("ATLAS_DELEGATION_DEPTH", "0").strip("0"))
+        r = service.run_now(a.id, owner=cli.is_tty() and not os.environ.get("ATLAS_DELEGATION_DEPTH", "0").strip("0"),
+                            inputs=_load(a.inputs) if a.inputs else None, reference=a.reference)
         cli.out(r, f"execution {r['execution']}" + ("" if r["scheduler_running"] else
                  f"\nThe scheduler is not running; the run will start when it does: {cli.hint('scheduler start')}"))
     elif sub == "cancel":
@@ -133,6 +134,9 @@ def cmd_schedule(a):
         cli.out(rows, cli.table(rows, ["id", "schedule_id", "state", "scheduled_for", "duration_s", "reason"]))
     elif sub == "logs":
         _logs(a)
+    elif sub == "events":
+        r = service.events(a.after, a.limit)
+        cli.out(r, cli.table(r["events"], ["seq", "at", "schedule_id", "execution", "from", "to", "reason"]) + f"\nNext: {cli.hint('schedule events --after ' + str(r['next']))}")
     elif sub == "inbox":
         rows = service.inbox(unread_only=not a.all)
         cli.out(rows, cli.table([{**r, "at": service.iso(r["created_at"])} for r in rows], ["at", "title", "count", "execution_id"]))
@@ -152,9 +156,25 @@ def cmd_schedule(a):
             cli.out(rows, cli.table(rows, ["execution", "name", "step", "message"]))
 
 
+def _artifact(a, e: dict):
+    from .sched import service
+    att = a.attempt or next((at["id"] for at in reversed(e["attempts"]) if any(x["name"] == a.artifact for x in at["artifacts"])), None)
+    if not att:
+        raise AtlasError(f"no attempt recorded the artifact '{a.artifact}'", "not_found")
+    if a.save:
+        r = service.save_artifact(e["id"], att, a.artifact, a.save)
+        return cli.out(r, f"saved {r['bytes']} bytes to {r['saved']}")
+    art = service.artifact(e["id"], att, a.artifact, a.offset, a.limit)
+    cli.out(art, art["content"])
+
+
 def _logs(a):
     from .sched import service
     e = service.execution(a.xid)
+    if a.save and not a.artifact:
+        raise AtlasError("--save needs --artifact", "usage")
+    if a.artifact and (cli.JSON or a.save):
+        return _artifact(a, e)
     if cli.JSON:
         return cli.out(e)
     cli.say(f"{e['id']}  {e['state']}  {e['name']}")
@@ -168,14 +188,7 @@ def _logs(a):
             line += "  artifacts: " + ", ".join(x["name"] for x in at["artifacts"])
         cli.say(line)
     if a.artifact:
-        att = a.attempt
-        if not att:
-            att = next((at["id"] for at in reversed(e["attempts"])
-                        if any(x["name"] == a.artifact for x in at["artifacts"])), None)
-            if not att:
-                raise AtlasError(f"no attempt recorded the artifact '{a.artifact}'", "not_found")
-        art = service.artifact(e["id"], att, a.artifact)
-        cli.out(art, art["content"])
+        _artifact(a, e)
 
 
 # ------------------------------------------------------------------ scheduler
@@ -255,11 +268,17 @@ def register(add, apply_flags, ui) -> None:
     q = sp.add_parser("pause"); q.add_argument("id"); q.add_argument("--reason")
     q = sp.add_parser("resume"); q.add_argument("id")
     q = sp.add_parser("run", help="queue one run now"); q.add_argument("id")
+    q.add_argument("--inputs", metavar="FILE", help="YAML/JSON file or -, for a schedule that takes inputs")
+    q.add_argument("--reference", help="your own id for this request; asking again with it starts nothing new")
+    q = sp.add_parser("events", help="state changes of all runs after a position, for programs"); q.add_argument("--after", type=int, default=0, help="the last `next`; -1 = only tell the current position")
+    q.add_argument("--limit", type=int, default=100)
     q = sp.add_parser("cancel"); q.add_argument("xid")
     q = sp.add_parser("history", help="executions, newest first"); q.add_argument("id", nargs="?")
     q.add_argument("--state"); q.add_argument("--limit", type=int, default=20)
     q = sp.add_parser("logs", help="one execution's timeline, attempts and artifacts"); q.add_argument("xid")
     q.add_argument("--artifact", help="print this artifact's text"); q.add_argument("--attempt", help="attempt id for --artifact")
+    q.add_argument("--offset", type=int, default=0); q.add_argument("--limit", type=int, default=20000, help="bytes of the artifact to show")
+    q.add_argument("--save", metavar="FILE", help="copy the artifact to this new file instead of printing it")
     q = sp.add_parser("inbox", help="unread messages about your schedules")
     q.add_argument("--all", action="store_true", help="also show messages already read"); q.add_argument("--mark-read", action="store_true")
     q = sp.add_parser("approvals", help="decisions waiting for the owner")

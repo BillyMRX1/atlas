@@ -172,6 +172,62 @@ it was written in. Parameters are checked against the entry: type (string, integ
   ... was changed after it was approved") until you approve it again; at run time a changed command fails with
   `configuration_changed`. Shipped commands cannot be reused or shadowed; your own entries may not use `builtin`.
 
+- More access than the sandbox gives is named under `extend:` and shown to you before you approve: `toolchains` (folders
+  to read and run from, for example a Python environment outside the project, then started by its full path), `read`,
+  `executables`, `project_writes`, `network`, `loopback_ports` and `gpu: true` (Metal without a window). OpenGL and everything else that
+  needs the window server stays closed, because it could move your mouse and type into other apps.
+- An integration can bring its own file in `config/commands.d/`, in the same format. Adding or removing it leaves
+  `commands.yaml` alone. A file with a mistake, a link, or a file that reuses an existing id is ignored as a whole; an id
+  that two files claim belongs to neither. `atlas scheduler doctor` says so, and other files keep working.
+
+## Work on request
+
+With trigger `manual` a schedule has no time: it runs when asked. You approve once what may run, in which project and
+within which limits; a request only fills in the inputs you declared.
+
+```yaml
+schema_version: 1
+id: file-report
+name: Digest of one file
+trigger: {type: manual}
+project: demo
+inputs:
+  file: {type: string, description: file in the project, pattern: "[a-z]+[.]txt", required: true}
+requests: {max_waiting: 3, max_per_hour: 20}      # default 5 and 60
+work:
+  - {id: digest, kind: command, command: file-digest, params: {file: {input: file}}}
+outputs:
+  - {step: digest, file: stdout.txt, type: text/plain}
+```
+
+```sh
+echo '{"file": "notes.txt"}' | atlas schedule run file-report --inputs - --reference request-17
+```
+
+- **Inputs** go only into parameters of registered commands. They are checked against the schedule and again against the
+  command. They are stored and shown as they are, so anything that looks like a secret is refused. An agent step cannot
+  use an input directly; it gets the output of the steps in its `needs`, as quoted data.
+- **A reference** is your own id. Asking again with it returns the same run instead of starting another. This holds while
+  the run is in the history (`history_days`).
+- **Limits**: more requests than allowed are refused with `too_many_waiting` or `rate_limited`. Requests of one schedule run one after another.
+- **Outputs** are files the step must leave in `{output}`; without them the run fails. `atlas schedule logs <run> --artifact <name> --save <file>` copies one, also if it is a video or an image. See [files](#files-a-run-produces).
+- **Inputs that only the program can judge**, such as a chapter that does not exist: exit with code 65 and one plain
+  sentence on standard error. The run fails with the category `input_refused` and that sentence as its reason. It is
+  not tried again, and it does not count as a failure of the schedule, so a requester's mistakes never pause it.
+- In the Atlas GUI, such a schedule shows a form with its inputs. You write or change the definition itself as text.
+- An `approval` step makes each request wait for you. Pausing, failing several times in a row, and `expires_at` stop new requests.
+- Atlas does not know who asks: everything that runs as you may ask. A program that serves other people must decide who may ask for what.
+
+### Files a run produces
+
+- **Any format.** Atlas copies bytes and never converts, opens or checks them. `type` is what you say it is, for whoever
+  shows or delivers the file; Atlas checks only that it is written like a media type (`video/mp4`, `image/png`, `application/pdf`, `text/markdown`).
+- **Size**: 512 MB for `--save`; the sandbox stops a program that writes a larger file than its `file_mb` (1024 MB in most). A chat service may take much less.
+- **Count and names**: up to 50 files of each attempt are recorded, promised ones first. Names have up to 120 letters, digits, spaces, dots, dashes and underscores.
+- **Text** is shown with secrets masked, and `--save` refuses text that looks like it holds one. Other files are copied as they are, so a secret inside a video or an archive is not found.
+- **Time**: files are kept `output_days`. Copy what you want to keep.
+- One command step cannot read the files of another. Do work that shares large files in one command. An agent step gets the text files of the steps in its `needs`.
+
 ## Approvals
 
 - Saving and activating a schedule is a high-risk change; the plan lists what you must know: when it runs unattended,

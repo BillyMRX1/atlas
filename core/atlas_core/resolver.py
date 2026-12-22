@@ -18,7 +18,10 @@ agent pins it. Atlas never silently substitutes another model for "Pi's model".
 """
 from __future__ import annotations
 
+import functools
 import os
+import re
+import subprocess
 import shutil
 import urllib.error
 import urllib.request
@@ -108,6 +111,45 @@ def provider_live(pid: str, prov: dict) -> dict:
     return live
 
 
+CODEX_OLDEST = (0, 169, 0)      # before this, `codex exec` could trust a project by itself and then start the servers in its .codex folder
+
+
+def codex_refusal(answer: str) -> str | None:
+    """Why the Codex that gives this answer to `--version` may not be a worker. A preview of the oldest version counts as older."""
+    m = re.fullmatch(r"codex(?:-cli)? (\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(?:\+\S+)?", answer.strip())
+    if m and ((v := tuple(map(int, m.group(1, 2, 3)))) > CODEX_OLDEST or (v == CODEX_OLDEST and not m[4])):
+        return None
+    found = f"this is {answer.strip().split()[-1][:40]}" if m else "its version could not be read"
+    return (f"Codex workers need Codex {'.'.join(map(str, CODEX_OLDEST))} or later, and {found}. Older versions may start MCP servers from a project's own settings. "
+            "Update Codex, or use another provider. Loading agents and using Atlas from Codex still work")
+
+
+@functools.lru_cache(maxsize=8)
+def _codex_answer(program: str, changed: int) -> str:
+    """What this program file says its version is; asked again when the file changes."""
+    try:
+        return subprocess.run([program, "--version"], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL).stdout
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ""
+
+
+def delegation(paths: AtlasPaths, pid: str, prov: dict, *, sandbox_required: bool = True) -> dict:
+    """Whether Atlas would start a delegated run on this provider at all, and every reason why not. These are the
+    settings that `runner.start` enforces; whether the program and server answer right now is `provider_live`."""
+    why = []
+    if not prov.get("delegation_authorized", False):
+        why.append({"code": "delegation_unauthorized", "reason": "you have not authorized it (delegation_authorized in config/providers.yaml)"})
+    if prov.get("executor", "none") not in EXECUTOR_BINARIES:
+        why.append({"code": "provider_unavailable", "reason": "Atlas has no way to start it"})
+    iso = prov.get("isolation", "none")
+    if sandbox_required and iso not in SANDBOXED_ISOLATION and not config.policy(paths)["allow_unsandboxed_cloud_runs"]:
+        why.append({"code": "isolation_unavailable", "reason": f"its isolation is '{iso}' and a sandbox is required; use load mode, or allow_unsandboxed_cloud_runs in config/policy.yaml"})
+    if not why and prov.get("executor") == "codex" and (program := binary_path("codex")):
+        if old := codex_refusal(_codex_answer(program, os.stat(program).st_mtime_ns)):
+            why.append({"code": "isolation_unavailable", "reason": old})
+    return {"eligible": not why, "blockers": why}
+
+
 def list_models(paths: AtlasPaths) -> list[dict]:
     """One row per provider model (+ an 'inherit' row per provider). Registry status
     (verified/available/inferred/unavailable) is kept as-is; live facts are added."""
@@ -118,7 +160,7 @@ def list_models(paths: AtlasPaths) -> list[dict]:
             "provider": pid, "provider_description": prov.get("description", ""),
             "executor": prov.get("executor"), "locality": prov.get("locality"),
             "account_mode": auth_label(prov), "isolation": prov.get("isolation", "none"),
-            "delegation_authorized": bool(prov.get("delegation_authorized", False)),
+            "delegation_authorized": bool(prov.get("delegation_authorized", False)), "delegation": delegation(paths, pid, prov),
             "endpoint": prov.get("endpoint"), "model_allowlist": prov.get("model_allowlist"),
             "live": live, "global_default_model": None,
         }
@@ -362,8 +404,10 @@ def resolve(paths: AtlasPaths, agent: str | None = None, provider: str | None = 
                  f"inherited model is not known to Atlas; requirements {reqs} not verifiable before the run")
         # ---- informational: what start() will enforce
         if mode == "run":
-            if not out["delegation_authorized"]:
-                _chk(checks, "delegation", "warn", f"provider '{pid}' is not delegation_authorized: runs will be refused")
+            can = out["delegation"] = delegation(paths, pid, prov, sandbox_required=ex.get("sandbox_required", True))
+            for b in can["blockers"]:
+                if b["code"] != "isolation_unavailable" or prov.get("isolation") in SANDBOXED_ISOLATION:
+                    _chk(checks, "delegation", "warn", f"provider '{pid}': {b['reason']}: runs will be refused")
             if ex.get("sandbox_required", True) and out["isolation"] not in SANDBOXED_ISOLATION \
                     and not config.policy(paths)["allow_unsandboxed_cloud_runs"]:
                 _chk(checks, "isolation", "warn", f"provider '{pid}' isolation is '{out['isolation']}' and "
@@ -371,4 +415,8 @@ def resolve(paths: AtlasPaths, agent: str | None = None, provider: str | None = 
         else:
             _chk(checks, "mode", "pass", "load mode: the current session's own model is used; no second model call")
     out["ok"] = not errors
+    if mode == "run":       # `ok` says that a provider and model were found; this says whether a run would be accepted
+        can = out.setdefault("delegation", {"eligible": False, "blockers": []})
+        can["blockers"] += [{"code": e["code"], "reason": e["message"]} for e in errors]
+        can["eligible"] = not can["blockers"]
     return out

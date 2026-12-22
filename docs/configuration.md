@@ -8,7 +8,7 @@ Your settings are plain files in the Atlas home. A new home has most of them, wi
 | `config/projects.yaml` | folders workers may use | `atlas projects set` |
 | `config/policy.yaml` | your limits | editing, then `atlas policy approve` for looser values |
 | `config/verify_profiles.yaml` | your checks | editing |
-| `config/commands.yaml` | commands that schedules may run | editing |
+| `config/commands.yaml`, `config/commands.d/*.yaml` | commands that schedules may run | editing |
 | `config/scheduler.yaml` | scheduler settings (optional) | editing |
 | `mcp/registry.yaml` | MCP servers | `atlas mcp add` |
 | `agents/`, `skills/global/` | your agents and skills | `atlas agents`, `atlas skills` |

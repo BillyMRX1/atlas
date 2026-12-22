@@ -80,4 +80,4 @@ def _name(name) -> str:
 def _run(sid: str, body: dict) -> dict:
     if body.get("confirm") is not True:
         raise AtlasError("explicit confirmation required", "confirm_required")
-    return service.run_now(sid, owner=False)
+    return service.run_now(sid, owner=False, inputs=body.get("inputs"))
