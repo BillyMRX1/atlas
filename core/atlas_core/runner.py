@@ -235,6 +235,20 @@ def _acquire_worker(paths: AtlasPaths, pid: str, prov: dict, cap: int):
     return fh, (0 if fh else None)
 
 
+def _hold_note(paths: AtlasPaths, hold: dict | None) -> str:
+    """What to do about a hold whose own job has ended. Only a hint: a hold is never released on a guess."""
+    by, resource = str((hold or {}).get("by") or ""), (hold or {}).get("resource")
+    if not JOB_RE.match(by) or not _job_file(paths, by).is_file():
+        return ""
+    status = job(paths, by).get("status")
+    if status in ACTIVE:
+        return ""
+    if any(r["resource"] == resource and r["in_use"] for r in coordination.status()):
+        return f"; job {by} has ended ({status}) and the main model is being restored, try again shortly"
+    return (f"; job {by} has ended ({status}) without removing it: check that the main model server answers, "
+            f"then run `{paths.command(f'resources release {resource}')}`")
+
+
 def _release_slot(fh) -> None:
     if fh is None:
         return
@@ -1125,7 +1139,7 @@ def start(paths: AtlasPaths, agent: str | None = None, task: str = "", cwd: str 
             # reports busy instead of a misleading endpoint-down refusal.
             resource = local_resource(prov["endpoint"])
             if resource and (hold := coordination.active_hold(resource)):
-                _refuse(paths, "resource_held", f"local model is reserved: {hold.get('reason') or 'held'}", **ctx)
+                _refuse(paths, "resource_held", f"local model is reserved: {hold.get('reason') or 'held'}{_hold_note(paths, hold)}", **ctx)
             h = resolver.probe_provider(prov)
             if not h["healthy"]:
                 _refuse(paths, "provider_unavailable", f"local endpoint {h['url']} is not healthy", **ctx)
@@ -1148,7 +1162,8 @@ def start(paths: AtlasPaths, agent: str | None = None, task: str = "", cwd: str 
         slot_fh, slot_n = _acquire_worker(paths, pid, prov, cap)
     except coordination.CoordinationError as e:
         secret_values.clear()
-        _refuse(paths, "resource_held" if e.code == "held" else "coordination_unavailable", str(e), **ctx)
+        _refuse(paths, "resource_held" if e.code == "held" else "coordination_unavailable",
+                str(e) + _hold_note(paths, getattr(e, "hold", None)), **ctx)
     if slot_fh is None:
         secret_values.clear()
         _refuse(paths, "concurrency_limit", f"all {cap} slot(s) for provider '{pid}' are busy; retry later", **ctx)

@@ -102,26 +102,25 @@ def _control(spec: dict, action: str, log, timeout: float) -> None:
 def _stop(proc: subprocess.Popen | None) -> None:
     if proc is None:
         return
-    if proc.poll() is None:
+    for number, seconds in ((signal.SIGINT, 45), (signal.SIGTERM, 10), (signal.SIGKILL, None)):
+        if proc.poll() is not None:
+            return
         try:
-            os.killpg(proc.pid, signal.SIGINT)
-            proc.wait(timeout=45)
+            os.killpg(proc.pid, number)
+        except (ProcessLookupError, PermissionError):
+            pass            # it is just ending: macOS refuses to signal a group of ended processes
+        try:
+            proc.wait(timeout=seconds)
         except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGTERM)
-            try:
-                proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                os.killpg(proc.pid, signal.SIGKILL)
-                proc.wait()
-        except ProcessLookupError:
-            proc.wait()
+            continue
 
 
 def _closed(stream, timeout: float = 0) -> bool:
     return bool(select.select([stream], [], [], timeout)[0])
 
 
-def _guard(spec: dict, parent, log, report: Callable[[dict], None]) -> bool:
+def _guard(spec: dict, parent, log, report: Callable[[dict], None],
+           cleaning: Callable[[], None] = lambda: None) -> bool:
     """Own server and hold until restoration. Parent pipe EOF means normal or
     abrupt supervisor termination; inherited slot remains held during cleanup."""
     resource = spec["resource"]
@@ -167,6 +166,7 @@ def _guard(spec: dict, parent, log, report: Callable[[dict], None]) -> bool:
     except (OSError, ValueError, subprocess.SubprocessError, coordination.CoordinationError, SwitchError) as exc:
         report({"ready": False, "error": str(exc)[:300]})
     finally:
+        cleaning()              # from here on, a signal must not interrupt the restoration
         try:
             _stop(proc)
             if switched:
@@ -227,24 +227,61 @@ class Lease:
             raise SwitchError(next(r["error"] for r in records if r.get("ready") is False))
 
 
+def _detach(slot_fd: int) -> int:
+    """Go on in a process that is no descendant of the caller. Tools that stop a command often end its whole
+    process tree, sessions included, and a guardian killed while it restores the primary model leaves its hold
+    behind. The first process stays as a stand-in, so the caller can still wait for the guardian: it ends with
+    the code that the guardian writes to the returned descriptor, or with 1 if the guardian dies."""
+    done, result = os.pipe()
+    middle = os.fork()
+    if middle:
+        os.close(result)
+        os.close(slot_fd)
+        os.waitpid(middle, 0)
+        code = os.read(done, 1)
+        os._exit(code[0] if code else 1)
+    os.close(done)
+    os.setsid()
+    if os.fork():
+        os._exit(0)
+    return result
+
+
 def main() -> int:
     # The inherited descriptor ensures the same machine-wide slot stays locked
     # if the Atlas worker supervisor is killed before the primary model is restored.
     fd, log_path = int(sys.argv[1]), Path(sys.argv[2])
     os.fstat(fd)
+    result = _detach(fd)
     spec = json.loads(sys.stdin.buffer.readline())
-    def report(data):
-        try:
-            print(json.dumps(data), flush=True)
-        except BrokenPipeError:
-            pass
-    # Terminations of the child itself should clean up too.
+    stopping = False
+
+    def cleaning():
+        nonlocal stopping
+        stopping = True
+
+    # Terminations of the child itself should clean up too, once: a repeated signal must not stop the cleanup.
     def stop(*_):
-        raise SwitchError("model switch guardian stopped")
-    signal.signal(signal.SIGTERM, stop)
-    signal.signal(signal.SIGINT, stop)
+        if not stopping:
+            cleaning()
+            raise SwitchError("model switch guardian stopped")
+    for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(number, stop)
     with log_path.open("ab", buffering=0) as log:
-        return 0 if _guard(spec, sys.stdin.buffer, log, report) else 1
+        def report(data):
+            # The caller may be gone, so the outcome also goes to the job's log.
+            line = json.dumps(data)
+            try:
+                log.write(f"atlas: {line}\n".encode())
+            except OSError:
+                pass
+            try:
+                print(line, flush=True)
+            except OSError:
+                pass
+        code = 0 if _guard(spec, sys.stdin.buffer, log, report, cleaning) else 1
+    os.write(result, bytes([code]))
+    return code
 
 
 if __name__ == "__main__":
