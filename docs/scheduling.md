@@ -78,7 +78,7 @@ work:
 
 ## Which harness and model
 
-- Every agent step lists `routes`: harness, provider and model. Atlas never uses a route that is not listed.
+- Every agent step lists `routes`: harness, provider and model. Atlas may choose among them as the mode below says, and never uses a route that is not listed. Listing several is how you allow an alternative; activating the schedule approves it.
 - Validation checks each route against `config/providers.yaml`: the provider must be known and authorized for
   delegated runs, the harness must match, the model must be registered, inside the provider's allowlist and not marked unavailable.
 - Four modes: `fixed` (exactly one route), `ordered` (try the routes in the order you list them), `local_first`

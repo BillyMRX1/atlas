@@ -4,7 +4,7 @@ Atlas is an MCP server for your coding tool, and a gate in front of other MCP se
 
 ## Atlas as a server
 
-`atlas install <harness>` sets this up. By hand, the command is `atlas-mcp --caller <harness>` over stdio. Its tools list and load agents, start and follow runs, read results, and stage changes. A change that needs the owner cannot be approved through MCP.
+`atlas install <harness>` sets this up. By hand, the command is `atlas-mcp --caller <harness> --home <your home, as an absolute path>` over stdio. Its tools list and load agents, start and follow runs, read results, and stage changes. A change that needs the owner cannot be approved through MCP.
 
 `--mode codemode` (default) offers search and a small sandboxed script runner, which keeps the tool list short. `--mode search` offers search only. `--mode direct` lists every tool.
 
@@ -42,6 +42,8 @@ permissions:
   external_destinations: ["mcp:issues"]  # this server, by name
   mcp_tools:
     - {tool: "issues.search", access: allow}
-``` Commands that would download a package when they start, such as a plain `npx some-server`, are refused: install the server first.
+```
+
+Commands that would download a package when they start, such as a plain `npx some-server`, are refused: install the server first.
 
 MCP servers are other people's programs and run with your user account. Atlas controls which tools may be called; it does not sandbox the server.

@@ -29,7 +29,7 @@ The three front doors call the same functions, so a rule holds whichever one is 
 |---|---|---|
 | Program | code, schemas, defaults, templates, starter content, web page | installing a version; never written at run time |
 | Home (`~/.atlas`) | agents, skills, configuration, history, backups | you, through staged changes |
-| Harness settings | one MCP entry, skill links, one marked text block | `atlas install`, `sync`, `uninstall` |
+| Harness settings | one MCP entry that names your home, skill links, one marked text block | `atlas install`, `sync`, `uninstall` |
 
 `paths.py` is the only module that knows this layout.
 
@@ -40,6 +40,8 @@ The three front doors call the same functions, so a rule holds whichever one is 
 - **Optional parts**, which the core commands do not load: MCP gateway, web page, scheduler, quota readings, on-demand models, device and desktop QA (experimental).
 - **Optional content**: `starter/`. Never installed by itself.
 - **Your home**: never part of the program.
+
+What belongs where, and which interfaces are stable: [maintaining.md](maintaining.md).
 
 ## A delegated run
 
@@ -58,7 +60,7 @@ sequenceDiagram
   A-->>C: short result and a handle for the full text
 ```
 
-A failed check ends the run with a reason. There is no fallback.
+A failed check ends the run with a reason; no other provider is tried. The scheduler can go on to another route only if the approved schedule lists it.
 
 ## Main modules (`core/atlas_core/`)
 

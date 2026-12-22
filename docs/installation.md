@@ -56,13 +56,13 @@ atlas init
 atlas doctor
 ```
 
-The home is `~/.atlas`, or the folder in `ATLAS_HOME`. `init` refuses a folder that has something in it. The home and the program must be separate folders.
+The home is `~/.atlas`, or the folder in `ATLAS_HOME`, or the one you name with `atlas --home <folder> …`. See [homes.md](homes.md) for using more than one. `init` refuses a folder that has something in it. The home and the program must be separate folders.
 
 ## Environment variables
 
 | Variable | Meaning | Default |
 |---|---|---|
-| `ATLAS_HOME` | your home (an absolute path) | `~/.atlas` |
+| `ATLAS_HOME` | your home (an absolute path); `--home` wins over it | `~/.atlas` |
 | `ATLAS_RUNTIME_DIR` | managed releases (option 2) | `~/.local/share/atlas` |
 | `ATLAS_COORDINATION_DIR` | locks shared by several homes | `~/.local/state/atlas/coordination` |
 | `ATLAS_TARGET_HOME` | the user folder whose tools Atlas configures; for testing | your user folder |

@@ -32,7 +32,7 @@ printf 'from calc import add\nassert add(2, 2) == 4\nprint("calc works")\n' > ~/
 atlas projects set demo --path ~/atlas-demo --access write --reason "trying Atlas"
 ```
 
-This gives access to a folder, so Atlas shows the plan and asks you to type a short code. That works only in a terminal that you are typing in: a script or an AI tool cannot approve it. From this first approval on, access that someone adds by editing the settings file is refused.
+This gives access to a folder, so Atlas shows the plan and asks you to type a short code. Atlas takes that code only from an interactive terminal or its local web page, so a worker or a connected AI tool cannot approve through Atlas. A program that you let control your terminal could still type it: see [what an approval protects](security-model.md#what-an-approval-protects). From this first approval on, access that someone adds by editing the settings file is refused.
 
 ## 4. Run a check in the sandbox
 
@@ -72,5 +72,5 @@ The first command only shows what would change. The second asks you to approve. 
 ## Next
 
 - Let a worker do a task on its own: [providers.md](providers.md)
-- Write your own agent: [agents.md](agents.md)
+- Build your own agent, skill, check and schedule: [customization.md](customization.md)
 - Undo everything here: [uninstalling.md](uninstalling.md)

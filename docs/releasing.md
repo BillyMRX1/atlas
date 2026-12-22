@@ -5,11 +5,14 @@
 3. Build from the committed files only. A build in your working folder could pick up private files:
 
    ```sh
-   rm -rf /tmp/atlas-build && mkdir /tmp/atlas-build
-   git archive HEAD | tar x -C /tmp/atlas-build
-   (cd /tmp/atlas-build && uv build)
-   shasum -a 256 /tmp/atlas-build/dist/*
+   build=$(mktemp -d)
+   git archive HEAD | tar x -C "$build"
+   (cd "$build" && uv build)
+   (cd "$build/dist" && shasum -a 256 *)
+   echo "$build/dist"
    ```
+
+   `mktemp` makes a new, empty folder, so nothing existing is deleted or reused. When you have copied the files, remove it in the same terminal with `rm -r -- "${build:?}"`.
 
 4. Install the wheel into a new environment with an empty `ATLAS_HOME`, and follow the [quickstart](quickstart.md).
 5. List the files in both archives and look for anything that does not belong.

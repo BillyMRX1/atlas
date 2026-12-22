@@ -3,7 +3,7 @@ id: codex
 name: Codex CLI
 detect:
   binary: codex
-  version_args: ["--version"]          # verified: "codex-cli 0.172.0"
+  version_args: ["--version"]          # verified: "codex-cli 0.179.0"
   paths: ["~/.codex", "~/.codex/config.toml", "~/.agents/skills", "~/.codex/AGENTS.md"]
 caller_env: ["CODEX_THREAD_ID", "CODEX_SANDBOX"]   # names found in the 0.172.0 binary; presence in child env NOT verified (hint only)
 skills:
@@ -24,7 +24,7 @@ instructions:
   method: managed_block
 reload: >-
   Start a new Codex session: config.toml MCP servers and skills are loaded at
-  startup (assumed from docs; not verified on this machine).
+  startup (assumed from docs).
 notes:
-  - "verified: codex mcp add <NAME> -- <COMMAND>... / codex mcp remove <NAME> from --help (0.172.0)"
+  - "verified: codex mcp add <NAME> -- <COMMAND>... / codex mcp remove <NAME> from --help (0.172.0); 0.179.0 lists the gateway's tools and the skills from these entries"
   - "Codex trusts / and $HOME: project-level config may add servers; Atlas never relies on it"

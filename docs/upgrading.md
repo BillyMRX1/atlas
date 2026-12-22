@@ -13,7 +13,7 @@ atlas sync --dry-run
 atlas sync --apply
 ```
 
-The last two show and repair harness entries. That is needed when the program's folder changed, for example with another Python version. To go back, install the earlier wheel the same way.
+The last two show and repair harness entries. That is needed when the program's folder or the form of the entries changed; `atlas doctor` then says that an entry is out of date. With [several homes](homes.md), run them for each home that a tool is connected to. To go back, install the earlier wheel the same way.
 
 ## Managed releases
 

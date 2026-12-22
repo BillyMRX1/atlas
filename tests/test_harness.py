@@ -599,6 +599,8 @@ def test_an_older_registration_without_a_home_is_updated_by_sync(env, monkeypatc
         plan = harness.plan_install(env, ALL)
         changes.apply(env, plan["id"], channel="cli-tty")
     assert "--home" not in _registered(env.home)["claude"]
+    said = [i for h in harness.doctor(env) for i in h.get("issues", []) if "out of date" in i["message"]]
+    assert said and all(f"--home {shlex.quote(str(env.root))} sync" in i["fix"] for i in said)
     plan = harness.plan_sync(env)
     changes.apply(env, plan["id"], channel="cli-tty")
     assert all(argv[-2:] == ["--home", str(env.root)] for argv in _registered(env.home).values())

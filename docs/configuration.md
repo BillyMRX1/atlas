@@ -13,7 +13,7 @@ Your settings are plain files in the Atlas home. A new home has most of them, wi
 | `mcp/registry.yaml` | MCP servers | `atlas mcp add` |
 | `agents/`, `skills/global/` | your agents and skills | `atlas agents`, `atlas skills` |
 
-Shipped facts and limits are in the program's `defaults/` folder. Your files add to them. `atlas doctor --system` reports a file it cannot read. Complete samples: [`examples/`](../examples/).
+Shipped facts and limits are in the program's `defaults/` folder. Your files add to them. `atlas doctor --system` reports a file it cannot read. Complete samples: [`examples/`](../examples/). A guided tour: [customization.md](customization.md).
 
 ## Projects
 

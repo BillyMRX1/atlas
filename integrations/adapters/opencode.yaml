@@ -15,7 +15,7 @@ mcp:
   supported: true
   method: json_merge
   config_path: ~/.config/opencode/opencode.json
-  json_key: mcp                        # entry {type: local, command: [cmd, ...args], enabled: true} (docs; not verified locally)
+  json_key: mcp                        # entry {type: local, command: [cmd, ...args], enabled: true} (2.2.5 connects with it)
 instructions:
   supported: true
   path: ~/.config/opencode/AGENTS.md
@@ -23,5 +23,5 @@ instructions:
 reload: >-
   Restart OpenCode; a running OpenCode service may cache configuration (not verified).
 notes:
-  - "status: candidate (entry shape from upstream docs, not verified against 2.2.5)"
+  - "verified: 2.2.5 connects to the gateway from this entry; skills not checked"
   - "opencode.jsonc (comments) is not merged: Atlas reports a conflict instead"

@@ -46,7 +46,7 @@ def test_doctor_explains_a_missing_home(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("ATLAS_HOME", str(tmp_path / "none"))
     with pytest.raises(SystemExit) as e:
         cli.main(["doctor"])
-    assert e.value.code == 4 and "atlas init" in capsys.readouterr().out
+    assert e.value.code == 4 and f"atlas --home {tmp_path / 'none'} init" in capsys.readouterr().out
     assert not (tmp_path / "none").exists()
 
 
