@@ -302,3 +302,12 @@ def test_the_longest_place_wins_and_a_shared_beginning_is_no_place(tmp_path):
     assert box.argv[-2:] == [str(area / "q" / "x"), str(area / "p" / "builds")]
     said = json.loads((area / "box.json").read_text(encoding="utf-8"))
     assert said["write"] == [str(area / "q")] and set(said["data"]) == {str(area / "p"), str(area / "q")}          # .../bu covers neither
+
+
+def test_an_environment_in_the_copy_names_the_python_in_the_area(tmp_path):
+    from atlas_core import vsandbox
+    (tmp_path / "p/.venv").mkdir(parents=True)
+    cfg = tmp_path / "p/.venv/pyvenv.cfg"
+    cfg.write_text("home = /tools/python\ninclude-system-site-packages = false\nexecutable = /tools/python/python.exe\n")
+    vsandbox._venvs(tmp_path / "p", {"/tools/python": "/area/box/0/python"})
+    assert cfg.read_text() == "home = /area/box/0/python\ninclude-system-site-packages = false\nexecutable = /area/box/0/python/python.exe\n"

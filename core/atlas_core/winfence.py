@@ -48,6 +48,14 @@ def _covers(text: str, roots) -> bool:
     return any(text == root or text.startswith(root + "\\") or text.startswith(root + "/") for root in roots)
 
 
+def inside(places: dict[str, str], text: str) -> str:
+    """A path as the program finds it in the area: the longest of the places that it is or lies in is replaced, once."""
+    for seen in sorted(places, key=len, reverse=True):
+        if _covers(text, [seen]):
+            return places[seen] + text[len(seen):]
+    return text
+
+
 def _link_free(p: Path) -> None:
     """Refuse a path that is a link or junction, or lies behind one at any part: no link is ever followed."""
     for part in (p, *p.parents):
@@ -188,33 +196,22 @@ def _boxed(fence: Fence, target: list[str], env: dict[str, str], area: Path, box
         read_list.insert(0, str(box / "port"))
         inside_port = inside_port if inside_port is not None else free_port()
 
-    # 8. translate a text the program sees: one of the places, longest first, replaces its key
-    order = sorted(places, key=len, reverse=True)
-
-    def inside(text: str) -> str:
-        for seen in order:
-            value = places[seen]
-            probe, head = (text.casefold(), seen.casefold()) if platforms.WINDOWS else (text, seen)
-            if probe == head or probe.startswith(head + "\\") or probe.startswith(head + "/"):
-                return value + text[len(seen):]
-        return text
-
     # 7. programs may only run from the folders that no program folder covers
     data: list[str] = []
     if fence.programs is not None:
-        program_places = [inside(str(p)) for p in fence.programs]
+        program_places = [inside(places, str(p)) for p in fence.programs]
         for folder in dict.fromkeys(read_list + write_list):
             if not _covers(folder, program_places):
                 data.append(folder)
 
-    boxed_target = [inside(t) for t in target]
+    boxed_target = [inside(places, t) for t in target]
     boxed_env: dict[str, str] = {}
     for name, value in env.items():
         if os.pathsep in value:
-            boxed_env[name] = os.pathsep.join(inside(part) for part in value.split(os.pathsep))
+            boxed_env[name] = os.pathsep.join(inside(places, part) for part in value.split(os.pathsep))
         else:
-            boxed_env[name] = inside(value)
-    boxed_cwd = inside(str(fence.cwd))
+            boxed_env[name] = inside(places, value)
+    boxed_cwd = inside(places, str(fence.cwd))
     if not _covers(boxed_cwd, read_list + write_list):
         raise SandboxUnavailable(f"the cwd does not lie in a folder that may be read: {boxed_cwd}")
 

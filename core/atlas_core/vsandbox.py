@@ -37,13 +37,13 @@ from .owned import Keeper, Marked as _Members, SandboxUnavailable, new_mark
 from .errors import fail
 from .fence import Fence
 from .paths import canonical, is_within, opened_path
-from . import bubble, owned, platforms, staging
+from . import bubble, owned, platforms, staging, winfence
 from .platforms import is_link
 
 SANDBOX_EXEC = platforms.SANDBOX_EXEC
 BROKERS = ("unity_licensing",)
 MACOS = platforms.NAME == "macos"
-RUN_TMP = "/private/tmp" if MACOS else "/tmp"          # short on purpose: tools put Unix sockets here, whose paths are limited to 104 bytes
+RUN_TMP = tempfile.gettempdir() if platforms.WINDOWS else ("/private/tmp" if MACOS else "/tmp")          # short on purpose: tools put Unix sockets here, whose paths are limited to 104 bytes
 METAL_COMPILER = "com.apple.MTLCompilerService"
 UNITY_TEAM = "9QW8UQUTAA"
 NETWORKS = ("none", "ports", "loopback", "outbound")
@@ -216,7 +216,10 @@ def _roots(entries: list, tmp_ok: bool = False) -> list[Path]:
             if not found:
                 raise SandboxUnavailable(f"toolchain '{e.get('which')}' is not installed")
             p = canonical(found)
-            for _ in range(int(e.get("up", 0))):
+            up = int(e.get("up", 0))
+            if platforms.WINDOWS and up > 0 and p.parent.name not in ("bin", "Scripts"):
+                up -= 1                              # python.exe lies directly in its folder there
+            for _ in range(up):
                 p = p.parent
         else:
             p = canonical(_expand(e))
@@ -366,27 +369,47 @@ def _environment(cap: dict, scratch: Path) -> dict[str, str]:
         for r in _roots([entry]):
             sub = [entry["bin"]] if isinstance(entry, dict) and entry.get("bin") else []
             bins += [str(b) for b in (*(r / x for x in sub), r / "bin", r) if b.is_dir()]
-    env = {"PATH": ":".join(dict.fromkeys([*bins, "/usr/bin", "/bin", "/usr/sbin", "/sbin"])), "HOME": str(scratch / "home"),
-           "TMPDIR": str(scratch / "tmp"), "LANG": "en_US.UTF-8", "USER": "atlas-verify", "LOGNAME": "atlas-verify"}
+    if platforms.WINDOWS:
+        root = os.environ.get("SystemRoot")
+        system = [f"{root}\\System32", root] if root else []
+        env = {"PATH": os.pathsep.join(dict.fromkeys([*bins, *system])), "HOME": str(scratch / "home"),
+               "TMPDIR": str(scratch / "tmp"), "USERPROFILE": str(scratch / "home"), "TEMP": str(scratch / "tmp"),
+               "TMP": str(scratch / "tmp"), "LANG": "en_US.UTF-8", "USER": "atlas-verify", "LOGNAME": "atlas-verify"}
+        env.update({k: os.environ[k] for k in ("SystemRoot", "ComSpec", "PATHEXT") if os.environ.get(k)})
+    else:
+        env = {"PATH": os.pathsep.join(dict.fromkeys([*bins, "/usr/bin", "/bin", "/usr/sbin", "/sbin"])), "HOME": str(scratch / "home"),
+               "TMPDIR": str(scratch / "tmp"), "LANG": "en_US.UTF-8", "USER": "atlas-verify", "LOGNAME": "atlas-verify"}
     for k, v in cap["env"].items():
         env[k] = str(_roots([v])[0]) if isinstance(v, dict) else _expand(str(v))
     return env
 
 
+def _may_run(cap: dict, name: str) -> bool:
+    """Whether the profile allows this program name. On Windows a name is compared without its ending .exe and
+    without letter case, because that is how the system finds it."""
+    if not platforms.WINDOWS:
+        return name in cap["executables"]
+    def bare(x: str) -> str:
+        x = x.casefold()
+        return x[:-4] if x.endswith(".exe") else x
+    return bare(name) in {bare(x) for x in cap["executables"]}
+
+
 def _resolve_argv0(cap: dict, argv0: str, cwd: Path, project: Path, env: dict) -> str:
     name = os.path.basename(argv0)
-    if "/" in argv0:
+    if "/" in argv0 or (platforms.WINDOWS and "\\" in argv0):
         path = canonical(cwd / argv0)
         literal = Path(os.path.normpath(cwd / argv0))
         if is_within(literal, project):
             if not cap["project_executables"]:
                 raise SandboxUnavailable(f"'{name}' is a project file and this sandbox does not run project executables")
             return str(literal)                   # keep a venv's own path; the kernel decides what it may reach
-        if name not in cap["executables"] or not any(is_within(path, r) for r in (Path("/usr"), Path("/bin"), *_roots(cap["toolchains"]))):
+        allowed = () if platforms.WINDOWS else (Path("/usr"), Path("/bin"))      # Windows has no /usr and /bin folders
+        if not _may_run(cap, name) or not any(is_within(path, r) for r in (*allowed, *_roots(cap["toolchains"]))):
             raise SandboxUnavailable(f"'{argv0}' is not an executable this sandbox allows")
         # an environment outside the project finds its packages by the path it was started with; the kernel checks both
         return str(literal) if any(is_within(literal, r) for r in _roots(cap["toolchains"])) else str(path)
-    if name not in cap["executables"]:
+    if not _may_run(cap, name):
         raise SandboxUnavailable(f"'{name}' is not an executable this sandbox allows ({cap['executables']})")
     found = shutil.which(name, path=env["PATH"])
     if not found:
@@ -429,9 +452,14 @@ def _staged_writes(cap: dict, project: Path, inside: dict | None, area: Path) ->
     return staged
 
 
-def _fenced(cap: dict, project: Path, where: Path, scratch: Path, evidence: Path, token: str, inside: dict | None,
-            staged: list) -> Fence:
-    """The same capability profile as a Fence, for the Linux sandbox. Every key bubblewrap cannot keep is a refusal."""
+def _in_area() -> bool:
+    """Whether this run goes through the Windows fence (`winfence`), whose launcher gives rights only inside one
+    folder, the area, so everything the check may see is staged into it first."""
+    return platforms.WINDOWS or platforms.sandbox()["mechanism"] == "AppContainer"
+
+
+def _cannot(cap: dict) -> None:
+    """Every capability this sandbox cannot keep is a refusal, named. Both fences ask before they build anything."""
     denied = []
     if cap["network"] in ("loopback", "outbound"):
         denied.append("network")
@@ -440,15 +468,102 @@ def _fenced(cap: dict, project: Path, where: Path, scratch: Path, evidence: Path
             denied.append(key)
     if denied:
         raise SandboxUnavailable("this system's sandbox cannot give a check: " + ", ".join(denied))
-    hidden = re.compile(SECRET_FILES)          # a name that does not say what it holds, so no filter may mask its use
-    toolchains = _roots([*cap["toolchains"], *cap["read"]])
-    closed = [canonical(x) for x in (inside or {}).get("closed", ())]
-    for root in toolchains:                    # secret files below the toolchains, before the project joins them
+
+
+def _secret_files(roots) -> list[Path]:
+    """The secret files below these roots, as they are seen from inside: a name that does not say what it holds,
+    so no filter may mask its use."""
+    hidden = re.compile(SECRET_FILES)
+    out = []
+    for root in roots:
         for dirpath, _dirs, files in os.walk(root, followlinks=False):
             for name in files:
                 q = Path(dirpath) / name
                 if hidden.search(str(q)):
-                    closed.append(q)
+                    out.append(q)
+    return out
+
+
+def _largest(*folders: Path) -> int:
+    """The size of the largest file below these folders, never through a link: how big one file of the run grew."""
+    biggest = 0
+    for folder in folders:
+        for dirpath, dirs, files in os.walk(folder, followlinks=False):
+            dirs[:] = [d for d in dirs if not is_link(Path(dirpath) / d)]
+            for name in files:
+                q = Path(dirpath) / name
+                if not is_link(q):
+                    try:
+                        biggest = max(biggest, q.lstat().st_size)
+                    except OSError:
+                        pass
+    return biggest
+
+
+def _venvs(copy: Path, places: dict[str, str]) -> None:
+    """A Python environment in the project names its Python by a path outside of it (pyvenv.cfg). In the copy the name
+    becomes the place where that Python lies in the area; without this its python.exe starts nothing."""
+    for folder in (copy, *(d for d in copy.iterdir() if d.is_dir() and not is_link(d))):
+        file = folder / "pyvenv.cfg"
+        if is_link(file) or not file.is_file():
+            continue
+        lines = file.read_text(encoding="utf-8", errors="surrogateescape").splitlines()
+        for i, line in enumerate(lines):
+            key, sep, value = line.partition("=")
+            if sep and key.strip() in ("home", "executable", "base-prefix", "base-exec-prefix", "base-executable"):
+                lines[i] = f"{key.strip()} = {winfence.inside(places, value.strip())}"
+        file.write_text("\n".join(lines) + "\n", encoding="utf-8", errors="surrogateescape")
+
+
+def _area(cap: dict, project: Path, where: Path, evidence: Path, token: str, inside: dict | None,
+          area: Path) -> tuple[Fence, Path, list]:
+    """The same capability profile as a Fence for the Windows launcher, which gives rights only inside one folder:
+    everything the check may see is staged into the empty private `area` first. Returns the fence, the scratch
+    folder and the pairs (manifest, only) that `staging.apply` brings back after the run."""
+    _cannot(cap)
+    writes = [(_project_write(project, rel), area / "p" / rel) for rel in cap["project_writes"]]      # an invalid rel refuses before anything is copied
+    scratch = area / "s"
+    scratch.mkdir()
+    for d in ("home", "tmp"):
+        (scratch / d).mkdir()
+    closed = [canonical(x) for x in (inside or {}).get("closed", ())]
+    read_only = [canonical(x) for x in (inside or {}).get("read_only", ())]
+    staging.make(project, area / "p", area / "p.json", closed=closed, read_only=read_only)
+    staging.make(evidence, area / "e", area / "e.json")
+    for folder, _place in writes:                    # the declared write folders exist in the copy, never through a link
+        cur = area / "p"
+        for part in folder.relative_to(project).parts:
+            cur = cur / part
+            if os.path.lexists(cur):
+                if is_link(cur) or not cur.is_dir():
+                    raise SandboxUnavailable(f"project write folder '{folder.relative_to(project)}' passes through {cur}, which is not a real folder")
+            else:
+                os.mkdir(cur)
+    toolchains = _roots([*cap["toolchains"], *cap["read"]])
+    shown = {project: area / "p", evidence: area / "e"}
+    writable = {evidence}
+    for folder, place in writes:
+        shown[folder] = place                        # the check writes on the copy, at the place of the folder
+        writable.add(folder)
+    if cap["workspace"] == "copy":
+        writable.add(project)
+    programs = None if cap["project_executables"] else (*_roots(cap["toolchains"]), scratch)
+    fence = Fence(mark=token, cwd=where, read=tuple(toolchains), write=(scratch,), shown_as=shown,
+                  writable_views=frozenset(writable), closed=tuple([*closed, *_secret_files(toolchains)]),
+                  read_only=tuple(read_only), programs=programs)
+    pairs = [(area / "e.json", None)]
+    if cap["project_writes"] or cap["workspace"] == "copy":
+        pairs.append((area / "p.json", None if cap["workspace"] == "copy" else cap["project_writes"]))
+    return fence, scratch, pairs
+
+
+def _fenced(cap: dict, project: Path, where: Path, scratch: Path, evidence: Path, token: str, inside: dict | None,
+            staged: list) -> Fence:
+    """The same capability profile as a Fence, for the Linux sandbox. Every key bubblewrap cannot keep is a refusal."""
+    _cannot(cap)
+    toolchains = _roots([*cap["toolchains"], *cap["read"]])
+    closed = [canonical(x) for x in (inside or {}).get("closed", ())]
+    closed += _secret_files(toolchains)          # secret files below the toolchains, before the project joins them
     read = [x for x in toolchains if not is_within(x, Path("/usr"))]
     if cap["workspace"] != "copy":
         read.append(project)
@@ -528,38 +643,53 @@ def _run(argv: list[str], *, cap: dict, project_root: str, evidence_dir: Path, c
         raise SandboxUnavailable(f"working folder {where} is outside the project")
     lim = cap["limits"]
     limit_s = min(float(timeout or lim["timeout_s"]), float(lim["timeout_s"]))
-    scratch = Path(tempfile.mkdtemp(prefix="av-", dir=RUN_TMP)).resolve()
-    area = staged = None
+    scratch = area = staged = pairs = None
     try:
-        for d in ("home", "tmp"):
-            (scratch / d).mkdir()
-        env = _environment(cap, scratch)
         token = new_mark("verify")
         members = _Members(token)
         fence = None
-        if platforms.sandbox()["mechanism"] == "bubblewrap":
-            if cap["workspace"] != "copy" and cap["project_writes"]:
-                area = Path(tempfile.mkdtemp(prefix="avs-", dir=RUN_TMP))
-                staged = _staged_writes(cap, project, inside, area)
-            fence = _fenced(cap, project, where, scratch, evidence, token, inside, staged or [])
+        if _in_area():                      # Windows: one area holds everything the check may see, staged into it first
+            area = Path(tempfile.mkdtemp(prefix="av-", dir=RUN_TMP)).resolve()
+            fence, scratch, pairs = _area(cap, project, where, evidence, token, inside, area)
         else:
-            sbpl, params = build_profile(cap, project, scratch, evidence, token, inside)
+            scratch = Path(tempfile.mkdtemp(prefix="av-", dir=RUN_TMP)).resolve()
+            for d in ("home", "tmp"):
+                (scratch / d).mkdir()
+            if platforms.sandbox()["mechanism"] == "bubblewrap":
+                if cap["workspace"] != "copy" and cap["project_writes"]:
+                    area = Path(tempfile.mkdtemp(prefix="avs-", dir=RUN_TMP))
+                    staged = _staged_writes(cap, project, inside, area)
+                fence = _fenced(cap, project, where, scratch, evidence, token, inside, staged or [])
+            else:
+                sbpl, params = build_profile(cap, project, scratch, evidence, token, inside)
+        env = _environment(cap, scratch)
         if argv[0] in cap["launchers"]:          # start a tool directly when its own wrapper would write to the SDK
             argv = [re.sub(r"\{([A-Z_]+)\}", lambda m: env[m.group(1)], a) for a in cap["launchers"][argv[0]]] + list(argv[1:])
         target = [_resolve_argv0(cap, argv[0], where, project, env), *(a.replace("{scratch}", str(scratch)) for a in argv[1:])]
-        if fence is not None:
-            cmd = bubble.command(fence, target)
+        box = None
+        if pairs is not None:
+            box = winfence.prepare(fence, target, env, area, memory_mb=lim["memory_mb"], cpu_s=lim["cpu_s"])
+            _venvs(area / "p", box.places)
+            cmd, place = box.argv, box.cwd
+        elif fence is not None:
+            cmd, place = bubble.command(fence, target), str(where)
         else:
             cmd = [SANDBOX_EXEC, "-p", sbpl]
             for i, v in enumerate(params):
                 cmd += ["-D", f"P{i}={v}"]
             cmd += target
+            place = str(where)
         stopped = None
         with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
             keeper = Keeper(mark=token)          # ends the run if this process is killed
-            proc = subprocess.Popen(cmd, cwd=str(where), env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                    start_new_session=True, close_fds=True, preexec_fn=_limits(lim))
+            if box is not None:
+                proc = subprocess.Popen(cmd, cwd=place, env=box.env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                        close_fds=True, **platforms.apart())
+            else:
+                proc = subprocess.Popen(cmd, cwd=place, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                        start_new_session=True, close_fds=True, preexec_fn=_limits(lim))
             deadline = time.monotonic() + limit_s
+            size_seen = 0.0
             try:
                 while proc.poll() is None:
                     rss_kb = members.rss_kb()
@@ -569,6 +699,10 @@ def _run(argv: list[str], *, cap: dict, project_root: str, evidence_dir: Path, c
                         stopped = "memory"
                     elif os.fstat(out.fileno()).st_size + os.fstat(err.fileno()).st_size > lim["output_mb"] << 20:
                         stopped = "output"
+                    elif pairs is not None and time.monotonic() >= size_seen:
+                        size_seen = time.monotonic() + 2
+                        if _largest(area / "s", area / "e", area / "p") > lim["file_mb"] << 20:
+                            stopped = "output"
                     if stopped:
                         break
                     try:
@@ -577,8 +711,13 @@ def _run(argv: list[str], *, cap: dict, project_root: str, evidence_dir: Path, c
                         pass
             finally:
                 ended = proc.poll() is not None
+                if pairs is not None and not ended:
+                    owned.kill_group(proc.pid, reap=proc.poll, mark=token)      # the job ends everything of the run
+                elif pairs is not None:
+                    with contextlib.suppress(subprocess.TimeoutExpired):
+                        proc.wait(timeout=10)                 # the program ended by itself: the launcher has its time to end
                 leftovers, gone = members.kill()
-                if not ended:
+                if not ended and pairs is None:
                     try:
                         proc.kill()          # sandbox-exec itself, if it had not applied the profile yet
                     except ProcessLookupError:
@@ -595,6 +734,11 @@ def _run(argv: list[str], *, cap: dict, project_root: str, evidence_dir: Path, c
                 texts.append(f.read(lim["output_mb"] << 20).decode("utf-8", "replace"))
         if fence is not None and fence.programs is not None and rc == 126 and texts[1].startswith("onlyrun: cannot limit programs"):
             raise SandboxUnavailable(texts[1].splitlines()[0])          # the limit itself failed: never report the run as a check
+        if pairs is not None and rc == 126 and texts[1].startswith("cage: cannot confine"):
+            raise SandboxUnavailable(texts[1].splitlines()[0])          # the launcher could not confine: never report the run as a check
+        if pairs is not None and gone:
+            for manifest, only in (pairs if stopped is None else pairs[:1]):
+                staging.apply(manifest, only=only)      # a stopped run brings back only the evidence; conflicts are ignored, apply never overwrites
         if staged and gone and stopped is None:
             for _folder, _copy, manifest, _made in staged:
                 staging.apply(manifest)          # conflicts are ignored for these folders: they hold build results, and apply never overwrites
@@ -606,8 +750,9 @@ def _run(argv: list[str], *, cap: dict, project_root: str, evidence_dir: Path, c
             with contextlib.suppress(OSError):
                 os.rmdir(q)                  # folders that did not exist before the run and are still empty
         if area is not None:
-            remove_tree(area)
-        remove_tree(scratch)
+            remove_tree(area)                 # on Windows the scratch and both copies lie inside it
+        if scratch is not None and not (area is not None and is_within(scratch, area)):
+            remove_tree(scratch)
 
 
 def safe_write(folder: Path, name: str, text: str) -> Path:
