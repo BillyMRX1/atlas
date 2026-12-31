@@ -85,20 +85,31 @@ If it failed: say at which step and show the message. `atlas setup --plan --repo
 **Something does not work**
 
 ```text
-Atlas (https://github.com/BillyMRX1/atlas) does not work as expected on this computer: <what happened>.
-Read AI-INSTALL.md and docs/troubleshooting.md in the folder from which it was installed. Run `atlas setup --plan --json` and look for the cause. Change nothing yet: tell me what you found, what you would do, and what it would change. Do not print keys, do not edit files in ~/.atlas by hand, and do not get around a refusal.
+Atlas (https://github.com/BillyMRX1/atlas) does not work as expected on this computer: <what
+happened>.
+Read AI-INSTALL.md and docs/troubleshooting.md in the folder from which it was installed. Run `atlas
+setup --plan --json` and look for the cause. Change nothing yet: tell me what you found, what you
+would do, and what it would change. Do not print keys, do not edit files in ~/.atlas by hand, and do
+not get around a refusal.
 ```
 
 **Upgrade**
 
 ```text
-Upgrade Atlas on this computer to the newest release on https://github.com/BillyMRX1/atlas/releases, previews included.
-Get that release into a new folder and read its CHANGELOG.md, AI-INSTALL.md and docs/upgrading.md first. Tell me which version I have, which one I would get, and what changes for me. Offer to copy ~/.atlas as a backup. After my yes, install it, run `atlas setup --verify`, and tell me how to go back.
+Upgrade Atlas on this computer to the newest release on https://github.com/BillyMRX1/atlas/releases,
+previews included.
+Get that release into a new folder and read its CHANGELOG.md, AI-INSTALL.md and docs/upgrading.md
+first. Tell me which version I have, which one I would get, and what changes for me. Offer to copy
+~/.atlas as a backup. After my yes, install it, run `atlas setup --verify`, and tell me how to go
+back.
 ```
 
 **Remove**
 
 ```text
-Remove Atlas from this computer. Read docs/uninstalling.md in the folder from which it was installed.
-First show me with `atlas uninstall --dry-run` which entries it has in my AI tools; I approve their removal in a terminal. Then remove the program. Keep ~/.atlas, my agents and settings, unless I say otherwise. At the end, list what is left.
+Remove Atlas from this computer. Read docs/uninstalling.md in the folder from which it was
+installed.
+First show me with `atlas uninstall --dry-run` which entries it has in my AI tools; I approve their
+removal in a terminal. Then remove the program. Keep ~/.atlas, my agents and settings, unless I say
+otherwise. At the end, list what is left.
 ```
