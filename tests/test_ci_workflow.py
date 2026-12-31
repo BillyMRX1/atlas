@@ -7,11 +7,11 @@ from pathlib import Path
 import yaml
 
 REPO = Path(__file__).resolve().parents[1]
-FLOW = yaml.safe_load((REPO / ".github/workflows/tests.yml").read_text(encoding="utf-8"))
+FLOWS = {f.name: yaml.safe_load(f.read_text(encoding="utf-8")) for f in (REPO / ".github/workflows").glob("*.yml")}
 
 
 def test_the_sandbox_jobs():
-    job = FLOW["jobs"]["sandbox"]
+    job = FLOWS["sandboxes.yml"]["jobs"]["sandbox"]
     assert set(job["strategy"]["matrix"]["os"]) == {"ubuntu-latest", "windows-latest"} and job["strategy"]["fail-fast"] is False and job["timeout-minutes"] <= 45
     text = " ".join(str(s.get("run", "")) for s in job["steps"])
     started = re.findall(r"tests/test_[\w*]+\.py", text)
@@ -36,8 +36,10 @@ def test_every_real_trial_is_required():
                 assert f"tests/{file}::{name}" in lists[system]["required"], name
 
 
-def test_the_workflow_stays_read_only():
-    assert FLOW["permissions"] == {"contents": "read"} and "secrets." not in (REPO / ".github/workflows/tests.yml").read_text(encoding="utf-8")
-    for job in FLOW["jobs"].values():
-        for s in job["steps"]:
-            assert "uses" not in s or len(s["uses"].split("@")[1]) == 40
+def test_the_workflows_stay_read_only():
+    assert set(FLOWS) == {"tests.yml", "sandboxes.yml"}
+    for name, flow in FLOWS.items():
+        assert flow["permissions"] == {"contents": "read"} and "secrets." not in (REPO / ".github/workflows" / name).read_text(encoding="utf-8")
+        for job in flow["jobs"].values():
+            for s in job["steps"]:
+                assert "uses" not in s or len(s["uses"].split("@")[1]) == 40
