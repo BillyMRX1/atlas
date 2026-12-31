@@ -438,8 +438,8 @@ def _supervise(paths: AtlasPaths, spec: dict, slot_fh=None, project_lock: list |
             proc = subprocess.Popen(spec["argv"], cwd=spec["cwd"], env=spec["env"],
                                     stdin=subprocess.PIPE if spec.get("stdin") is not None else subprocess.DEVNULL,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                    start_new_session=True, close_fds=True,
-                                    pass_fds=lock_fds)      # the project stays locked while the worker can write
+                                    close_fds=True,
+                                    **platforms.passed(lock_fds), **platforms.apart())      # the project stays locked while the worker can write
         except OSError as e:
             sweep()
             return finish(rc=None, stdout="", stderr=f"spawn failed: {e.__class__.__name__}",
@@ -467,16 +467,16 @@ def _supervise(paths: AtlasPaths, spec: dict, slot_fh=None, project_lock: list |
             t.start()
         # a cancel may have been requested before the pid was recorded
         if (read_json(_job_file(paths, job_id), {}) or {}).get("cancel_requested"):
-            owned.kill_group(proc.pid, reap=proc.poll)
+            owned.kill_group(proc.pid, reap=proc.poll, mark=spec.get("mark"))
         try:
             rc = proc.wait(timeout=max(0.01, spec["timeout"] - (time.monotonic()-t0)) if lease else spec["timeout"])
         except subprocess.TimeoutExpired:
             timed_out = True
-            owned.kill_group(proc.pid, reap=proc.poll)
+            owned.kill_group(proc.pid, reap=proc.poll, mark=spec.get("mark"))
             rc = proc.wait()
         # sweep: leftover members of the (Atlas-owned) group, e.g. backgrounded grandchildren
         if owned.group_alive(proc.pid):
-            owned.signal_group(proc.pid, signal.SIGKILL)
+            owned.signal_group(proc.pid, owned.KILL)
         sweep()
         for t in threads:
             t.join(timeout=5)
@@ -484,7 +484,7 @@ def _supervise(paths: AtlasPaths, spec: dict, slot_fh=None, project_lock: list |
                        duration=time.monotonic() - t0, output={**out.report(), **({"still_open": True} if threads[0].is_alive() else {})})
     except BaseException as e:            # never leave a worker running unwatched, or a job that claims to be active
         if proc is not None and proc.poll() is None:
-            owned.kill_group(proc.pid, reap=proc.poll)
+            owned.kill_group(proc.pid, reap=proc.poll, mark=spec.get("mark"))
         sweep()
         _close_job(paths, job_id, "failed", "supervisor_error", f"supervision failed: {e.__class__.__name__}")
         raise
@@ -1095,6 +1095,25 @@ def start(paths: AtlasPaths, agent: str | None = None, task: str = "", cwd: str 
         secret_values.clear()
 
 
+def _take_again(paths_: list[str]) -> list | None:
+    """The locks of the run again, by name: a Windows lock belongs to the process that took it, so a child cannot
+    inherit it. Each path is opened and its lock taken, again every 0.05 seconds for at most 10 seconds; None when
+    one is still taken meanwhile."""
+    end, out = time.monotonic() + 10, []
+    for path in paths_:
+        fh = open(path, "a+")
+        while True:
+            try:
+                platforms.lock(fh, blocking=False)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    return None
+                time.sleep(0.05)
+        out.append(fh)
+    return out
+
+
 def _spawn_supervisor(paths: AtlasPaths, spec: dict, slot_fh, project_lock: list) -> None:
     job_id = spec["job_id"]
     env = {k: os.environ[k] for k in ENV_KEEP if k in os.environ}
@@ -1107,12 +1126,20 @@ def _spawn_supervisor(paths: AtlasPaths, spec: dict, slot_fh, project_lock: list
     try:
         sup = subprocess.Popen([owned.python(), "-P", "-m", "atlas_core.runner", "--supervise", job_id],      # -P: nothing is imported from the working folder
                                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=err, env=env,
-                               cwd=str(paths.root), start_new_session=True, close_fds=True,
-                               pass_fds=(slot_fh.fileno(), *(fh.fileno() for fh in project_lock)))
+                               cwd=str(paths.root), close_fds=True,
+                               **platforms.passed([slot_fh.fileno(), *(fh.fileno() for fh in project_lock)]),
+                               **platforms.apart())
     finally:
         err.close()
     _update_job(paths, job_id, supervisor_pid=sup.pid, supervisor_start_time=owned.process_started(sup.pid))
-    payload = json.dumps({**spec, "slot_fd": slot_fh.fileno(), "lock_fds": [fh.fileno() for fh in project_lock]}).encode()
+    if platforms.WINDOWS:                     # a lock cannot be handed over: the child takes it again from the name
+        handed = {"slot_path": slot_fh.name, "lock_paths": [fh.name for fh in project_lock]}
+        slot_fh.close()
+        for fh in project_lock:
+            fh.close()
+    else:
+        handed = {"slot_fd": slot_fh.fileno(), "lock_fds": [fh.fileno() for fh in project_lock]}
+    payload = json.dumps({**spec, **handed}).encode()
     try:
         sup.stdin.write(payload)
         sup.stdin.close()
@@ -1126,6 +1153,15 @@ def _supervise_main(job_id: str) -> int:
     spec = json.loads(sys.stdin.buffer.read() or b"{}")
     if spec.get("job_id") != job_id:
         return 2
+    if platforms.WINDOWS:                     # a lock cannot be handed over: it is taken again from the name
+        slot_path, lock_paths = spec.pop("slot_path", None), spec.pop("lock_paths", [])
+        held = _take_again(([slot_path] if slot_path else []) + list(lock_paths))
+        if held is None:
+            _close_job(paths, job_id, "failed", "resource_held", "the reservation of this run was taken meanwhile")
+            return 1
+        slot_fh = held.pop(0) if slot_path else None
+        _supervise(paths, spec, slot_fh, held)
+        return 0
     fd = spec.pop("slot_fd", None)
     fh = os.fdopen(fd, "a+") if isinstance(fd, int) else None
     fds = spec.pop("lock_fds", [])
@@ -1216,7 +1252,7 @@ def cancel(paths: AtlasPaths, job_id: str) -> dict:
                             "reason": "process start time does not match the record (pid reused or not owned by "
                                       "Atlas); refusing to signal it"})
         else:
-            killed.append({"target": name, **owned.kill_group(pgid)})
+            killed.append({"target": name, **owned.kill_group(pgid, mark=rec.get("mark"))})
     if refused:
         _update_job(paths, job_id, cancel_requested=False)
         log_event(paths, "run.cancel", job=job_id, status="refused")

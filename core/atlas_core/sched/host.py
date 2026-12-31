@@ -19,7 +19,7 @@ from pathlib import Path
 
 import jsonschema
 
-from .. import config, coordination, job_states, owned, runner
+from .. import config, coordination, job_states, owned, platforms, runner
 from ..errors import AtlasError
 from ..events import log_event
 from ..fsutil import read_json, sha256_file, write_json
@@ -425,7 +425,8 @@ class Host:
         write_json(folder / "spec.json", spec)
         with open(folder / "child.err", "ab") as err:
             proc = subprocess.Popen([sys.executable, "-P", "-m", "atlas_core.sched.work", str(folder)], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=err,
-                                    env=child_env(self.paths), cwd=str(self.paths.root), start_new_session=True, close_fds=True, pass_fds=[fh.fileno() for fh in self.locks])
+                                    env=child_env(self.paths), cwd=str(self.paths.root), close_fds=True,
+                                    **platforms.passed([fh.fileno() for fh in self.locks]), **platforms.apart())
         try:
             start = next((t for t in (owned.process_started(proc.pid) or time.sleep(0.5) for _ in range(5)) if t), None)
             if start is None:                      # it could not be recognised later, so it must not begin

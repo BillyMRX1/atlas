@@ -62,7 +62,7 @@ def spawn_host(paths: AtlasPaths, xid: str, fence: int | None) -> subprocess.Pop
         os.chmod(log, 0o600)
         return subprocess.Popen([sys.executable, "-P", "-m", "atlas_core.sched.host", xid, *([str(fence)] if fence is not None else [])],
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err, env=child_env(paths), cwd=str(paths.root),
-                                start_new_session=True, close_fds=True)
+                                close_fds=True, **platforms.apart())
 
 
 class Daemon:

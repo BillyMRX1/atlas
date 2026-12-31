@@ -8,7 +8,8 @@ reported as finished. Atlas recognises the processes of a run in one of two ways
   its sandbox allows that name, and a sandbox is inherited by every child and can never be taken off. On Linux every
   run has its own process-number namespace, made by bubblewrap, whose command line carries the mark as
   `--hostname MARK`; the processes of the run are found by that namespace, and the kernel ends them all when its first
-  process ends.
+  process ends. On Windows the launcher cage.py starts every run: it holds a job object whose name is the mark, and
+  everything of the run ends when the launcher ends, and the launcher ends when the Atlas process that watches it ends.
 * Unmarked runs: programs with a sandbox of their own (the cloud harnesses), which cannot run inside another one.
   Atlas follows their children by parent process and process group while they run. This is best effort: a process that
   detaches twice within a few milliseconds is not seen, and one that cannot be proven to belong to the run is left alone.
@@ -32,11 +33,13 @@ import sys
 import time
 import weakref
 from pathlib import Path
+from types import SimpleNamespace
 
-from . import platforms
+from . import platforms, winjob
 
 GRACE = 5.0            # seconds between SIGTERM and SIGKILL for the group of a run whose watcher died
 LOOK = 1.0             # seconds between two looks at the children of an unmarked run; a new process makes it look at once
+KILL = getattr(signal, "SIGKILL", signal.SIGTERM)   # the strongest signal that exists on every system
 
 
 class SandboxUnavailable(ValueError):
@@ -77,6 +80,8 @@ def same_process(pid: int | None, start: str | None) -> bool:
 
 
 def group_alive(pgid: int) -> bool:
+    if platforms.WINDOWS:
+        return platforms.alive(pgid)
     try:
         os.killpg(pgid, 0)
         return True
@@ -88,7 +93,11 @@ def group_alive(pgid: int) -> bool:
 
 
 def signal_group(pgid: int, number: int) -> None:
-    """Signal a group that may just be ending: macOS refuses to signal a group of ended processes, and that is no failure."""
+    """Signal a group that may just be ending: macOS refuses to signal a group of ended processes, and that is no failure.
+    On Windows there is no group: the process itself is ended."""
+    if platforms.WINDOWS:
+        platforms.end_process(pgid)
+        return
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(pgid, number)
 
@@ -104,10 +113,35 @@ def stop_child(proc, steps: tuple[tuple[int, float | None], ...]) -> None:
             proc.wait(timeout=seconds)
 
 
-def kill_group(pgid: int, grace: float | None = None, reap=None) -> dict:
+def kill_group(pgid: int, grace: float | None = None, reap=None, mark: str | None = None) -> dict:
     """SIGTERM the process group, SIGKILL after the grace period. `reap` (e.g.
     Popen.poll) lets the parent reap its own child so a zombie leader does not
-    look alive."""
+    look alive. On Windows `mark` names the run's job: the job ends everything of
+    the run with the launcher, and the launcher itself by its number. On other
+    systems `mark` is ignored."""
+    if platforms.WINDOWS:
+        if not platforms.alive(pgid):
+            return {"pgid": pgid, "result": "already_gone"}
+        grace = GRACE if grace is None else grace
+        if mark:
+            deadline = time.monotonic() + grace
+            while time.monotonic() < deadline:
+                with contextlib.suppress(OSError):   # again each time: a launcher that was just starting may have made its job only now
+                    Marked(mark).kill()
+                if reap:
+                    reap()
+                if not platforms.alive(pgid):
+                    return {"pgid": pgid, "result": "terminated", "signal": "job"}
+                time.sleep(0.05)
+        platforms.end_process(pgid)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if reap:
+                reap()
+            if not platforms.alive(pgid):
+                return {"pgid": pgid, "result": "killed", "signal": "job"}
+            time.sleep(0.05)
+        return {"pgid": pgid, "result": "killed", "signal": "job"}
     grace = GRACE if grace is None else grace
     try:
         os.killpg(pgid, signal.SIGTERM)
@@ -121,7 +155,7 @@ def kill_group(pgid: int, grace: float | None = None, reap=None) -> dict:
             return {"pgid": pgid, "result": "terminated", "signal": "SIGTERM"}
         time.sleep(0.05)
     try:
-        os.killpg(pgid, signal.SIGKILL)
+        os.killpg(pgid, KILL)
     except (ProcessLookupError, PermissionError):
         return {"pgid": pgid, "result": "terminated", "signal": "SIGTERM"}
     if reap:
@@ -178,7 +212,7 @@ class _BySandbox:
         while clean < 2 and time.monotonic() < deadline:
             found = self.pids()
             clean = 0 if found else clean + 1
-            for sig in (signal.SIGSTOP, signal.SIGKILL):
+            for sig in (signal.SIGSTOP, KILL):
                 for pid in found:
                     if self.has(pid):
                         try:
@@ -315,7 +349,7 @@ class _ByNamespace:
             clean = 0 if found else clean + 1
             for pid in found:
                 try:
-                    os.kill(pid, signal.SIGKILL)
+                    os.kill(pid, KILL)
                     stopped.add(pid)
                 except (ProcessLookupError, PermissionError):
                     pass
@@ -323,7 +357,7 @@ class _ByNamespace:
         return len(stopped), clean >= 2
 
 
-Marked = _ByNamespace if platforms.NAME == "linux" else _BySandbox
+Marked = winjob.ByJob if platforms.WINDOWS else _ByNamespace if platforms.NAME == "linux" else _BySandbox
 
 
 # ---------------------------------------------------------------- unmarked runs
@@ -359,6 +393,8 @@ class Followed:
     harness itself (`harness`), which may be serving the owner's other sessions."""
 
     def __init__(self, root: int, start: str, *, harness: str | None = None, others=lambda: set()):
+        if platforms.WINDOWS:
+            raise SandboxUnavailable("this system cannot follow a program that brings its own sandbox")
         self.root, self.harness, self.others = root, harness, others
         self.seen: dict[int, str] = {root: start}
         self.spared: set[int] = set()
@@ -400,7 +436,7 @@ class Followed:
                 self.spared.add(p)
             found = {p: s for p, s in found.items() if p not in self.spared}
             clean = 0 if found else clean + 1
-            for sig in (signal.SIGSTOP, signal.SIGKILL):
+            for sig in (signal.SIGSTOP, KILL):
                 now = _table()
                 for p, s in found.items():
                     if p in now and now[p][2] == s:
@@ -418,6 +454,8 @@ class Followed:
 def python() -> str:
     """The interpreter of this Atlas. A program that embeds Atlas may use another one than an installed release."""
     release = Path(__file__).resolve().parents[2]
+    if platforms.WINDOWS:
+        return str(release / ".venv" / "Scripts" / "python.exe") if (release / "RELEASE.json").is_file() else sys.executable
     return str(release / ".venv" / "bin" / "python") if (release / "RELEASE.json").is_file() else sys.executable
 
 
@@ -467,6 +505,35 @@ class Keeper:
             self.proc.kill()
             self.proc.wait()
         self.proc.stdout.close()
+
+
+class _JobKeeper:
+    """The keeper of a Windows run: the launcher cage.py holds the run's job object, so no second process is needed.
+    The mark names that job; ending it ends everything of the run."""
+
+    def __init__(self, *, mark: str | None = None, harness: str | None = None, jobs: Path | None = None, job: str | None = None, fds=()):
+        if mark is None:
+            raise SandboxUnavailable("this system cannot follow a program that brings its own sandbox")
+        self.mark = mark
+        self.proc = SimpleNamespace(pid=os.getpid())
+
+    def watch(self, pid: int, start: str | None) -> None:
+        """Nothing to watch: the job holds every process of the run."""
+
+    def end(self, seconds: float = 20.0) -> dict:
+        """End the run through its job object and say what was done."""
+        try:
+            n, gone = Marked(self.mark).kill(seconds)
+        except OSError:
+            return {"ended": 0, "gone": False, "spared": 0, "unknown": False}
+        return {"ended": n, "gone": gone, "spared": 0, "unknown": False}
+
+    def dismiss(self) -> None:
+        """Nothing to dismiss: no separate keeper process exists."""
+
+
+if platforms.WINDOWS:
+    Keeper = _JobKeeper     # the launcher watches
 
 
 def end_group(pid: int, start: str | None, grace: float = GRACE) -> None:

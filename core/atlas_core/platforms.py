@@ -201,6 +201,7 @@ def _kernel32():
     k.OpenProcess.restype, k.OpenProcess.argtypes = wintypes.HANDLE, [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     k.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
     k.CloseHandle.argtypes = [wintypes.HANDLE]
+    k.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
     return k
 
 
@@ -235,10 +236,12 @@ def started(pid: int) -> str | None:
         import ctypes
         from ctypes import wintypes
         k = _kernel32()
-        h = k.OpenProcess(0x1000, False, pid)                      # PROCESS_QUERY_LIMITED_INFORMATION
+        h = k.OpenProcess(0x1000 | 0x00100000, False, pid)         # PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE
         if not h:
             return None
         try:
+            if k.WaitForSingleObject(h, 0) == 0:                   # it has ended, though its number still answers
+                return None
             times = [wintypes.FILETIME() for _ in range(4)]
             k.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
             if not k.GetProcessTimes(h, *map(ctypes.byref, times)):
@@ -257,6 +260,30 @@ def started(pid: int) -> str | None:
     except (OSError, subprocess.SubprocessError):
         return None
     return " ".join(r.stdout.split()) or None
+
+
+def end_process(pid: int) -> bool:
+    """TerminateProcess by number; True when it was told to end. Windows only; elsewhere it refuses."""
+    if not WINDOWS:
+        raise NotImplementedError
+    k = _kernel32()
+    h = k.OpenProcess(0x0001, False, pid)                          # PROCESS_TERMINATE
+    if not h:
+        return False
+    try:
+        return bool(k.TerminateProcess(h, 1))
+    finally:
+        k.CloseHandle(h)
+
+
+def passed(fds) -> dict:
+    """The file descriptors a child inherits. On Windows a lock belongs to the process that took it, so nothing is passed."""
+    return {} if WINDOWS else {"pass_fds": tuple(fds)}
+
+
+def apart() -> dict:
+    """How a child that leads its own group is started: no window, its own group."""
+    return {"creationflags": 0x08000200} if WINDOWS else {"start_new_session": True}
 
 
 # ------------------------------------------------------------------ what this computer can do
