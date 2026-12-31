@@ -112,9 +112,9 @@ def read_link(p: str | os.PathLike) -> str:
 
 def make_link(at: Path, target: str) -> None:
     """A link to a folder or file. On Windows folders get a junction: it needs neither administrator rights nor Developer Mode."""
-    if WINDOWS and os.path.isdir(target):
+    if WINDOWS and os.path.isabs(target) and os.path.isdir(target):      # a junction only knows full paths
         import _winapi
-        _winapi.CreateJunction(os.path.abspath(target), os.fspath(at))
+        _winapi.CreateJunction(target, os.fspath(at))
     else:
         os.symlink(target, at)
 

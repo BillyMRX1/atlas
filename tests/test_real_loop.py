@@ -90,7 +90,7 @@ def _serve(server):
 PROFILE = {"schema_version": 1, "profiles": {"calc": {
     "description": "the calc check of these tests",
     "sandbox": "python",
-    "extend": {"toolchains": [str(sys.base_prefix)]},
+    "extend": {"toolchains": [] if sys.base_prefix == "/usr" else [str(sys.base_prefix)]},      # /usr is open anyway, and too broad to name
     "steps": [{"id": "check", "argv": [PY, "-B", "-c", "import calc; assert calc.add(2, 3) == 5"], "parser": "exit_code"}]}}}
 
 

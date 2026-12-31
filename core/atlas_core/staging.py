@@ -188,7 +188,13 @@ def make(project: Path, copy: Path, manifest: Path, *, closed=(), read_only=(),
             states[rel] = f"f:{fsutil.sha256_file(dst)}:{1 if mode & 0o100 else 0}"
         else:
             text = platforms.read_link(src)
-            platforms.make_link(dst, text)
+            try:
+                platforms.make_link(dst, text)
+            except OSError:
+                if not platforms.WINDOWS:
+                    raise
+                skipped.add(rel)            # Windows lets most accounts make no such link; the worker does without it
+                continue
             states[rel] = "l:" + text
     fsutil.write_json(manifest, {"project": str(project), "copy": str(copy),
                                  "closed": sorted(closed_in), "read_only": sorted(read_only_in),

@@ -217,3 +217,34 @@ def test_real_cleaning_up_does_not_follow_a_junction(tmp_path):
     vsandbox.remove_tree(root)
     assert not root.exists()
     assert (holder / "file.txt").read_text() == "kept"
+
+
+# ------------------------------------------------------------------ links
+
+def test_a_relative_link_target_is_never_looked_up_from_where_atlas_stands(tmp_path, monkeypatch):
+    here = tmp_path / "here"
+    (here / "sibling").mkdir(parents=True)
+    (tmp_path / "elsewhere").mkdir()
+    monkeypatch.chdir(here)
+    at = tmp_path / "elsewhere" / "link"
+    try:
+        platforms.make_link(at, "sibling")
+    except OSError:                     # an account of Windows that may not make such a link
+        assert not os.path.lexists(at)
+        return
+    assert platforms.read_link(at) == "sibling" and not at.exists()
+
+
+@WIN
+def test_a_link_that_windows_refuses_is_left_out_and_never_replaced(p, monkeypatch):
+    platforms.make_link(p / "link", str(p.parent))
+    def refused(at, target):
+        raise OSError(1314, "a privilege is not held")
+    monkeypatch.setattr(platforms, "make_link", refused)
+    copy, manifest, skipped = make(p)
+    assert skipped == ["link"] and not os.path.lexists(copy / "link") and (copy / "a.txt").read_text() == "a"
+    assert "link" not in json.loads(manifest.read_text(encoding="utf-8"))["files"]
+    (copy / "link").write_text("from the worker")
+    out = staging.apply(manifest)
+    assert out["written"] == [] and out["deleted"] == []
+    assert platforms.is_link(p / "link")

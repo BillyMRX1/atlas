@@ -2,7 +2,7 @@
 
 For Windows 10 and 11 with PowerShell. You need no administrator rights and no WSL. WSL counts as Linux: [platforms.md](platforms.md).
 
-**What you get:** agents, skills, project permissions, approvals, the MCP server for your AI tools, handoffs, code review without a model, the web page, and schedules while you keep the scheduler open. **Workers and checks:** `atlas run` with Pi and a model server on 127.0.0.1, and `atlas verify`. They are [Workers and checks](#workers-and-checks) below, and nobody has seen them on an ordinary Windows computer. Codex, Claude and Antigravity as workers stay refused. You can still load every agent into your own AI tool.
+**What you get:** agents, skills, project permissions, approvals, the MCP server for your AI tools, handoffs, code review without a model, the web page, and schedules while you keep the scheduler open. **Workers and checks:** `atlas run` with Pi and a model server on 127.0.0.1, and `atlas verify`. How they are held stands [below](#workers-and-checks), and nobody has seen them on an ordinary Windows computer. Codex, Claude and Antigravity as workers stay refused. You can still load every agent into your own AI tool.
 
 ## 1. What you need
 
@@ -76,7 +76,7 @@ Atlas tries the sandbox once per program start, with a harmless command. Only wh
 
 You need no administrator rights, no service and nothing extra to install: the sandbox uses Windows' own AppContainer, and a job object ends the run.
 
-The program sees one folder of its own. Atlas puts a copy of the project in it, also for a worker that only reads, and a copy of Pi and of the tools a check needs. Atlas gives rights only inside this folder, and never changes the rights of your own folders.
+Of your files the program sees one folder of its own. It can also read what Windows shows to every app: its own files, some installed programs, and parts of the registry. Do not keep passwords in the registry. Atlas puts a copy of the project in it, also for a worker that only reads, and a copy of Pi and of the tools a check needs. Atlas gives rights only inside this folder, and never changes the rights of your own folders.
 
 There is no network but the one port of the model. A check has no network at all.
 
@@ -84,7 +84,7 @@ When the run ends, is cancelled, or the Atlas process that watches it ends, Wind
 
 Changes come back as on Linux: [how changes come back](linux.md#5-how-changes-come-back). Refused as well on Windows: links, and names that Windows opens as another file, such as `VENDOR~1` or `con.txt`, or a name that ends with a dot or a space. Letter case does not count for closed folders.
 
-### What is hard
+### Limits
 
 - The start is slower than on Linux, because of the copies: seconds to about half a minute for the first one.
 - A container may not open the device `nul`, so tools that need it fail. Atlas helps Python; it does not help other tools.

@@ -4,11 +4,12 @@
 
 - **Linux:** local workers with Pi and sandboxed checks (`atlas verify`) run confined with bubblewrap. What to install, what is protected, and what is still refused: [docs/linux.md](docs/linux.md). Schedules can start them too: the scheduler now reads the memory pressure of Linux and Windows.
 - A writing worker on Linux works on a copy of the project, and Atlas brings the allowed changes back afterwards. A file that changed in the project meanwhile keeps the project's version, and the job ends with `workspace_conflict` and names the folder with the worker's version.
-- **Windows:** workers and checks are still refused. A sandbox for them is built (`cage`) and switched off, because nobody has seen it work on a real Windows computer. The verification kit tries it: [docs/windows-evaluation.md](docs/windows-evaluation.md).
-- The verification kits for Linux and Windows try the sandbox of the computer for real, and count a skipped trial as not checked.
+- **Windows:** local workers with Pi and sandboxed checks (`atlas verify`) run in a sandbox made of Windows' own parts, also from a schedule, where a short trial on your computer shows that it closes. No administrator rights are needed. Seen on GitHub's Windows Server 2025 only, not on an ordinary computer yet: [docs/windows.md](docs/windows.md).
+- The verification kits for Linux and Windows run the same sandbox tests as GitHub, also with the real Pi if you have it, and count a skipped test as not checked.
 - A worker that was lost now says where its changes are.
 - A list of what works on which system, `dev/capabilities.toml`, is checked by `python3 dev/check.py` and fills the table in [docs/platforms.md](docs/platforms.md).
 - **Corrected:** the self-check (`atlas setup --verify`) works when the home it tests in is another folder than your `HOME`.
+- **Corrected:** a worker's changes over 200,000 files or 4 GB are not brought back from its copy.
 
 ## 0.5.0a1 (tag `v0.5.0-alpha.1`), 2026-12-31
 

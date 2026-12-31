@@ -54,9 +54,9 @@ atlas agents list
 
 Run it in the folder that you downloaded. The first replaces Atlas with itself, as an upgrade would; your agents must still be there. After the last one, `atlas` is gone and `%USERPROFILE%\.atlas` is still there. Delete that folder if you do not want to keep it.
 
-## 5. The sandbox trial (10 minutes, for those who received the kit)
+## 5. The sandbox trial (20 minutes, mostly waiting, for those who received the kit)
 
-Atlas has a sandbox for Windows that nobody has seen work on a real Windows computer. Atlas no longer keeps it switched off: it turns itself on only after a trial on your own computer closes it, and it refuses workers and checks if that trial fails ([windows.md](windows.md#workers-and-checks)). The kit `atlas-verify-windows-VERSION.zip` tries it for us. It is not on the release page yet.
+Atlas has a sandbox for Windows that nobody has seen work on a real Windows computer. It turns itself on only where a short trial on your own computer shows that it closes; otherwise Atlas refuses workers and checks ([windows.md](windows.md#workers-and-checks)). The kit `atlas-verify-windows-VERSION.zip` tries it for us. It is not on the release page yet.
 
 Unpack it, open its folder in PowerShell, and run it with Python 3.12 or later:
 
@@ -64,9 +64,9 @@ Unpack it, open its folder in PowerShell, and run it with Python 3.12 or later:
 py verify.py
 ```
 
-It works in a temporary folder, with harmless files of its own. It needs no administrator, starts no model, and downloads Python packages from PyPI. For the trial it creates a small file `atlas-cage-probe.txt` in your user folder, to see that the sandbox cannot read it, and removes it again.
+It works in a temporary folder, with harmless files of its own. Only one lies elsewhere: a small file `atlas-cage-probe.txt` in your user folder, to see that the sandbox cannot read it; it is removed again. It needs no administrator, starts no model, and downloads Python packages from PyPI. It runs the same sandbox tests as GitHub's machine: files, network, processes, workers, checks and schedules. If you have [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent), it also tries the real Pi with a stand-in for the model.
 
-Look at the line **the sandbox closes everything it must (real trial)**. `PASSED`, `FAILED` and `BLOCKED` are all useful answers. At the end the program names a zip file with the evidence. Look into it, then send it to the person who gave you the kit.
+Look at the two lines **the sandbox keeps what it must** and **the real Pi works in the sandbox**. `PASSED`, `FAILED` and `BLOCKED` are all useful answers. At the end the program names a zip file with the evidence. Look into it, then send it to the person who gave you the kit.
 
 ## 6. Tell us
 

@@ -90,8 +90,8 @@ def test_doctor_tells_this_system_and_an_honest_sandbox_state(atlas):
     rows = {r["check"]: r for r in atlas("doctor", "--system", js=True)}
     assert platforms.NAME in rows["platform"]["detail"]
     state = platforms.sandbox()["state"]
-    tried = (platforms.VERIFIED, platforms.UNVERIFIED, platforms.MISCONFIGURED, platforms.UNAVAILABLE)          # Linux: as bubblewrap turned out here
-    assert state in {"macos": (platforms.VERIFIED,), "linux": tried}.get(platforms.NAME, (platforms.UNSUPPORTED,))
+    tried = (platforms.VERIFIED, platforms.UNVERIFIED, platforms.MISCONFIGURED, platforms.UNAVAILABLE)          # as the trial turned out here
+    assert state in {"macos": (platforms.VERIFIED,), "linux": tried, "windows": tried}.get(platforms.NAME, (platforms.UNSUPPORTED,))
     assert (rows["sandbox"]["state"] == "ok") is (state == platforms.VERIFIED)
     assert rows["code_mode_runtime"]["state"] == "ok", rows["code_mode_runtime"]
 
@@ -371,14 +371,18 @@ def test_the_home_is_private(atlas):
 
 def test_the_content_of_a_file_is_only_trusted_if_the_system_names_it(tmp_path):
     """What a worker left behind is read by the file that is really open; a system that cannot tell must not answer `nothing there`."""
-    from atlas_core import errors, verify_loop
+    from atlas_core import verify_loop
     inside, outside = tmp_path / "project", tmp_path / "secret.txt"
     inside.mkdir()
     (inside / "a.txt").write_text("a", encoding="utf-8")
     outside.write_text("s", encoding="utf-8")
-    if WINDOWS:
-        with pytest.raises(errors.AtlasError):
-            verify_loop.snapshot(str(inside), ["*.txt"])
+    if WINDOWS:                 # a file link needs rights there, a folder link does not
+        away = tmp_path / "away"
+        away.mkdir()
+        outside.rename(away / "secret.txt")
+        platforms.make_link(inside / "link", str(away))
+        assert (inside / "link" / "secret.txt").is_file()
+        assert verify_loop.snapshot(str(inside), ["*.txt", "link/*.txt"]) == {"a.txt": "a"}
         return
     (inside / "link.txt").symlink_to(outside)
     assert verify_loop.snapshot(str(inside), ["*.txt"]) == {"a.txt": "a"}

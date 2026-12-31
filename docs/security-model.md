@@ -30,7 +30,7 @@ What you install, what runs and what is refused: [linux.md](linux.md).
 
 Local workers and checks use AppContainer, which belongs to Windows itself, with a job object to end the run. You need no administrator rights, no service and nothing to install, and only Pi works there as a worker.
 
-- The program sees one folder of its own. Atlas copies the project into it, also for a worker that only reads, and copies Pi and the tools a check needs. Atlas gives rights only inside that folder and never changes the rights of the user's folders.
+- Of your files the program sees one folder of its own. It can also read what Windows shows to every app: Windows' own files, some installed programs, and parts of the registry, also of your account. Atlas does not close the registry. Atlas copies the project into it, also for a worker that only reads, and copies Pi and the tools a check needs. Atlas gives rights only inside that folder and never changes the rights of the user's folders.
 - There is no network but the port of the model. A check has no network at all.
 - When the run ends, is cancelled, or the Atlas process that watches it ends, Windows ends every process of it.
 - Atlas tries the sandbox once per program start with a harmless command. Only when it can write in its own folder, and cannot read or write a closed folder, list the user folder, or reach a port of 127.0.0.1, does it say verified. Otherwise Atlas refuses workers and checks, and says why. No setting changes that.
