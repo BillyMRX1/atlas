@@ -53,7 +53,8 @@ HANDLE_RE = re.compile(r"^r_[0-9a-f]{32}$")
 PROVIDER_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 MAX_TASK_BYTES = 200_000
 MAX_RESULT_READ = 200_000
-ENV_KEEP = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "USER", "LOGNAME", "SHELL", "TMPDIR", "TZ")
+ENV_KEEP = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "USER", "LOGNAME", "SHELL", "TMPDIR", "TZ") + (
+    ("SystemRoot", "ComSpec", "PATHEXT", "LOCALAPPDATA", "USERPROFILE", "TEMP", "TMP") if platforms.WINDOWS else ())
 READONLY_NOTE = ("READ-ONLY TASK: do not create, edit or delete files and do not run commands that change "
                  "state. Inspect and report only.")
 LOAD_NOTE = ("loaded into the current session: no isolation beyond the host's own permissions; "
@@ -1046,7 +1047,11 @@ def start(paths: AtlasPaths, agent: str | None = None, task: str = "", cwd: str 
             _refuse(paths, e.code, str(e), **ctx)
         prompt, use_stdin = launch.prompt, launch.stdin
         argv = launch.argv if use_stdin else [*launch.argv, prompt]
-        extra_env.update(launch.env)
+        if platforms.WINDOWS and harness.confined:
+            tmp = str(job_dir / "tmp")                # a confined worker has no account of its own: it writes to the job
+            extra_env.update({**launch.env, "USERPROFILE": tmp, "TEMP": tmp, "TMP": tmp, "HOME": tmp})
+        else:
+            extra_env.update(launch.env)
         env = _child_env(executor, depth, job_id, extra_env)
         if worker_search_path is not None:
             env["PATH"] = child_path
@@ -1062,7 +1067,7 @@ def start(paths: AtlasPaths, agent: str | None = None, task: str = "", cwd: str 
                "worker_policy": wp, "client_ref": client_ref, "launcher_pid": os.getpid(),
                "launcher_start_time": owned.process_started(os.getpid()), "queued_s": queued, "priority": priority, "mark": mark}
         write_json(_job_file(paths, job_id), rec, 0o600)
-        worker_cwd = job_dir / "work" if harness.confined and fs == "none" else cwdp
+        worker_cwd = launch.cwd if launch.cwd is not None else (job_dir / "work" if harness.confined and fs == "none" else cwdp)
         spec = {"job_id": job_id, "argv": argv, "env": env, "cwd": str(worker_cwd), "timeout": eff_timeout,
                 "authorization": authorization, "mark": mark, "harness": bin_,
                 "stdin": prompt if use_stdin else None, "executor": executor, "provider": pid,

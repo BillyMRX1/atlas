@@ -11,7 +11,7 @@ def on(monkeypatch, name, refusal=None):
 
 
 def test_the_table():
-    assert workers.facts("pi").systems == ("macos", "linux")
+    assert workers.facts("pi").systems == ("macos", "linux", "windows")
     assert all(h.systems == ("macos",) for n, h in workers.HARNESSES.items() if n != "pi") and workers.UNKNOWN.systems == ("macos",)
 
 

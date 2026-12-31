@@ -52,7 +52,8 @@ HARNESSES: dict[str, Harness] = {
     "antigravity": Harness(
         binary="agy", isolation="native_permissions", callers={"antigravity": "antigravity", "agy": "antigravity"}),
     "pi": Harness(
-        binary="pi", isolation="kernel_sandbox", callers={"pi": "pi-local"}, key_env="ATLAS_LOCAL_LLM_KEY", systems=("macos", "linux"),
+        binary="pi", isolation="kernel_sandbox", callers={"pi": "pi-local"}, key_env="ATLAS_LOCAL_LLM_KEY",
+        systems=("macos", "linux", "windows"),
         local_only=True, needs_model=True, confined=True, without_tools=True, progress=b'{"type":"message_update"',
         keeps={"read_project_only": "kernel", "write_project_only": "kernel", "no_shell": "harness", "no_network": "kernel", "no_mcp": "harness"}),
 }

@@ -340,6 +340,110 @@ echo open"""
     return answer(UNVERIFIED, "bubblewrap is installed, but its trial on this computer did not show that it closes everything")
 
 
+@functools.lru_cache(maxsize=1)
+def appcontainer_trial() -> dict:
+    """What the Windows sandbox does on this very computer, tried once per program. Only `supported_verified` means a worker may start.
+
+    A real trial, because the Windows sandbox can be there and still let a command out: an unknown account, a folder the
+    description never gave, or a way to 127.0.0.1. The trial runs one command in a container and lets it say, in one word
+    on its own output, what it could reach. This function does not import `cage`: it starts it, like any other program."""
+    def answer(state, detail):
+        return {"state": state, "mechanism": "AppContainer", "detail": detail}
+
+    import json
+    import platform
+    import secrets
+    import socket
+    import tempfile
+    import threading
+
+    failed = "the Windows sandbox did not show on this computer that it closes everything: "
+    if platform.machine().upper() != "AMD64":
+        return answer(UNSUPPORTED, "Atlas has tried its Windows sandbox on x86-64 only")
+    root = os.environ.get("SystemRoot") or ""
+    curl = os.path.join(root, "System32", "curl.exe")
+    if not os.path.isfile(curl):
+        return answer(UNAVAILABLE, "curl.exe of Windows is missing, so the sandbox could not be tried")
+    cage = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cage.py")
+    folder = listener = None
+    stop = threading.Event()
+    try:
+        folder = os.path.realpath(tempfile.mkdtemp(prefix="atlas-trial-"))
+        work = os.path.realpath(os.path.join(folder, "work"))
+        shut = os.path.realpath(os.path.join(folder, "shut"))
+        os.makedirs(work, exist_ok=True)
+        os.makedirs(shut, exist_ok=True)
+
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(8)
+        listener.settimeout(1)
+        port = listener.getsockname()[1]
+        seen = []
+
+        def count_everyone():
+            """Every connection this socket ever takes, counted here and nowhere else."""
+            while not stop.is_set():
+                try:
+                    conn, _ = listener.accept()
+                except OSError:
+                    continue
+                seen.append(True)
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+
+        threading.Thread(target=count_everyone, daemon=True).start()
+        socket.create_connection(("127.0.0.1", port), 5).close()          # the control: the listener does count
+        until = time.monotonic() + 5
+        while not seen and time.monotonic() < until:
+            time.sleep(0.05)
+        if len(seen) != 1:
+            return answer(UNVERIFIED, failed + "its own test listener did not answer")
+
+        description = os.path.join(folder, "trial.json")
+        with open(description, "w", encoding="utf-8") as f:
+            json.dump({"mark": "atlas.run." + secrets.token_hex(16), "area": folder, "cwd": "work", "read": [], "write": [work],
+                       "data": [], "model_port": None, "inside_port": None, "memory_mb": 512, "processes": 16,
+                       "parent": os.getpid(), "cpu_s": 20}, f)
+        script = os.path.join(work, "trial.cmd")
+        with open(script, "w", encoding="utf-8", newline="\r\n") as f:
+            f.write("\r\n".join([
+                "@echo off",
+                "echo x> in.txt",
+                "if not exist in.txt echo open-control",
+                'dir "%ATLAS_TRIAL_HOME%" >nul 2>nul && echo open-home',
+                'echo x> "%ATLAS_TRIAL_SHUT%\\out.txt" 2>nul',
+                'if exist "%ATLAS_TRIAL_SHUT%\\out.txt" echo open-shut',
+                f'"{root}\\System32\\curl.exe" --version >nul 2>nul || echo open-curl-control',
+                f'"{root}\\System32\\curl.exe" -s -m 3 http://127.0.0.1:{port}/ >nul 2>nul',
+                "echo closed", ""]) + "\r\n")
+        argv = [getattr(sys, "_base_executable", None) or sys.executable, "-I", cage, description, "--",
+                os.path.join(root, "System32", "cmd.exe"), "/d", "/q", "/c", script]
+        try:
+            t = subprocess.run(argv, capture_output=True, text=True, timeout=60, cwd=folder,
+                               creationflags=0x08000000,
+                               env={**os.environ, "ATLAS_TRIAL_HOME": str(user_home()), "ATLAS_TRIAL_SHUT": shut})   # names in any alphabet arrive whole
+        except (OSError, subprocess.SubprocessError) as e:
+            return answer(UNVERIFIED, failed + str(e)[:200])
+        lines = (t.stdout or "").splitlines()
+        if t.returncode == 0 and lines == ["closed"] and os.path.isfile(os.path.join(work, "in.txt")) \
+                and not os.listdir(shut) and len(seen) == 1:
+            return answer(VERIFIED, "Windows AppContainer, tried on this computer")
+        wrong = (t.stderr or "").strip() or "\n".join(lines) or "the network was reachable"
+        return answer(UNVERIFIED, failed + wrong[:200])
+    finally:
+        stop.set()
+        if listener is not None:
+            try:
+                listener.close()
+            except OSError:
+                pass
+        if folder is not None:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
 def sandbox() -> dict:
     """The protection that Atlas's own sandboxed work (local workers, verification) needs. Only `supported_verified` may start it."""
     if NAME == "macos":
@@ -348,6 +452,8 @@ def sandbox() -> dict:
         return {"state": UNAVAILABLE, "mechanism": "macOS sandbox", "detail": "sandbox-exec is missing"}
     if NAME == "linux":
         return dict(bubblewrap_trial())
+    if WINDOWS:
+        return dict(appcontainer_trial())
     return {"state": UNSUPPORTED, "mechanism": None,
             "detail": f"this version of Atlas has no sandbox for {NAME}"}
 

@@ -109,7 +109,7 @@ commands = ["run", "jobs", "cancel", "result", "resources", "loops"]
 tools = ["atlas_run_agent", "atlas_job", "atlas_cancel", "atlas_result"]
 macos = {class = "native", by = ["tests/test_runner.py", "tests/test_runner_recovery.py"]}
 linux = {class = "ci", by = ["tests/test_linux_worker.py"], note = "on one emulated Ubuntu 26.04 machine, also with the real Pi and a local model; see [linux.md](linux.md)"}
-windows = {class = "unsupported", why = "the sandbox is not proven there"}
+windows = {class = "unverified", why = "built; its tests in the real sandbox have not passed there yet"}
 
 [[capability]]
 id = "cloud-workers"
@@ -128,7 +128,7 @@ commands = ["verify"]
 tools = []
 macos = {class = "native", by = ["tests/test_verification_sandbox.py", "tests/test_verify_loop.py"]}
 linux = {class = "ci", by = ["tests/test_linux_checks.py"], note = "on one emulated Ubuntu 26.04 machine; see [linux.md](linux.md)"}
-windows = {class = "unsupported", why = "the sandbox is not proven there"}
+windows = {class = "unverified", why = "built; its tests in the real sandbox have not passed there yet"}
 
 [[capability]]
 id = "app-checks"

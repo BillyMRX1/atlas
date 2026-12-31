@@ -7,8 +7,9 @@ import re
 import shutil
 from collections.abc import Mapping
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from .. import bubble, config, context_bundle, owned, platforms, staging, vsandbox
+from .. import bubble, config, context_bundle, owned, platforms, staging, vsandbox, winfence
 from ..errors import fail
 from ..fence import Fence
 from ..fsutil import atomic_write
@@ -170,19 +171,42 @@ def build(program_file: str, *, model, write, fs, job_dir: Path, cwd, paths: Atl
     return [*argv, *options(program_file, model=model, write=write, fs=fs, no_tools=no_tools, thinking=thinking)]
 
 
-def fenced(run: Run, agent_dir: Path) -> tuple[list[str], Path | None]:
-    """The bubblewrap command around Pi on Linux, and the manifest of the staged copy (None when there is no project
-    to stage). A writing worker changes a copy of the project; the engine brings the allowed changes back once the
-    worker has ended. Nothing here follows a link in the stage."""
+def script_of(program: Path, search_path: str | None = None) -> list[Path]:
+    """What npm's start file runs: for a `.cmd` shim, the node and the script its text names beside it; for any
+    other file, the file itself. A shim that names no script, or no node to run it, is a refusal."""
+    if program.suffix.lower() != ".cmd":
+        return [program]
+    try:
+        text = program.read_text(encoding="utf-8", errors="replace")
+    except OSError as e:
+        fail(f"the start file could not be read: {e.strerror}: {e.filename}", "provider_unavailable")
+    found = re.search(r"%~?dp0%?[\\/](node_modules[^\"'\r\n]*\.js)", text)
+    if found is None:
+        fail(f"the start file {program} names no script of its own install", "provider_unavailable")
+    script = program.parent / found.group(1).replace("\\", "/")
+    node = program.parent / "node.exe"
+    if not node.exists():
+        which = shutil.which("node", path=search_path)
+        if which is None:
+            fail(f"no node to run the start file {program}", "provider_unavailable")
+        node = Path(which)
+    return [node, script]
+
+
+def endpoint_with_port(endpoint: object, port: int) -> str:
+    """The provider's endpoint with its port replaced: the address a confined worker uses to reach its model
+    server through the port the box listens on."""
+    u = urlsplit(endpoint if isinstance(endpoint, str) else "")
+    host = u.hostname or "127.0.0.1"
+    netloc = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+    return u._replace(netloc=netloc).geturl()
+
+
+def _fence(run: Run, agent_dir: Path, read: list[Path], *, always_stage: bool) -> tuple[Fence, Path | None]:
+    """What both confined systems share: the folders the worker writes, the closed and read-only ones, and the
+    staged copy of the project. `always_stage`: a reading worker gets a copy as well; then the project is shown
+    but not written, and no manifest is given back, so nothing is brought into the project."""
     job_dir = run.job_dir
-    program = Path(run.program).resolve()
-    read: list[Path] = [program]
-    install = install_folder(program)
-    if install.is_dir():
-        read.append(install.resolve())
-    node = shutil.which("node", path=run.env.get("PATH"))
-    if node:
-        read += [Path(node), Path(node).resolve()]
     if run.context_dir is not None:
         read.append(canonical(run.context_dir))
     write = [(job_dir / "work").resolve(), (job_dir / "tmp").resolve(), Path(agent_dir).resolve()]
@@ -195,7 +219,7 @@ def fenced(run: Run, agent_dir: Path) -> tuple[list[str], Path | None]:
     if project is not None:
         closed += [canonical(p) for p in (run.closed_inside.get("closed") or ())]
         read_only = [canonical(p) for p in (run.closed_inside.get("read_only") or ())]
-        if not run.write:
+        if not run.write and not always_stage:
             read.append(project)
         else:
             stage = job_dir / "stage"
@@ -214,7 +238,10 @@ def fenced(run: Run, agent_dir: Path) -> tuple[list[str], Path | None]:
                 if not copied:                         # never a half made stage folder
                     vsandbox.remove_tree(stage)
             shown_as = {project: copy.resolve()}
-            writable_views = frozenset({project})
+            if not run.write:                          # always_stage: a reading worker changes nothing
+                manifest = None
+            else:
+                writable_views = frozenset({project})
 
     def once(items: list[Path]) -> tuple[Path, ...]:
         return tuple(dict.fromkeys(items))
@@ -224,14 +251,59 @@ def fenced(run: Run, agent_dir: Path) -> tuple[list[str], Path | None]:
                  cwd=(project if project is not None else job_dir / "work").resolve(),
                  read=once(read), write=once(write), shown_as=shown_as, writable_views=writable_views,
                  closed=once(closed), read_only=once(read_only), model_port=at[1] if at else None)
+    return keep, manifest
+
+
+def fenced(run: Run, agent_dir: Path) -> tuple[list[str], Path | None]:
+    """The bubblewrap command around Pi on Linux, and the manifest of the staged copy (None when there is no project
+    to stage). A writing worker changes a copy of the project; the engine brings the allowed changes back once the
+    worker has ended. Nothing here follows a link in the stage."""
+    program = Path(run.program).resolve()
+    read: list[Path] = [program]
+    install = install_folder(program)
+    if install.is_dir():
+        read.append(install.resolve())
+    node = shutil.which("node", path=run.env.get("PATH"))
+    if node:
+        read += [Path(node), Path(node).resolve()]
+    keep, manifest = _fence(run, agent_dir, read, always_stage=False)
     try:
         argv = bubble.command(keep, options(str(program), model=run.model, write=run.write,
                                             fs=run.filesystem, no_tools=run.no_tools))
     except owned.SandboxUnavailable as e:
         if manifest is not None:
-            vsandbox.remove_tree(job_dir / "stage")
+            vsandbox.remove_tree(run.job_dir / "stage")
         fail(str(e), "isolation_unavailable")
     return argv, manifest
+
+
+def boxed(run: Run, agent_dir: Path, *, inside: int | None = None) -> tuple[winfence.Boxed, Path | None, str]:
+    """The Windows box around Pi: the command the launcher runs, its environment translated to the places the
+    worker sees, and the prompt with the project's place replaced by its copy's. A refusal leaves no stage.
+    `inside` is the port the box listens on for the model; `launch` picks it before it writes the agent folder,
+    so the agent's endpoint and the box name the same port."""
+    program = Path(run.program)
+    start = script_of(program, run.env.get("PATH"))
+    read = [install_folder(start[1]).resolve(), start[0]] if len(start) > 1 else [program]
+    keep, manifest = _fence(run, agent_dir, read, always_stage=True)
+    at = config.local_endpoint(run.provider.get("endpoint"))
+    if inside is None:
+        inside = winfence.free_port() if at else None
+    env = {"PI_CODING_AGENT_DIR": str(Path(agent_dir).resolve()), "PI_OFFLINE": "1", "PI_SKIP_VERSION_CHECK": "1",
+           "PI_TELEMETRY": "0", "TMPDIR": str((run.job_dir / "tmp").resolve())}
+    try:
+        box = winfence.prepare(keep, [*map(str, start),
+                                      *options(str(program), model=run.model, write=run.write,
+                                                fs=run.filesystem, no_tools=run.no_tools)[1:]],
+                               env, run.job_dir, inside_port=inside)
+    except owned.SandboxUnavailable as e:
+        if (run.job_dir / "stage").exists():
+            vsandbox.remove_tree(run.job_dir / "stage")
+        fail(str(e), "isolation_unavailable")
+    prompt = run.prompt()
+    for seen in sorted(box.places, key=len, reverse=True):       # the task names files where the user has them; the worker sees copies
+        prompt = prompt.replace(seen, box.places[seen])
+    return box, manifest, prompt
 
 
 def parse(stdout: str, *, context_dir: Path | None = None, worker_cwd: Path | None = None) -> dict:
@@ -286,9 +358,16 @@ def parse(stdout: str, *, context_dir: Path | None = None, worker_cwd: Path | No
 class Pi(Adapter):
     def launch(self, run: Run) -> Launch:
         # `--append-system-prompt` also accepts a file path, so agent text never goes there: it stands before the task
-        inside = platforms.sandbox()["mechanism"] == "bubblewrap"
-        folder = agent_dir_for(run.paths, dict(run.provider), job_dir=run.job_dir, target_model=run.model, own=inside,
+        mechanism = platforms.sandbox()["mechanism"]
+        inside, provider, port = mechanism in ("bubblewrap", "AppContainer"), dict(run.provider), None
+        if mechanism == "AppContainer" and config.local_endpoint(provider.get("endpoint")):
+            port = winfence.free_port()          # a container has no network of its own: inside, the model has another number
+            provider["endpoint"] = endpoint_with_port(provider["endpoint"], port)
+        folder = agent_dir_for(run.paths, provider, job_dir=run.job_dir, target_model=run.model, own=inside,
                                max_output_tokens=run.max_output_tokens, reasoning_effort_override=run.effort)
+        if mechanism == "AppContainer":
+            box, stage, prompt = boxed(run, folder, inside=port)
+            return Launch(box.argv, prompt, stdin=True, stage=stage, cwd=Path(box.cwd), env=box.env)       # stdin: a command line there holds 32767 characters
         if inside:
             argv, stage = fenced(run, folder)
         else:

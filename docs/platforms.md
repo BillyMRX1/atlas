@@ -19,9 +19,9 @@ What Atlas does on each system, and how that is known.
 | Web page (`atlas gui`) | works | works (CI): starts and answers; not seen in a browser | works (CI): starts and answers; not seen in a browser |
 | Scheduler in the foreground | works | works (CI): local workers and checks from a schedule: on one emulated Ubuntu 26.04 machine | works (CI): for commands that Atlas itself brings |
 | Scheduler at login | **no**: text only: `atlas scheduler plan` | **no**: text only | **no**: text only |
-| **Workers with a local model** (`atlas run`, Pi) | works | works (CI): on one emulated Ubuntu 26.04 machine, also with the real Pi and a local model; see [linux.md](linux.md) | **no**: the sandbox is not proven there |
+| **Workers with a local model** (`atlas run`, Pi) | works | works (CI): on one emulated Ubuntu 26.04 machine, also with the real Pi and a local model; see [linux.md](linux.md) | not verified: built; its tests in the real sandbox have not passed there yet |
 | **Workers with Codex or Claude** (`atlas run`) | works | **no**: their own isolation was not tested there | **no**: their own isolation was not tested there |
-| **Checks in a sandbox** (`atlas verify`), `run --verify` | works | works (CI): on one emulated Ubuntu 26.04 machine; see [linux.md](linux.md) | **no**: the sandbox is not proven there |
+| **Checks in a sandbox** (`atlas verify`), `run --verify` | works | works (CI): on one emulated Ubuntu 26.04 machine; see [linux.md](linux.md) | not verified: built; its tests in the real sandbox have not passed there yet |
 | Checks of running games and apps (`atlas qa`), experimental | works | **no**: it needs the macOS sandbox | **no**: it needs the macOS sandbox |
 | Several versions side by side (`atlas runtime`) | works | not verified: in a container only (ARM) | **no**: one environment per version |
 | Code mode of the gateway | works | not verified: in a container only (ARM) | not verified: not tried; there is no package for Windows on ARM |
