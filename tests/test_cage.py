@@ -2,6 +2,7 @@
 import ctypes
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -25,7 +26,7 @@ def test_the_structures_have_the_sizes_of_64_bit_windows():
 def spec(area, /, **kw):
     for d in ("work", "tools"):
         (area / d).mkdir(parents=True, exist_ok=True)
-    return {"mark": MARK, "area": str(area), "cwd": str(area / "work"), "read": [str(area / "tools")], "write": [str(area / "work")], "model_port": None, "memory_mb": 2048, "processes": 64, **kw}
+    return {"mark": MARK, "area": str(area), "cwd": str(area / "work"), "read": [str(area / "tools")], "write": [str(area / "work")], "model_port": None, "memory_mb": 2048, "processes": 64, "data": [], "parent": None, "cpu_s": None, **kw}
 
 
 def test_a_good_spec_is_accepted(tmp_path):
@@ -33,7 +34,8 @@ def test_a_good_spec_is_accepted(tmp_path):
 
 
 @pytest.mark.parametrize("change", [{"mark": "../x"}, {"mark": ""}, {"mark": None}, {"area": "relative"}, {"read": ["C:\\"]}, {"write": [str(Path.home())]}, {"read": ["/"]}, {"cwd": "/"}, {"model_port": 0}, {"model_port": 70000},
-                                    {"model_port": "80"}, {"memory_mb": 0}, {"processes": 0}, {"extra": 1}, {"write": "text"}, {"memory_mb": True}])
+                                    {"model_port": "80"}, {"memory_mb": 0}, {"processes": 0}, {"extra": 1}, {"write": "text"}, {"memory_mb": True},
+                                    {"data": "text"}, {"data": ["/etc"]}, {"data": [123]}, {"parent": 0}, {"parent": -1}, {"parent": True}, {"parent": "12"}])
 def test_what_is_wrong_is_refused(tmp_path, change):
     """Rights are only ever given on folders that Atlas made for this run."""
     with pytest.raises(ValueError):
@@ -165,6 +167,78 @@ def test_real_nothing_stays(tmp_path):
         n = beat.stat().st_size
         time.sleep(1)
         assert beat.stat().st_size == n
+
+
+@WIN
+def test_real_the_run_ends_with_its_watcher(tmp_path):
+    """A middle process watches the run: it starts the launcher with parent = its own number, prints the launcher's number, and sleeps. Kill the middle process and the run ends at once, although the launcher itself is a normal process that no job ends with it."""
+    a = tmp_path / "a"
+    (a / "work").mkdir(parents=True)
+    f = a.parent / "spec.json"
+    f.write_text(json.dumps(spec(a)), encoding="utf-8")
+    (a / "work" / "middle.py").write_text("import json, os, subprocess, sys, time\n"
+                                          "f, cage_file, *cmd = sys.argv[1:]\n"
+                                          "s = json.load(open(f))\n"
+                                          "s['parent'] = os.getpid()\n"
+                                          "json.dump(s, open(f, 'w'))\n"
+                                          "p = subprocess.Popen([sys.executable, '-I', cage_file, f, '--', *cmd])\n"
+                                          "print(p.pid, flush=True)\n"
+                                          "time.sleep(60)\n", encoding="utf-8")
+    beat, end = a / "work" / "beat", time.monotonic() + 60
+    env = {k: os.environ[k] for k in ("SystemRoot", "PATH", "ComSpec", "LOCALAPPDATA") if k in os.environ} | {"TEMP": str(a / "work"), "TMP": str(a / "work")}
+    mid = subprocess.Popen([sys.executable, "-I", str(a / "work" / "middle.py"), str(f), cage.__file__, str(tools(a)), "-I", "-c",
+                            "import time\nwhile True:\n    open('beat', 'a').write('x'); time.sleep(0.1)"],
+                           cwd=str(a / "work"), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    assert int(mid.stdout.readline()) > 0
+    while not beat.exists() and time.monotonic() < end:
+        time.sleep(0.1)
+    assert beat.exists()
+    mid.kill()
+    mid.communicate(timeout=60)
+    end, last = time.monotonic() + 5, -1
+    while time.monotonic() < end:
+        n = beat.stat().st_size
+        if n == last:
+            break
+        last = n
+        time.sleep(0.5)
+    else:
+        pytest.fail("the run did not end with its watcher")
+
+
+@WIN
+def test_real_a_program_in_the_project_does_not_start(tmp_path):
+    """A data folder gets rights on its files to read and to write them, never to run them: a program that lies in the project does not start, nor does a copy of it, not even with a wider grant on the copy."""
+    a = tmp_path / "a"
+    proj = a / "proj"
+    proj.mkdir(parents=True)
+    who = Path(os.environ["SystemRoot"]) / "System32" / "whoami.exe"
+    shutil.copyfile(who, proj / "whoami.exe")
+    kw = {"write": [str(a / "work"), str(proj)], "data": [str(proj)]}
+    out, err = go(a, """
+import os, shutil, subprocess, sys
+def t(f):
+    try: f(); return 'yes'
+    except OSError: return 'no'
+proj = sys.argv[1]
+exe, copy = os.path.join(proj, 'whoami.exe'), os.path.join(proj, 'copy.exe')
+print(t(lambda: open(exe, 'rb').read()), t(lambda: subprocess.run([exe], capture_output=True).returncode),
+      t(lambda: open(os.path.join(proj, 'new.txt'), 'w').write('x')), t(lambda: shutil.copyfile(exe, copy)),
+      t(lambda: subprocess.run([copy], capture_output=True).returncode))
+""", str(proj), **kw)
+    assert out.split() == ["yes", "no", "yes", "yes", "no"], (out, err)
+    assert (proj / "new.txt").read_text() == "x" and (proj / "copy.exe").is_file()
+    # the program is the user's own process: it must not be able to give itself the right that it lacks
+    out, err = go(a, """
+import os, subprocess, sys
+icacls = os.path.join(os.environ['SystemRoot'], 'System32', 'icacls.exe')
+for who in ('*S-1-15-2-1:(RX)', '*S-1-1-0:(RX)', os.environ.get('USERNAME', 'x') + ':(F)'):
+    subprocess.run([icacls, sys.argv[1], '/grant', who], capture_output=True)
+try: subprocess.run([sys.argv[1]], capture_output=True)
+except OSError: print('no')
+else: print('yes')
+""", str(proj / "copy.exe"), **kw)
+    assert out.split() == ["no"], (out, err)
 
 
 @WIN

@@ -4,7 +4,7 @@
 [groups.foundation]
 about = "Works without knowing what an agent, a job or a provider is."
 may_import = []
-modules = ["(package)", "errors", "job_states", "redact", "platforms", "paths", "fsutil", "events", "owned"]
+modules = ["(package)", "errors", "job_states", "redact", "platforms", "paths", "fsutil", "events", "owned", "winjob"]
 
 [groups.rules]
 about = "What Atlas decides: settings, content, permission, approval, accounting, verification. Starts no worker."

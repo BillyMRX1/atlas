@@ -65,12 +65,15 @@ required = [
 [windows]
 required = [
     "tests/test_cage.py::test_real_a_missing_program",
+    "tests/test_cage.py::test_real_a_program_in_the_project_does_not_start",
     "tests/test_cage.py::test_real_control",
     "tests/test_cage.py::test_real_files",
     "tests/test_cage.py::test_real_network",
     "tests/test_cage.py::test_real_no_other_process_can_be_opened_and_no_rights_are_left_on_the_user_folders",
     "tests/test_cage.py::test_real_nothing_stays",
     "tests/test_cage.py::test_real_the_model_port_and_no_other",
+    "tests/test_cage.py::test_real_the_run_ends_with_its_watcher",
+    "tests/test_winjob.py::test_real_named_job",
 ]
 
 [windows.may_skip]

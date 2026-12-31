@@ -12,7 +12,7 @@ from ctypes import POINTER, byref, c_byte, c_int, c_int64, c_size_t, c_uint16, c
 from types import SimpleNamespace
 
 USAGE = "usage: cage.py SPEC.json -- CMD ARG..."
-KEYS = ("mark", "area", "cwd", "read", "write", "model_port", "memory_mb", "processes")
+KEYS = ("mark", "area", "cwd", "read", "write", "model_port", "memory_mb", "processes", "data", "parent", "cpu_s")
 MARK = re.compile(r"[A-Za-z0-9.]{8,64}")
 
 
@@ -82,77 +82,93 @@ def run(spec, cmd):
         raise Refused("LOCALAPPDATA is not set; Windows needs it to start a program in a container (error 203)")
     api = _api()
     k = api.kernel32
-    with container(spec["mark"]) as (sid, sid_text), _port(spec, cmd, sid_text) as cmd, granted(sid_text, spec), job(spec) as job_handle:
-        me = k.GetCurrentProcess()
-        dup = []
-        buf = None
-        pi = ProcessInformation()
-        try:
-            for which in (-10, -11, -12):
-                d = c_void_p()
-                if not k.DuplicateHandle(me, k.GetStdHandle(which), me, byref(d), 0, True, 2):       # 2: with the same rights, else with none
-                    raise Refused("cannot copy a standard handle (winerror " + str(ctypes.get_last_error()) + ")")
-                dup.append(d)
-            listed = (c_void_p * 3)(*dup)
-            size = c_size_t()
-            k.InitializeProcThreadAttributeList(None, 2, 0, byref(size))   # the first call always fails and gives the size
-            if not size.value:
-                raise Refused("cannot size the attribute list (winerror " + str(ctypes.get_last_error()) + ")")
-            buf = (c_byte * size.value)()
-            if not k.InitializeProcThreadAttributeList(buf, 2, 0, byref(size)):
-                raise Refused("cannot make the attribute list (winerror " + str(ctypes.get_last_error()) + ")")
-            caps = SecurityCapabilities(sid, None, 0, 0)
-            if not k.UpdateProcThreadAttribute(buf, 0, 0x20009, byref(caps), ctypes.sizeof(caps), None, None):
-                raise Refused("cannot give the container to the start (winerror " + str(ctypes.get_last_error()) + ")")
-            if not k.UpdateProcThreadAttribute(buf, 0, 0x20002, listed, ctypes.sizeof(listed), None, None):
-                raise Refused("cannot give the handle list to the start (winerror " + str(ctypes.get_last_error()) + ")")
-            si = StartupInfoEx()
-            si.cb = ctypes.sizeof(si)
-            si.dwFlags = 0x100                       # STARTF_USESTDHANDLES
-            si.stdInput, si.stdOutput, si.stdError = dup
-            si.lpAttributeList = ctypes.addressof(buf)
-            if not k.CreateProcessW(None, ctypes.create_unicode_buffer(subprocess.list2cmdline(cmd)), None, None, True,
-                                    0x80000 | 0x4 | 0x08000000, None, spec["cwd"], byref(si), byref(pi)):
-                raise Refused("cannot start " + cmd[0] + " (winerror " + str(ctypes.get_last_error()) + ")")
-        finally:
-            for d in dup:
-                k.CloseHandle(d)
-            if buf is not None:
-                k.DeleteProcThreadAttributeList(buf)
-        try:
-            if not k.AssignProcessToJobObject(job_handle, pi.hProcess):
-                err = ctypes.get_last_error()
-                k.TerminateProcess(pi.hProcess, 1)
-                raise Refused("cannot put the program in the job (winerror " + str(err) + ")")
-            if k.ResumeThread(pi.hThread) == 0xFFFFFFFF:
-                err = ctypes.get_last_error()
-                k.TerminateProcess(pi.hProcess, 1)
-                raise Refused("cannot resume the program (winerror " + str(err) + ")")
+    ph = None
+    if spec["parent"] is not None:
+        ph = k.OpenProcess(0x00100000, False, spec["parent"])       # SYNCHRONIZE only
+        if not ph:
+            raise Refused("the process that watches this run is gone")
+    try:
+        with container(spec["mark"]) as (sid, sid_text), _port(spec, cmd, sid_text) as cmd, granted(sid_text, spec), job(spec) as job_handle:
+            me = k.GetCurrentProcess()
+            dup = []
+            buf = None
+            pi = ProcessInformation()
+            try:
+                for which in (-10, -11, -12):
+                    d = c_void_p()
+                    if not k.DuplicateHandle(me, k.GetStdHandle(which), me, byref(d), 0, True, 2):       # 2: with the same rights, else with none
+                        raise Refused("cannot copy a standard handle (winerror " + str(ctypes.get_last_error()) + ")")
+                    dup.append(d)
+                listed = (c_void_p * 3)(*dup)
+                size = c_size_t()
+                k.InitializeProcThreadAttributeList(None, 2, 0, byref(size))   # the first call always fails and gives the size
+                if not size.value:
+                    raise Refused("cannot size the attribute list (winerror " + str(ctypes.get_last_error()) + ")")
+                buf = (c_byte * size.value)()
+                if not k.InitializeProcThreadAttributeList(buf, 2, 0, byref(size)):
+                    raise Refused("cannot make the attribute list (winerror " + str(ctypes.get_last_error()) + ")")
+                caps = SecurityCapabilities(sid, None, 0, 0)
+                if not k.UpdateProcThreadAttribute(buf, 0, 0x20009, byref(caps), ctypes.sizeof(caps), None, None):
+                    raise Refused("cannot give the container to the start (winerror " + str(ctypes.get_last_error()) + ")")
+                if not k.UpdateProcThreadAttribute(buf, 0, 0x20002, listed, ctypes.sizeof(listed), None, None):
+                    raise Refused("cannot give the handle list to the start (winerror " + str(ctypes.get_last_error()) + ")")
+                si = StartupInfoEx()
+                si.cb = ctypes.sizeof(si)
+                si.dwFlags = 0x100                       # STARTF_USESTDHANDLES
+                si.stdInput, si.stdOutput, si.stdError = dup
+                si.lpAttributeList = ctypes.addressof(buf)
+                if not k.CreateProcessW(None, ctypes.create_unicode_buffer(subprocess.list2cmdline(cmd)), None, None, True,
+                                        0x80000 | 0x4 | 0x08000000, None, spec["cwd"], byref(si), byref(pi)):
+                    raise Refused("cannot start " + cmd[0] + " (winerror " + str(ctypes.get_last_error()) + ")")
+            finally:
+                for d in dup:
+                    k.CloseHandle(d)
+                if buf is not None:
+                    k.DeleteProcThreadAttributeList(buf)
+            try:
+                if not k.AssignProcessToJobObject(job_handle, pi.hProcess):
+                    err = ctypes.get_last_error()
+                    k.TerminateProcess(pi.hProcess, 1)
+                    raise Refused("cannot put the program in the job (winerror " + str(err) + ")")
+                if k.ResumeThread(pi.hThread) == 0xFFFFFFFF:
+                    err = ctypes.get_last_error()
+                    k.TerminateProcess(pi.hProcess, 1)
+                    raise Refused("cannot resume the program (winerror " + str(err) + ")")
+                waits = (c_void_p * 2)(pi.hProcess, ph) if ph else (c_void_p * 1)(pi.hProcess)
+                code = 0
+                while True:
+                    w = k.WaitForMultipleObjects(2 if ph else 1, waits, False, 200)
+                    if w == 0:
+                        got = c_uint32()
+                        if not k.GetExitCodeProcess(pi.hProcess, byref(got)):
+                            raise Refused("cannot read the exit code (winerror " + str(ctypes.get_last_error()) + ")")
+                        code = got.value
+                        break
+                    if w == 1:
+                        k.TerminateJobObject(job_handle, 1)
+                        code = 1
+                        break
+                    if w != 0x102:
+                        raise Refused("cannot wait for the program (winerror " + str(ctypes.get_last_error()) + ")")
+            finally:
+                k.CloseHandle(pi.hThread)
+                k.CloseHandle(pi.hProcess)
+            k.TerminateJobObject(job_handle, 1)
+            acct = JobAccounting()
+            got = c_uint32()
+            end = time.monotonic() + 10
             while True:
-                w = k.WaitForSingleObject(pi.hProcess, 200)
-                if w == 0:
+                if not k.QueryInformationJobObject(job_handle, 1, byref(acct), ctypes.sizeof(acct), byref(got)):
+                    raise Refused("the processes of the run did not end")
+                if not acct.ActiveProcesses:
                     break
-                if w == 0xFFFFFFFF:
-                    raise Refused("cannot wait for the program (winerror " + str(ctypes.get_last_error()) + ")")
-            code = c_uint32()
-            if not k.GetExitCodeProcess(pi.hProcess, byref(code)):
-                raise Refused("cannot read the exit code (winerror " + str(ctypes.get_last_error()) + ")")
-        finally:
-            k.CloseHandle(pi.hThread)
-            k.CloseHandle(pi.hProcess)
-        k.TerminateJobObject(job_handle, 1)
-        acct = JobAccounting()
-        got = c_uint32()
-        end = time.monotonic() + 10
-        while True:
-            if not k.QueryInformationJobObject(job_handle, 1, byref(acct), ctypes.sizeof(acct), byref(got)):
-                raise Refused("the processes of the run did not end")
-            if not acct.ActiveProcesses:
-                break
-            if time.monotonic() >= end:
-                raise Refused("the processes of the run did not end")
-            time.sleep(0.05)
-        return code.value
+                if time.monotonic() >= end:
+                    raise Refused("the processes of the run did not end")
+                time.sleep(0.05)
+            return code
+    finally:
+        if ph:
+            k.CloseHandle(ph)
 
 
 def _int(value, name, low, high=None):
@@ -194,7 +210,14 @@ def checked(spec):
         return [_folder(real_area, p, name) for p in items]
 
     write = below("write")
-    below("read")
+    read = below("read")
+    items = spec["data"]
+    if not isinstance(items, list):
+        raise ValueError("data must be a list of text")
+    allowed = {os.path.realpath(p) for p in read + write}
+    for p in items:
+        if not isinstance(p, str) or os.path.realpath(p) not in allowed:
+            raise ValueError("data must name folders of read or write")
     cwd = spec["cwd"]
     if not isinstance(cwd, str):
         raise ValueError("cwd must be text")
@@ -205,6 +228,10 @@ def checked(spec):
         _int(spec["model_port"], "model_port", 1, 65535)
     _int(spec["memory_mb"], "memory_mb", 1)
     _int(spec["processes"], "processes", 1)
+    if spec["parent"] is not None:
+        _int(spec["parent"], "parent", 1)
+    if spec["cpu_s"] is not None:
+        _int(spec["cpu_s"], "cpu_s", 1)
     return dict(spec)
 
 
@@ -236,6 +263,8 @@ def _api():
         shape(k, "TerminateProcess", [c_void_p, c_uint32], c_int)
         shape(k, "TerminateJobObject", [c_void_p, c_uint32], c_int)
         shape(k, "WaitForSingleObject", [c_void_p, c_uint32], c_uint32)
+        shape(k, "OpenProcess", [c_uint32, c_int, c_uint32], c_void_p)
+        shape(k, "WaitForMultipleObjects", [c_uint32, c_void_p, c_int, c_uint32], c_uint32)
         shape(k, "GetExitCodeProcess", [c_void_p, POINTER(c_uint32)], c_int)
         shape(k, "QueryInformationJobObject", [c_void_p, c_uint32, c_void_p, c_uint32, POINTER(c_uint32)], c_int)
         shape(k, "DuplicateHandle", [c_void_p, c_void_p, c_void_p, POINTER(c_void_p), c_uint32, c_int, c_uint32], c_int)
@@ -286,16 +315,26 @@ def granted(sid_text, spec):
     if not root:
         raise Refused("SystemRoot is not set, so icacls cannot be found")
     icacls = os.path.join(root, "System32", "icacls.exe")
+    data = {os.path.realpath(p) for p in spec["data"]}
+    write = {os.path.realpath(p) for p in spec["write"]}
     given = []
     try:
         for kind, rights in (("read", "(RX)"), ("write", "(M)")):
             for path in spec[kind]:
-                _icacls(icacls, [path, "/grant", "*" + sid_text + ":(OI)(CI)" + rights, "/T", "/Q"])
+                real = os.path.realpath(path)
+                if kind == "read" and real in write:
+                    continue                              # a folder in both lists gets only the rights of write
+                if real in data:
+                    first = "*%s:(CI)%s" % (sid_text, rights)
+                    second = "*%s:(OI)(IO)(%s)" % (sid_text, "R" if kind == "read" else "R,W,D")
+                else:
+                    first, second = "*%s:(OI)(CI)%s" % (sid_text, rights), None
+                _icacls(icacls, [path, "/grant", first] + ([second] if second else []) + ["/Q"])
                 given.append(path)
         yield
     except BaseException:
         for path in reversed(given):
-            _icacls(icacls, [path, "/remove", "*" + sid_text, "/T", "/Q"])
+            _icacls(icacls, [path, "/remove", "*" + sid_text, "/Q"])
         raise
 
 
@@ -309,6 +348,9 @@ def job(spec):
     try:
         limits = JobLimits()
         limits.LimitFlags = 0x2000 | 0x8 | 0x200 | 0x400   # KILL_ON_JOB_CLOSE | ACTIVE_PROCESS | JOB_MEMORY | DIE_ON_UNHANDLED_EXCEPTION
+        if spec["cpu_s"] is not None:
+            limits.LimitFlags |= 0x2                          # JOB_OBJECT_LIMIT_PROCESS_TIME
+            limits.PerProcessUserTimeLimit = spec["cpu_s"] * 10_000_000
         limits.ActiveProcessLimit = spec["processes"]
         limits.JobMemoryLimit = spec["memory_mb"] * 1024 * 1024
         if not api.kernel32.SetInformationJobObject(handle, 9, byref(limits), ctypes.sizeof(limits)):

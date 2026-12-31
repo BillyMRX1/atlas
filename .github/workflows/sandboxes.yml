@@ -39,7 +39,7 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then
             files="tests/test_bubble.py tests/test_linux_*.py tests/test_only_run.py tests/test_owned_linux.py tests/test_staging.py tests/test_relay.py tests/test_sandbox_review*.py"
           else
-            files="tests/test_cage*.py tests/test_staging.py"
+            files="tests/test_cage*.py tests/test_win*.py tests/test_staging.py"
           fi
           uv run --frozen --no-sync python -m pytest -rs --junitxml="$RUNNER_TEMP/sandbox.xml" $files
       - name: Did every required sandbox test really run and pass?

@@ -40,7 +40,7 @@ class Kernel:
                 a[1]._obj.value = 7
             if name == "CloseHandle":
                 self.open.discard(getattr(a[0], "value", a[0]))
-            return {"WaitForSingleObject": 0, "ResumeThread": 1}.get(name, 1)
+            return {"WaitForMultipleObjects": 0, "ResumeThread": 1}.get(name, 1)
         return call
 
 
@@ -49,7 +49,7 @@ def world(tmp_path, monkeypatch):
     for d in ("a/work", "a/tools"):
         (tmp_path / d).mkdir(parents=True)
     spec = {"mark": "atlas.run.0123456789", "area": str(tmp_path / "a"), "cwd": str(tmp_path / "a/work"), "read": [str(tmp_path / "a/tools")], "write": [str(tmp_path / "a/work")],
-            "model_port": None, "memory_mb": 64, "processes": 4}
+            "model_port": None, "memory_mb": 64, "processes": 4, "data": [], "parent": None, "cpu_s": None}
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     monkeypatch.setattr(ctypes, "get_last_error", lambda: 5, raising=False)
     monkeypatch.setattr(cage.shutil, "which", lambda c, **k: c)
@@ -59,9 +59,10 @@ def world(tmp_path, monkeypatch):
     @contextlib.contextmanager
     def give(*v):
         yield v[0] if len(v) == 1 else v
+    real_job = cage.job
     monkeypatch.setattr(cage, "container", lambda name: give(ctypes.c_void_p(1), SID))
     monkeypatch.setattr(cage, "job", lambda s: give(900))
-    w = SimpleNamespace(spec=spec, granted=cage.granted)
+    w = SimpleNamespace(spec=spec, granted=cage.granted, job=real_job)
     monkeypatch.setattr(cage, "granted", lambda *a: give(None))
 
     def go(**answers):
@@ -88,7 +89,7 @@ def test_a_failed_step_never_lets_it_run(world, name, value):
 
 def test_a_command_that_cannot_go_on_is_no_endless_wait(world):
     with pytest.raises(cage.Refused):
-        world.go(ResumeThread=0xFFFFFFFF, WaitForSingleObject=lambda *a: pytest.fail("waits for a command that never runs"))
+        world.go(ResumeThread=0xFFFFFFFF, WaitForMultipleObjects=lambda *a: pytest.fail("waits for a command that never runs"))
     assert not world.k.open
 
 
@@ -106,7 +107,82 @@ def test_the_rights(world, monkeypatch):
     monkeypatch.setattr(cage.subprocess, "run", lambda cmd, **k: seen.append(cmd[1:]) or SimpleNamespace(returncode=0, stdout=b"", stderr=b""))
     with world.granted(SID, world.spec):
         pass
-    assert seen[:2] == [[world.spec["read"][0], "/grant", f"*{SID}:(OI)(CI)(RX)", "/T", "/Q"], [world.spec["write"][0], "/grant", f"*{SID}:(OI)(CI)(M)", "/T", "/Q"]]
+    assert seen == [[world.spec["read"][0], "/grant", f"*{SID}:(OI)(CI)(RX)", "/Q"], [world.spec["write"][0], "/grant", f"*{SID}:(OI)(CI)(M)", "/Q"]]
+
+
+def test_the_watcher_that_ends_ends_the_job(world):
+    """The watcher dies while the run goes on: the job ends at once and the run gives 1."""
+    assert world.go(WaitForMultipleObjects=lambda *a: 1) == 1
+    c = world.k.calls
+    assert "CreateProcessW" in c and "TerminateJobObject" in c and not world.k.open
+
+
+def test_no_handle_for_the_watcher_starts_nothing(world):
+    world.spec["parent"] = 4242
+    with pytest.raises(cage.Refused, match="gone"):
+        world.go(OpenProcess=0)
+    assert world.k.calls == ["OpenProcess"]
+
+
+def test_the_handle_of_the_watcher_is_closed(world):
+    world.spec["parent"] = 4242
+
+    def open_process(*a):
+        assert a == (0x00100000, False, 4242)       # SYNCHRONIZE only
+        return 777
+    closed = []
+    assert world.go(OpenProcess=open_process, CloseHandle=lambda h: closed.append(getattr(h, "value", h)) or 1) == 7
+    assert closed.count(777) == 1
+
+
+def test_the_rights_of_a_data_folder(world, monkeypatch):
+    seen = []
+    monkeypatch.setenv("SystemRoot", "C:\\Windows")
+    monkeypatch.setattr(cage.subprocess, "run", lambda cmd, **k: seen.append(cmd[1:]) or SimpleNamespace(returncode=0, stdout=b"", stderr=b""))
+    s = {**world.spec, "data": [world.spec["read"][0]]}
+    with world.granted(SID, s):
+        pass
+    assert seen == [[s["read"][0], "/grant", f"*{SID}:(CI)(RX)", f"*{SID}:(OI)(IO)(R)", "/Q"],
+                    [s["write"][0], "/grant", f"*{SID}:(OI)(CI)(M)", "/Q"]]
+
+
+def test_the_rights_of_a_data_folder_that_is_written(world, monkeypatch):
+    seen = []
+    monkeypatch.setenv("SystemRoot", "C:\\Windows")
+    monkeypatch.setattr(cage.subprocess, "run", lambda cmd, **k: seen.append(cmd[1:]) or SimpleNamespace(returncode=0, stdout=b"", stderr=b""))
+    s = {**world.spec, "data": [world.spec["write"][0]]}
+    with world.granted(SID, s):
+        pass
+    assert seen == [[s["read"][0], "/grant", f"*{SID}:(OI)(CI)(RX)", "/Q"],
+                    [s["write"][0], "/grant", f"*{SID}:(CI)(M)", f"*{SID}:(OI)(IO)(R,W,D)", "/Q"]]
+
+
+def test_a_folder_in_both_lists_gets_only_the_rights_of_write(world, monkeypatch):
+    seen = []
+    monkeypatch.setenv("SystemRoot", "C:\\Windows")
+    monkeypatch.setattr(cage.subprocess, "run", lambda cmd, **k: seen.append(cmd[1:]) or SimpleNamespace(returncode=0, stdout=b"", stderr=b""))
+    both = world.spec["read"][0]
+    s = {**world.spec, "write": [both], "data": [both]}
+    with world.granted(SID, s):
+        pass
+    assert seen == [[both, "/grant", f"*{SID}:(CI)(M)", f"*{SID}:(OI)(IO)(R,W,D)", "/Q"]]
+
+
+def test_the_cpu_limit_reaches_the_job(world, monkeypatch):
+    seen = []
+
+    def set_info(h, cls, info, size):
+        seen.append((cls, getattr(info._obj, "LimitFlags", None), getattr(info._obj, "PerProcessUserTimeLimit", None)))
+        return 1
+    k = Kernel(CreateJobObjectW=900, SetInformationJobObject=set_info)
+    monkeypatch.setattr(cage, "_api", lambda: SimpleNamespace(kernel32=k, userenv=k, advapi32=k))
+    with world.job({**world.spec, "cpu_s": 30}):
+        pass
+    assert seen[0] == (9, 0x2000 | 0x8 | 0x200 | 0x400 | 0x2, 30 * 10_000_000) and seen[1][0] == 4
+    seen.clear()
+    with world.job(world.spec):
+        pass
+    assert seen[0] == (9, 0x2000 | 0x8 | 0x200 | 0x400, 0)
 
 
 def test_the_shapes_of_the_calls(monkeypatch):
