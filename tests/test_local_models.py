@@ -86,13 +86,15 @@ def test_guard_honours_manual_reservation(atlas_env, monkeypatch, model):
 # ---- the guardian as a real process, with small stand-ins for both model servers
 
 SERVER = """
-import http.server, json, sys
+import http.server, json, socketserver, sys
+class S(http.server.HTTPServer):
+    server_bind = socketserver.TCPServer.server_bind       # HTTPServer also looks up this computer's name, which can take half a minute
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         body = json.dumps({"data": [{"id": "second-model"}]}).encode()
         self.send_response(200); self.end_headers(); self.wfile.write(body)
     def log_message(self, *a): pass
-http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+S(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 """
 # The primary's start takes a while, as loading a model does.
 CONTROL = """#!/bin/sh

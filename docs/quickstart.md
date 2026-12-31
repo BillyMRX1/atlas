@@ -100,7 +100,7 @@ profiles:
 atlas verify demo-check --cwd ~/atlas-demo
 ```
 
-The result says `"status": "passed"`. Change `a + b` to `a - b` and run it again: the status is `failed`, `output_tail` shows why, and the exit code is 4. This needs a Python from uv, Homebrew or Apple's command line tools; see [troubleshooting](troubleshooting.md) if the check is `blocked`.
+The result says `"status": "passed"`. Change `a + b` to `a - b` and run it again: the status is `failed`, `output_tail` shows why, and the exit code is 4. This needs a Python from uv, Homebrew or Apple's command line tools. One from python.org is not accepted yet; see [troubleshooting](troubleshooting.md) if the check is `blocked`.
 
 ## Commands you will use
 

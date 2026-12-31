@@ -14,12 +14,12 @@ defaults:
     shell: bash
 jobs:
   suite:
-    name: whole suite, macOS, Python ${{ matrix.python }}
+    name: whole suite, macOS, Python ${{ matrix.python }}, part ${{ matrix.part }} of 3
     runs-on: macos-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix: {python: ["3.12", "3.14"]}
+      matrix: {python: ["3.12", "3.14"], part: [1, 2, 3]}
     steps:
       # pinned to a commit, as GitHub advises; this one is v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -27,8 +27,21 @@ jobs:
       - name: Structure and documents
         run: python3 dev/check.py
       - run: brew install uv
-      - run: uv sync --frozen --python ${{ matrix.python }}
-      - run: .venv/bin/python -m pytest
+      # sandboxed checks need a Python from uv, Homebrew or Apple (docs/quickstart.md); the one on this machine is from python.org
+      - run: uv sync --frozen --managed-python --python ${{ matrix.python }}
+      - name: Every third test file
+        run: |
+          files=$(ls tests/test_*.py tests/*/test_*.py | awk 'NR % 3 == ${{ matrix.part }} - 1')
+          echo "$files"
+          .venv/bin/python -m pytest --durations=15 $files
+      - name: How long this machine needs (for information)
+        if: always() && matrix.part == 1 && matrix.python == '3.12'
+        continue-on-error: true
+        run: |
+          .venv/bin/python -c 'import socket,time; t=time.time(); n=socket.getfqdn("127.0.0.1"); print("name lookup", round(time.time()-t,1), "s")'
+          UV_PROJECT_ENVIRONMENT=/tmp/org uv sync --quiet --frozen --python /usr/local/bin/python3.12
+          for i in 1 2; do /usr/bin/time -p /tmp/org/bin/python -X importtime -c 'import atlas_core.sched.host' 2>&1 | sort -t'|' -k2 -n | tail -6; done
+          /tmp/org/bin/python -m pytest --durations=12 tests/test_companion_interface.py tests/test_sched_kinds.py tests/test_sched_recovery.py
 
   systems:
     name: ${{ matrix.os }}, Python ${{ matrix.python }}
