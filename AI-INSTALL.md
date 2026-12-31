@@ -60,7 +60,7 @@ atlas setup --yes
 atlas setup --verify
 ```
 
-- `--plan` only reads. Its fields `features`, `tools`, `problems` and `next` say what works, which AI tools were found, what is wrong, and what to do next.
+- `--plan` only reads; it asks the AI tools that it finds for their version. Its fields `features`, `tools`, `problems` and `next` say what works, which AI tools were found, what is wrong, and what to do next.
 - `--yes` creates the home `~/.atlas` if there is none. An existing one stays as it is.
 - `--verify` works in a throwaway home, for up to a minute. `FAILED` is a fault: report it. `UNSUPPORTED` and `NOT TESTED` are not faults, and not successes either. **"A worker that could not be confined is refused: PASSED" means that the protection works. It does not mean that workers work.**
 

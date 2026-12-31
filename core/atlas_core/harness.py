@@ -129,12 +129,20 @@ def _real_home() -> Path:
 
 # -------------------------------------------------------------- detection
 
+def _tool_env(home: Path) -> dict:
+    """The environment in which a tool takes `home` for the user's folder. Windows tools look at USERPROFILE and AppData, not at HOME."""
+    env = {**os.environ, "HOME": str(home)}
+    if platforms.WINDOWS and home != _real_home():
+        env |= {"USERPROFILE": str(home), "APPDATA": str(home / "AppData" / "Roaming"), "LOCALAPPDATA": str(home / "AppData" / "Local")}
+    return env
+
+
 def _version(paths: AtlasPaths, binary: str, args: list[str]) -> tuple[str | None, str | None]:
     """Run ONLY the adapter's version args (e.g. --version), short timeout."""
     try:
         proc = subprocess.run([binary, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True,
                               timeout=VERSION_TIMEOUT_S, shell=False,
-                              env={**os.environ, "HOME": str(paths.home)}, encoding="utf-8")
+                              env=_tool_env(paths.home), encoding="utf-8")
     except (OSError, subprocess.TimeoutExpired) as e:
         return None, f"version check failed ({e.__class__.__name__})"
     lines = (proc.stdout or proc.stderr or "").strip().splitlines()

@@ -1,6 +1,7 @@
 """`atlas setup`: looking changes nothing, creating asks, and what may be passed on names nobody."""
 import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -89,3 +90,19 @@ def test_a_wrong_answer_is_a_failure_and_not_an_error(tmp_path):
     t.check("b", lambda: None)
     t.check("c", lambda: ("UNSUPPORTED", "why"))
     assert [r["state"] for r in t.rows] == ["FAILED", "PASSED", "UNSUPPORTED"] and "ended with 2" in t.rows[0]["detail"]
+
+
+def test_a_tool_asked_for_its_version_takes_the_given_folder_for_the_users(tmp_path, monkeypatch):
+    """Windows programs do not look at HOME: without the others, a check in a throwaway folder would reach the real profile."""
+    from atlas_core import harness, platforms
+    monkeypatch.setattr(platforms, "WINDOWS", True)
+    env = harness._tool_env(tmp_path)
+    assert {k: Path(env[k]).is_relative_to(tmp_path) for k in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA")} == dict.fromkeys(("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"), True)
+    assert harness._tool_env(platforms.user_home()).get("USERPROFILE") == os.environ.get("USERPROFILE")
+
+
+def test_a_report_that_exists_is_named_before_the_checks_run(tmp_path, monkeypatch, capsys):
+    from atlas_core import api
+    (tmp_path / "r.json").write_text("mine")
+    monkeypatch.setattr(api, "self_check", lambda: pytest.fail("a minute of checks for nothing"))
+    assert cli.main(["setup", "--verify", "--report", str(tmp_path / "r.json")]) == 2 and (tmp_path / "r.json").read_text() == "mine"

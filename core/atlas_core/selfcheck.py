@@ -121,7 +121,17 @@ def _checks(t: Trial):
         assert any(s["id"] == "tidy-notes" and s["valid"] for s in t.atlas("skills", "list", js=True))
 
     def dependencies():
-        t.atlas("agents", "dependencies", js=True)
+        t.atlas("agents", "create", "note-keeper", "--name", "Note keeper", "--description", "Keeps notes tidy.")
+        draft = t.home / "state" / "staging" / "agents" / "note-keeper" / "profile.yaml"
+        text = draft.read_text(encoding="utf-8")
+        assert "\nskills: []" in text
+        draft.write_text(text.replace("\nskills: []", "\nskills: [tidy-notes]"), encoding="utf-8", newline="\n")
+        t.atlas("agents", "apply", "note-keeper", "--yes")
+        installed = t.home / "skills" / "global" / "tidy-notes" / "SKILL.md"
+        states = [t.atlas("agents", "dependencies", js=True)]
+        installed.write_text(SKILL + "\nOne more line.\n", encoding="utf-8", newline="\n")
+        states.append(t.atlas("agents", "dependencies", js=True))
+        assert [next(r["state"] for r in s if r["skill"] == "tidy-notes") for s in states] == ["approved", "changed"], "a changed skill was not noticed"
 
     def no_approval():
         project.mkdir()
@@ -223,7 +233,7 @@ def _checks(t: Trial):
     yield "an agent is created, applied and loaded", agent
     yield "an example agent is added", example
     yield "a skill is imported and registered", skill
-    yield "skill dependencies of agents are listed", dependencies
+    yield "a skill that changed after its approval is noticed", dependencies
     yield "access to a project without a person's approval is refused", no_approval
     yield "a registered project is listed", registered
     yield "AI tools are found without changing them", tools

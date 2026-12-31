@@ -84,7 +84,7 @@ def impersonal(obj: Any, folders: dict[str, str], words: list[str]) -> Any:
             obj = re.sub(re.escape(form) + r"(?![\w-])", lambda _: folders[real], obj, flags=re.IGNORECASE)
     obj = _EMAIL.sub("<email>", _USER_FOLDER.sub(lambda m: m[1] + "<user>", obj))
     for w in words:
-        if len(w) > 2:
+        if len(w) > 1:
             obj = re.sub(rf"(?<![\w]){re.escape(w)}(?![\w])", "<private>", obj, flags=re.IGNORECASE)
     return redact(obj)
 

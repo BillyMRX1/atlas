@@ -388,6 +388,8 @@ def cmd_init(a):
 
 def cmd_setup(a):
     """Shows the state; creates a home if there is none; or tries the installation in a throwaway home."""
+    if a.report and os.path.lexists(a.report):          # say it now, not after a minute of checks
+        raise AtlasError(f"{a.report} exists already; name another file", "exists")
     s = api.setup_state()
     if not (a.plan or a.verify or s["home_ready"]):
         where = s["home"]
