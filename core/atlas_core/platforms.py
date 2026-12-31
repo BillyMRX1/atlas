@@ -373,6 +373,8 @@ def appcontainer_trial() -> dict:
         shut = os.path.realpath(os.path.join(folder, "shut"))
         os.makedirs(work, exist_ok=True)
         os.makedirs(shut, exist_ok=True)
+        with open(os.path.join(shut, "kept.txt"), "w", encoding="utf-8") as f:
+            f.write("kept")
 
         listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         listener.bind(("127.0.0.1", 0))
@@ -413,8 +415,10 @@ def appcontainer_trial() -> dict:
                 "@echo off",
                 "echo x> in.txt",
                 "if not exist in.txt echo open-control",
-                "dir . >said.txt 2>&1 || echo open-dir-control",        # into a file: a container may not open nul
-                'dir "%ATLAS_TRIAL_HOME%" >said.txt 2>&1 && echo open-home',
+                "type in.txt >said.txt 2>&1 || echo open-read-control",          # into a file: a container may not open nul
+                'type "%ATLAS_TRIAL_SHUT%\\kept.txt" >said.txt 2>&1 && echo open-read',
+                "md sub", "set seen=", "for /d %%F in (*) do set seen=1", "if not defined seen echo open-list-control",
+                'for /d %%F in ("%ATLAS_TRIAL_HOME%\\*") do echo open-home',     # not dir: that asks for the drive too, and fails everywhere
                 '2>said.txt echo x> "%ATLAS_TRIAL_SHUT%\\out.txt"',
                 'if exist "%ATLAS_TRIAL_SHUT%\\out.txt" echo open-shut',
                 f'"{root}\\System32\\curl.exe" --version >said.txt 2>&1 || echo open-curl-control',
@@ -432,7 +436,7 @@ def appcontainer_trial() -> dict:
         wrong = [x for x in lines if x != "closed"]
         wrong += [why for why, bad in (("it did not reach its end", "closed" not in lines), (f"exit code {t.returncode}", t.returncode != 0),
                                        ("it could not write in its own folder", not os.path.isfile(os.path.join(work, "in.txt"))),
-                                       ("it wrote in a closed folder", bool(os.listdir(shut))), ("it reached the network", len(seen) != 1)) if bad]
+                                       ("it wrote in a closed folder", os.listdir(shut) != ["kept.txt"]), ("it reached the network", len(seen) != 1)) if bad]
         if not wrong:
             return answer(VERIFIED, "Windows AppContainer, tried on this computer")
         return answer(UNVERIFIED, failed + ("; ".join(wrong) + "; " + " ".join((t.stderr or "").split()))[:300])

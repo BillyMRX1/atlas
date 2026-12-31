@@ -728,6 +728,8 @@ def _run(argv: list[str], *, cap: dict, project_root: str, evidence_dir: Path, c
                 stopped = "cleanup"          # something of this run may still be alive: never report success
             if stopped is None and os.fstat(out.fileno()).st_size + os.fstat(err.fileno()).st_size > lim["output_mb"] << 20:
                 stopped = "output"          # finished between two checks
+            if stopped is None and pairs is not None and _largest(area / "s", area / "e", area / "p") > lim["file_mb"] << 20:
+                stopped = "output"          # Windows has no limit for one file: it is looked at once more at the end
             texts = []
             for f in (out, err):
                 f.seek(0)

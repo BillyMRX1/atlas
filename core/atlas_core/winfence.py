@@ -212,6 +212,10 @@ def _boxed(fence: Fence, target: list[str], env: dict[str, str], area: Path, box
         else:
             boxed_env[name] = inside(places, value)
     boxed_cwd = inside(places, str(fence.cwd))
+    for p in fence.read_only:                    # a read entry below a write entry: the launcher denies every change there
+        kept = inside(places, str(p))
+        if os.path.lexists(kept) and _covers(kept, write_list):
+            read_list.append(kept)
     if not _covers(boxed_cwd, read_list + write_list):
         raise SandboxUnavailable(f"the cwd does not lie in a folder that may be read: {boxed_cwd}")
 

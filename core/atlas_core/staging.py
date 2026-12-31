@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import shutil
 import stat
 from pathlib import Path
@@ -49,7 +50,12 @@ def _topmost(rel: str) -> str:
     return rel
 
 
+MAX_FILES, MAX_BYTES = 200_000, 4 << 30          # of a copy, and of the changes that come back
+
+
 def _under(rel: str, roots) -> bool:
+    if platforms.WINDOWS:                        # there VENDOR/x lands in the project's vendor
+        rel, roots = rel.casefold(), [r.casefold() for r in roots if r]
     return any(rel == r or rel.startswith(r + "/") for r in roots if r)
 
 
@@ -89,6 +95,10 @@ def _rel_under(p: Path, root: Path) -> str | None:
             return None
 
 
+# Names that Windows opens as another one: a short name (VENDOR~1), a dot or space at the end, a stream, a device.
+_OTHER_NAME = re.compile(r"~[0-9]|[. ]$|:|^(con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])(\.|$)", re.IGNORECASE)
+
+
 def _refusal(rel: str, now_copy: str | None, closed, read_only) -> str | None:
     """Why a change to rel may not come back, or None."""
     if guarded(rel):
@@ -97,6 +107,8 @@ def _refusal(rel: str, now_copy: str | None, closed, read_only) -> str | None:
         return f"'{rel}' lies in a closed part of the project"
     if _under(rel, read_only):
         return f"'{rel}' lies in a read-only part of the project"
+    if platforms.WINDOWS and any(_OTHER_NAME.search(part) for part in rel.split("/")):
+        return f"Windows may open '{rel}' under another name"
     if now_copy == "?":
         return f"'{rel}' is neither a file, a link nor a folder"
     if now_copy is not None and now_copy.startswith("l:"):
@@ -111,7 +123,7 @@ def _refusal(rel: str, now_copy: str | None, closed, read_only) -> str | None:
 
 
 def make(project: Path, copy: Path, manifest: Path, *, closed=(), read_only=(),
-         max_files: int = 200_000, max_bytes: int = 4 << 30) -> list[str]:
+         max_files: int = MAX_FILES, max_bytes: int = MAX_BYTES) -> list[str]:
     """Copy project to copy without following links and record every copied file and link in manifest.
     Returns the skipped guarded paths, only the topmost of each. Raises SandboxUnavailable before anything is
     copied when the project is too large."""
@@ -184,10 +196,11 @@ def make(project: Path, copy: Path, manifest: Path, *, closed=(), read_only=(),
     return sorted(skipped)
 
 
-def apply(manifest: Path, *, only=None) -> dict:
+def apply(manifest: Path, *, only=None, max_files: int = MAX_FILES, max_bytes: int = MAX_BYTES) -> dict:
     """Bring the worker's allowed changes from the copy back into the project. Compares the manifest, the copy and
     the project for every candidate, judges all of them, and only then writes: deletions first, then files, then
-    links. Empty folders do not count and are not brought over."""
+    links. Empty folders do not count and are not brought over. Changes over max_files or max_bytes are refused as a
+    whole: a worker must not fill the project's disk."""
     manifest = Path(manifest)
     data = fsutil.read_json(manifest)
     if not isinstance(data, dict) or any(k not in data for k in _KEYS) or not isinstance(data["files"], dict):
@@ -292,6 +305,12 @@ def apply(manifest: Path, *, only=None) -> dict:
             written.append(rel)
     written = judge_parents(written)
     links = judge_parents(links)
+
+    size = sum((copy / rel).lstat().st_size for rel in written)
+    if len(written) + len(links) > max_files or size > max_bytes:
+        too_much = f"the changes are more than Atlas brings back at once ({len(written) + len(links)} files, {size} bytes)"
+        refused += [{"path": rel, "why": too_much} for rel in (*deleted, *written, *links)]
+        deleted, written, links = [], [], []
 
     for rel in deleted:                          # deletions first, then the folders they leave empty
         target = project / rel

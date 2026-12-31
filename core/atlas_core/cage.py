@@ -355,6 +355,11 @@ def _sweep(api):
             pass
 
 
+def _below(path, folder):
+    """Whether path lies strictly below folder; both are real paths."""
+    return path != folder and os.path.commonpath([path, folder]) == folder
+
+
 def _icacls(icacls, args):
     """One icacls call with no window. A failure is a refusal."""
     r = subprocess.run([icacls] + args, creationflags=0x08000000, capture_output=True)
@@ -383,8 +388,13 @@ def granted(sid_text, spec):
                     second = "*%s:(OI)(IO)(%s)" % (sid_text, "R" if kind == "read" else "R,W,D")
                 else:
                     first, second = "*%s:(OI)(CI)%s" % (sid_text, rights), None
+                given.append(path)                        # before the call: one that fails half way is taken back too
+                if kind == "read" and any(_below(real, w) for w in write):
+                    # read-only inside a folder that may be written: what is inherited from above is denied here, by name of each right
+                    shape = "(OI)(CI)" if os.path.isdir(real) else ""
+                    _icacls(icacls, [path, "/deny", "*%s:%s(WD,AD,WEA,WA,DE,DC)" % (sid_text, shape), "/Q"])
+                    continue
                 _icacls(icacls, [path, "/grant", first] + ([second] if second else []) + ["/Q"])
-                given.append(path)
         yield
     except BaseException:
         for path in reversed(given):
@@ -399,6 +409,9 @@ def job(spec):
     handle = api.kernel32.CreateJobObjectW(None, spec["mark"])
     if not handle:
         raise Refused("cannot make the job (winerror " + str(ctypes.get_last_error()) + ")")
+    if ctypes.get_last_error() == 183:                    # ERROR_ALREADY_EXISTS: then its limits and its processes are somebody else's
+        api.kernel32.CloseHandle(handle)
+        raise Refused("a job with this mark exists already")
     try:
         limits = JobLimits()
         limits.LimitFlags = 0x2000 | 0x8 | 0x200 | 0x400   # KILL_ON_JOB_CLOSE | ACTIVE_PROCESS | JOB_MEMORY | DIE_ON_UNHANDLED_EXCEPTION
