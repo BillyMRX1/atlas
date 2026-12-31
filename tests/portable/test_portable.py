@@ -67,6 +67,25 @@ def test_a_home_may_have_any_name(tmp_path, name):
     assert "already" in a("init", ok=False)
 
 
+def test_output_to_a_file_or_program_is_utf8_whatever_the_system_prefers(atlas):
+    env = {**atlas.env, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}         # what a Windows program gets by default
+    folder = atlas.base / "日本 ä"
+    folder.mkdir()
+    (atlas.home / "config" / "projects.yaml").write_text(json.dumps({"schema_version": 1, "projects": [{"id": "demo", "path": str(folder), "access": "read_only"}]}), encoding="utf-8")
+    for args in (["projects", "list"], ["--json", "projects", "list"]):
+        r = subprocess.run(atlas.argv(*args), env=env, cwd=atlas.base, capture_output=True, timeout=60)
+        assert r.returncode == 0 and "demo" in r.stdout.decode("utf-8"), r.stderr[-600:]
+    r = subprocess.run(atlas.argv("status"), env={**env, "ATLAS_HOME": str(folder)}, cwd=atlas.base, capture_output=True, timeout=60)
+    assert "日本 ä" in (r.stdout + r.stderr).decode("utf-8"), r
+
+
+def test_which_project_paths_are_complete():
+    from atlas_core import config
+    good, bad = ["~", "~/x"], ["", "x", "./x", "../x", "~x"]
+    good, bad = (good + [r"C:\x", "C:/x", r"\\srv\share\x", r"~\x"], bad + [r"\x", "C:x", "/x"]) if WINDOWS else (good + ["/x"], bad + [r"C:\x"])
+    assert ([p for p in good if not config.project_path_ok(p)], [p for p in bad if config.project_path_ok(p)]) == ([], [])
+
+
 def test_doctor_tells_this_system_and_an_honest_sandbox_state(atlas):
     rows = {r["check"]: r for r in atlas("doctor", "--system", js=True)}
     assert platforms.NAME in rows["platform"]["detail"]

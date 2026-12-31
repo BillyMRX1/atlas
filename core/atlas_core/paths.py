@@ -164,7 +164,7 @@ def safe_join(base: Path, rel: str | os.PathLike) -> Path:
     if not s or "\x00" in s:
         raise PathError("empty or NUL path")
     p = Path(s)
-    if p.is_absolute():
+    if p.is_absolute() or p.drive or p.root:        # Windows calls C:x and \x relative; both leave the folder
         raise PathError(f"absolute path not allowed: {s}")
     if any(part == ".." for part in p.parts):
         raise PathError(f"'..' not allowed: {s}")

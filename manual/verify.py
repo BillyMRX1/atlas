@@ -63,7 +63,7 @@ def main() -> int:
         print("this folder has no dist/atlas_core-*.whl; unpack the whole kit"); return 3
     base = Path(tempfile.mkdtemp(prefix="atlas-check-")).resolve()
     env = {k: v for k, v in os.environ.items() if not k.startswith(("ATLAS_", "PYTHON", "UV_", "PIP_", "VIRTUAL_ENV"))}
-    env |= {"ATLAS_TARGET_HOME": str(base / "user"), "ATLAS_COORDINATION_DIR": str(base / "coordination"), "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+    env |= {"ATLAS_TARGET_HOME": str(base / "user"), "ATLAS_COORDINATION_DIR": str(base / "coordination"), "PYTHONDONTWRITEBYTECODE": "1"}
     (base / "user").mkdir()
     uv = shutil.which("uv")
 

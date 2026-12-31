@@ -321,6 +321,15 @@ def accelerator() -> dict:
     return {"kind": "unknown", "detail": "no accelerator information; models may still run on the CPU or on one Atlas cannot see"}
 
 
+def utf8_streams() -> None:
+    """Text in and out is UTF-8 on every system. Windows gives a program whose output goes to a file or to another program
+    an old character set instead, and printing a name outside of it ended the program."""
+    import sys
+    for s in (sys.stdin, sys.stdout, sys.stderr):
+        if s is not None and hasattr(s, "reconfigure") and (s.encoding or "").lower().replace("-", "") != "utf8":
+            s.reconfigure(encoding="utf-8", errors="strict" if s is sys.stdin else "backslashreplace")
+
+
 def describe() -> dict:
     import platform
     return {"system": NAME, "release": platform.release(), "machine": platform.machine(), "python": platform.python_version(),

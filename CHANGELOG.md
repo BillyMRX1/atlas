@@ -22,6 +22,10 @@ The first published preview, for evaluation. The versions between 0.1.0a1 and th
 - `--json` also works after `setup` and `doctor`.
 - Files named on the command line that are missing or not valid give a message and not a Python error.
 
+**Corrected**
+- On Windows, output to a file or another program is UTF-8. Before, a name outside the Western character set ended Atlas with a Python error.
+- On Windows, projects with paths such as `C:\work` can be registered.
+
 **For contributors**
 - [AGENTS.md](AGENTS.md), `docs/development/` and `docs/decisions/`; `python3 dev/check.py` enforces the structure.
 

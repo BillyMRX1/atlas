@@ -39,7 +39,7 @@ class Trial:
         self.base, self.home, self.user, self.rows = base, base / "home ä 日本", base / "user", []
         self.user.mkdir()
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("ATLAS_")} | {
-            "ATLAS_TARGET_HOME": str(self.user), "ATLAS_COORDINATION_DIR": str(base / "coordination"), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1"}
+            "ATLAS_TARGET_HOME": str(self.user), "ATLAS_COORDINATION_DIR": str(base / "coordination"), "PYTHONDONTWRITEBYTECODE": "1"}
 
     def program(self, name: str) -> list[str]:
         """The installed program itself; a checkout without one is started through its entry point."""

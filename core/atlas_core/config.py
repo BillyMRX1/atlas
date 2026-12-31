@@ -10,7 +10,7 @@ from typing import Any
 
 import jsonschema
 
-from . import workers
+from . import platforms, workers
 from .fsutil import read_json, read_yaml, sha256_file
 from .paths import AtlasPaths, canonical, resolve_user_path
 
@@ -157,7 +157,7 @@ def projects(paths: AtlasPaths) -> list[dict]:
 
 
 def project_path_ok(path: str) -> bool:
-    return path == "~" or path.startswith(("~/", "/"))
+    return path == "~" or path.startswith(("~/", "~\\") if platforms.WINDOWS else "~/") or Path(path).is_absolute()     # C:\… on Windows
 
 
 def usable_mcp_servers(paths: AtlasPaths) -> tuple[dict, dict[str, str]]:

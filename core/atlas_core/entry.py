@@ -2,7 +2,7 @@
 import sys
 from contextlib import contextmanager
 
-from . import require_platform
+from . import platforms, require_platform
 from .errors import missing_part
 
 
@@ -17,6 +17,7 @@ def _complete(program: str):
 
 def cli() -> None:
     require_platform("atlas")
+    platforms.utf8_streams()
     with _complete("atlas"):
         from .cli import main
         sys.exit(main())
@@ -24,6 +25,7 @@ def cli() -> None:
 
 def mcp() -> None:
     require_platform("atlas-mcp")
+    platforms.utf8_streams()
     with _complete("atlas-mcp"):
         from .gateway import main
         sys.exit(main())

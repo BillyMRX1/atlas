@@ -532,7 +532,7 @@ def safe_read(path: Path, roots: list[Path], max_bytes: int = 32 << 20, closed: 
     """Read a file sandboxed code may have produced, as Atlas. A symlink planted there must not make
     Atlas read something else, so the check is on the file actually opened."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0))
     except OSError:
         return None
     with os.fdopen(fd, "rb") as fh:
