@@ -49,9 +49,10 @@ def world(tmp_path, monkeypatch):
     for d in ("a/work", "a/tools"):
         (tmp_path / d).mkdir(parents=True)
     spec = {"mark": "atlas.run.0123456789", "area": str(tmp_path / "a"), "cwd": str(tmp_path / "a/work"), "read": [str(tmp_path / "a/tools")], "write": [str(tmp_path / "a/work")],
-            "model_port": None, "memory_mb": 64, "processes": 4, "data": [], "parent": None, "cpu_s": None}
+            "model_port": None, "inside_port": None, "memory_mb": 64, "processes": 4, "data": [], "parent": None, "cpu_s": None}
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     monkeypatch.setattr(ctypes, "get_last_error", lambda: 5, raising=False)
+    monkeypatch.setattr(cage, "_profiles", lambda: [])
     monkeypatch.setattr(cage.shutil, "which", lambda c, **k: c)
     monkeypatch.setattr(cage.time, "monotonic", iter(range(0, 100000, 3)).__next__)
     monkeypatch.setattr(cage.time, "sleep", lambda s: None)
@@ -196,3 +197,53 @@ def test_the_shapes_of_the_calls(monkeypatch):
     ctypes.POINTER(ctypes.c_size_t).from_param(ctypes.byref(ctypes.c_size_t()))
     k.InitializeProcThreadAttributeList.argtypes[3].from_param(ctypes.byref(ctypes.c_size_t()))
     assert k.CreateProcessW.argtypes[8].from_param(ctypes.byref(cage.StartupInfoEx())) and len(k.CreateProcessW.argtypes) == 10
+
+
+def test_the_job_is_made_before_the_container(world, monkeypatch):
+    order = []
+
+    @contextlib.contextmanager
+    def make_job(spec):
+        order.append("job")
+        yield 900
+
+    @contextlib.contextmanager
+    def make_container(name):
+        order.append("container")
+        yield ctypes.c_void_p(1), SID
+
+    monkeypatch.setattr(cage, "job", make_job)
+    monkeypatch.setattr(cage, "container", make_container)
+    assert world.go() == 7
+    assert order == ["job", "container"]
+
+
+def test_the_sweep_leaves_the_living_and_removes_the_dead(world, monkeypatch):
+    """A living run keeps its profile; a dead one loses it; a foreign name is never opened nor deleted."""
+    live, dead = "atlas.run." + "a" * 32, "atlas.run." + "b" * 32
+    monkeypatch.setattr(cage, "_profiles", lambda: [live, dead, "microsoft.windows.x", "atlas.run.short"])
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 2)
+    opened, deleted = [], []
+
+    def open_job(access, inherit, name):
+        opened.append((access, name))
+        return 900 if name == live else 0
+    api = SimpleNamespace(kernel32=SimpleNamespace(OpenJobObjectW=open_job, CloseHandle=lambda h: None),
+                          userenv=SimpleNamespace(DeleteAppContainerProfile=deleted.append), advapi32=SimpleNamespace())
+    cage._sweep(api)
+    assert opened == [(0x4, live), (0x4, dead)] and deleted == [dead]
+
+
+def test_the_sweep_leaves_what_an_error_five_says(world):
+    dead = "atlas.run." + "b" * 32
+    monkeypatch = None                     # the world fixture has already made the last error 5
+    cage._profiles_orig = cage._profiles   # keep the fixture's stand-in below
+    cage._profiles = lambda: [dead]
+    deleted = []
+    api = SimpleNamespace(kernel32=SimpleNamespace(OpenJobObjectW=lambda *a: 0, CloseHandle=lambda h: None),
+                          userenv=SimpleNamespace(DeleteAppContainerProfile=deleted.append), advapi32=SimpleNamespace())
+    try:
+        cage._sweep(api)
+    finally:
+        cage._profiles = cage._profiles_orig
+    assert not deleted

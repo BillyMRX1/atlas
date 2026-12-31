@@ -60,7 +60,7 @@ def test_a_side_that_breaks_off_ends_the_other():
 def world(tmp_path, monkeypatch):
     (tmp_path / "tools/python").mkdir(parents=True)
     (tmp_path / "tools/python/python.exe").write_bytes(b"")
-    w = SimpleNamespace(made=[], sddl=[], waited=[], closed=[], home=tmp_path / "tools", spec={"model_port": 18080, "read": [str(tmp_path / "tools")]}, fail=False, stop=threading.Event())
+    w = SimpleNamespace(made=[], sddl=[], waited=[], closed=[], home=tmp_path / "tools", spec={"model_port": 18080, "inside_port": 18081, "read": [str(tmp_path / "tools")]}, fail=False, stop=threading.Event())
 
     class Win:
         def __init__(self, *names):
@@ -112,7 +112,7 @@ def test_the_pipe_is_there_before_the_command_and_for_this_container_only(world)
         assert len(world.made) >= 1 and 701 not in world.closed          # the first pipe stays open: a client may come at once
         name = world.made[0][0]
         assert name.startswith("\\\\.\\pipe\\atlas-") and len(name) == len("\\\\.\\pipe\\atlas-") + 32
-        assert cmd == [str(world.home / "python" / "python.exe"), "-I", str(world.home / "cage.py"), "--inner", "18080", name, "--", "pi", "-p"]
+        assert cmd == [str(world.home / "python" / "python.exe"), "-I", str(world.home / "cage.py"), "--inner", "18081", name, "--", "pi", "-p"]
         assert (world.home / "cage.py").read_bytes() == open(cage.__file__, "rb").read()
         assert world.sddl == [f"D:P(A;;GA;;;OW)(A;;GRGW;;;{SID})S:(ML;;NW;;;LW)"] * len(world.sddl) and world.sddl
         assert world.made[0][3] == cage.MOST                             # as many instances as connections
@@ -123,7 +123,7 @@ def test_the_pipe_is_there_before_the_command_and_for_this_container_only(world)
 
 
 def test_without_a_port_nothing_is_made(world):
-    with cage._port({**world.spec, "model_port": None}, ["pi"], SID) as cmd:
+    with cage._port({**world.spec, "model_port": None, "inside_port": None}, ["pi"], SID) as cmd:
         assert cmd == ["pi"] and not world.made and not (world.home / "cage.py").exists()
 
 

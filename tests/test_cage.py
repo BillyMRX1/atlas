@@ -2,6 +2,7 @@
 import ctypes
 import json
 import os
+import secrets
 import shutil
 import socket
 import subprocess
@@ -26,11 +27,12 @@ def test_the_structures_have_the_sizes_of_64_bit_windows():
 def spec(area, /, **kw):
     for d in ("work", "tools"):
         (area / d).mkdir(parents=True, exist_ok=True)
-    return {"mark": MARK, "area": str(area), "cwd": str(area / "work"), "read": [str(area / "tools")], "write": [str(area / "work")], "model_port": None, "memory_mb": 2048, "processes": 64, "data": [], "parent": None, "cpu_s": None, **kw}
+    kw.setdefault("mark", "atlas.run." + secrets.token_hex(16))
+    return {"area": str(area), "cwd": str(area / "work"), "read": [str(area / "tools")], "write": [str(area / "work")], "model_port": None, "inside_port": None, "memory_mb": 2048, "processes": 64, "data": [], "parent": None, "cpu_s": None, **kw}
 
 
 def test_a_good_spec_is_accepted(tmp_path):
-    assert cage.checked(spec(tmp_path / "a"))["mark"] == MARK
+    assert cage.checked(spec(tmp_path / "a", mark=MARK))["mark"] == MARK
 
 
 @pytest.mark.parametrize("change", [{"mark": "../x"}, {"mark": ""}, {"mark": None}, {"area": "relative"}, {"read": ["C:\\"]}, {"write": [str(Path.home())]}, {"read": ["/"]}, {"cwd": "/"}, {"model_port": 0}, {"model_port": 70000},
@@ -135,14 +137,18 @@ def test_real_the_model_port_and_no_other(tmp_path):
     good, bad = (socket.create_server(("127.0.0.1", 0)) for _ in range(2))
     for s in (good, bad):
         threading.Thread(target=serve, args=(s,), daemon=True).start()
+    free = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    free.bind(("127.0.0.1", 0))
+    inside = free.getsockname()[1]
+    free.close()
     a, b = good.getsockname()[1], bad.getsockname()[1]
     out, err = go(tmp_path / "a", """
 import socket, sys
 for p in sys.argv[1:]:
     try:
         c = socket.create_connection(("127.0.0.1", int(p)), 8); c.sendall(b"hello"); print(c.recv(99).decode())
-    except OSError: print("no")""", a, b, model_port=a)
-    assert out.split("\n")[:2] == ["got hello", "no"], (out, err)
+    except OSError: print("no")""", inside, b, a, model_port=a, inside_port=inside)
+    assert out.split("\n")[:3] == ["got hello", "no", "no"], (out, err)
 
 
 @WIN
@@ -246,6 +252,23 @@ def test_real_no_other_process_can_be_opened_and_no_rights_are_left_on_the_user_
     out, err = go(tmp_path / "a", "import ctypes, sys; k = ctypes.WinDLL('kernel32'); print(bool(k.OpenProcess(0x1, False, int(sys.argv[1]))), bool(k.OpenProcess(0x10, False, int(sys.argv[1]))))", os.getpid())
     assert out.split() == ["False", "False"], (out, err)
     assert "S-1-15-2" not in subprocess.run(["icacls", str(Path.home())], capture_output=True, text=True).stdout
+
+
+@WIN
+def test_real_the_profile_of_a_killed_run_goes_with_the_next_one(tmp_path):
+    """A killed launcher leaves its container profile behind; the next run sweeps it away."""
+    a = tmp_path / "a"
+    p = start(a, "import time\ntime.sleep(60)")
+    mark = json.loads((a.parent / "spec.json").read_text(encoding="utf-8"))["mark"]
+    end = time.monotonic() + 60
+    while mark not in cage._profiles() and time.monotonic() < end:
+        time.sleep(0.1)
+    assert mark in cage._profiles()
+    p.kill()
+    p.communicate(timeout=60)
+    time.sleep(1)
+    go(a, "pass")
+    assert mark not in cage._profiles()
 
 
 @WIN

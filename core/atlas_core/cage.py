@@ -12,8 +12,9 @@ from ctypes import POINTER, byref, c_byte, c_int, c_int64, c_size_t, c_uint16, c
 from types import SimpleNamespace
 
 USAGE = "usage: cage.py SPEC.json -- CMD ARG..."
-KEYS = ("mark", "area", "cwd", "read", "write", "model_port", "memory_mb", "processes", "data", "parent", "cpu_s")
+KEYS = ("mark", "area", "cwd", "read", "write", "model_port", "memory_mb", "processes", "data", "parent", "cpu_s", "inside_port")
 MARK = re.compile(r"[A-Za-z0-9.]{8,64}")
+SWEPT = re.compile(r"atlas\.(run|verify)\.[0-9a-f]{32}")
 
 
 class StartupInfoEx(ctypes.Structure):
@@ -75,7 +76,7 @@ class NotStarted(Exception):
 
 
 def run(spec, cmd):
-    """Confine and start CMD and return its exit code. The order: container, model port, rights, job, suspended start, the wait, the end."""
+    """Confine and start CMD and return its exit code. The order: job, container, model port, rights, suspended start, the wait, the end."""
     if shutil.which(cmd[0]) is None:
         raise NotStarted(cmd[0] + " is not a program that exists")
     if not os.environ.get("LOCALAPPDATA"):
@@ -87,8 +88,9 @@ def run(spec, cmd):
         ph = k.OpenProcess(0x00100000, False, spec["parent"])       # SYNCHRONIZE only
         if not ph:
             raise Refused("the process that watches this run is gone")
+    _sweep(api)
     try:
-        with container(spec["mark"]) as (sid, sid_text), _port(spec, cmd, sid_text) as cmd, granted(sid_text, spec), job(spec) as job_handle:
+        with job(spec) as job_handle, container(spec["mark"]) as (sid, sid_text), _port(spec, cmd, sid_text) as cmd, granted(sid_text, spec):
             me = k.GetCurrentProcess()
             dup = []
             buf = None
@@ -226,6 +228,13 @@ def checked(spec):
         raise ValueError("cwd must be at or below one of write")
     if spec["model_port"] is not None:
         _int(spec["model_port"], "model_port", 1, 65535)
+    inside = spec["inside_port"]
+    if inside is not None:
+        _int(inside, "inside_port", 1, 65535)
+    if (inside is None) != (spec["model_port"] is None):
+        raise ValueError("inside_port must be None exactly when model_port is")
+    elif inside is not None and inside == spec["model_port"]:
+        raise ValueError("inside_port must differ from model_port")
     _int(spec["memory_mb"], "memory_mb", 1)
     _int(spec["processes"], "processes", 1)
     if spec["parent"] is not None:
@@ -257,6 +266,7 @@ def _api():
         shape(a, "FreeSid", [c_void_p], c_void_p)
         shape(k, "LocalFree", [c_void_p], c_void_p)
         shape(k, "CreateJobObjectW", [c_void_p, c_wchar_p], c_void_p)
+        shape(k, "OpenJobObjectW", [c_uint32, c_int, c_wchar_p], c_void_p)
         shape(k, "SetInformationJobObject", [c_void_p, c_uint32, c_void_p, c_uint32], c_int)
         shape(k, "AssignProcessToJobObject", [c_void_p, c_void_p], c_int)
         shape(k, "ResumeThread", [c_void_p], c_uint32)
@@ -299,6 +309,50 @@ def container(name):
     finally:
         api.userenv.DeleteAppContainerProfile(name)
         api.advapi32.FreeSid(sid)
+
+
+def _profiles():
+    """The name of every AppContainer profile of this user, read from the Moniker of each of its sub-keys."""
+    import winreg
+    root = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppContainer\Mappings"
+    try:
+        base = winreg.OpenKey(winreg.HKEY_CURRENT_USER, root)
+    except OSError:
+        return []
+    names = []
+    try:
+        i = 0
+        while True:
+            try:
+                sub = winreg.EnumKey(base, i)
+            except OSError:
+                break
+            i += 1
+            try:
+                with winreg.OpenKey(base, sub) as key:
+                    value, _ = winreg.QueryValueEx(key, "Moniker")
+            except OSError:
+                continue
+            if isinstance(value, str):
+                names.append(value)
+    finally:
+        winreg.CloseKey(base)
+    return names
+
+
+def _sweep(api):
+    """Remove the container profiles of runs that are gone: a job handle on the name means the run lives; no handle and last error 2 means a killed launcher left its profile. Never raises."""
+    for name in _profiles():
+        if not SWEPT.fullmatch(name):
+            continue
+        try:
+            handle = api.kernel32.OpenJobObjectW(0x4, False, name)
+            if handle:
+                api.kernel32.CloseHandle(handle)          # the run lives: leave the profile
+            elif ctypes.get_last_error() == 2:
+                api.userenv.DeleteAppContainerProfile(name)
+        except OSError:
+            pass
 
 
 def _icacls(icacls, args):
@@ -464,7 +518,7 @@ def _port(spec, cmd, sid_text):
         raise Refused("cannot copy this file beside the Python of the read folders: " + str(e))
     try:
         threading.Thread(target=_pipe_server, args=(api, name, spec["model_port"], first, sid_text), daemon=True).start()
-        yield [py, "-I", copy, "--inner", str(spec["model_port"]), name, "--"] + list(cmd)
+        yield [py, "-I", copy, "--inner", str(spec["inside_port"]), name, "--"] + list(cmd)
     finally:
         try:
             os.unlink(copy)

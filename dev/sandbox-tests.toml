@@ -72,6 +72,7 @@ required = [
     "tests/test_cage.py::test_real_no_other_process_can_be_opened_and_no_rights_are_left_on_the_user_folders",
     "tests/test_cage.py::test_real_nothing_stays",
     "tests/test_cage.py::test_real_the_model_port_and_no_other",
+    "tests/test_cage.py::test_real_the_profile_of_a_killed_run_goes_with_the_next_one",
     "tests/test_cage.py::test_real_the_run_ends_with_its_watcher",
     "tests/test_winjob.py::test_real_named_job",
 ]
