@@ -94,6 +94,13 @@ PROFILE = {"schema_version": 1, "profiles": {"calc": {
     "steps": [{"id": "check", "argv": [PY, "-B", "-c", "import calc; assert calc.add(2, 3) == 5"], "parser": "exit_code"}]}}}
 
 
+def _grant(env):
+    """The owner's yes to the extra tool folder. A profile without one is as closed as Atlas' own and needs no yes."""
+    if PROFILE["profiles"]["calc"]["extend"]["toolchains"]:
+        plan = api.stage_verification_grant("calc", cwd=str(env.proj))
+        api.apply_change(plan["id"], channel="gui", reviewed_id=plan["id"])
+
+
 def _home(env, repair, sleep):
     """A home with the stand-in, a writing agent, the registered profile and its owner grant."""
     _standin(env.fb, repair, sleep)
@@ -103,8 +110,7 @@ def _home(env, repair, sleep):
              lambda d: d["providers"]["pi-local"].update(endpoint=f"http://127.0.0.1:{server.getsockname()[1]}/v1"))
     make_agent("writer", lambda d: (pin("pi-local", "example-local")(d), d["permissions"].update(filesystem="workspace_write")))
     (env.paths.config / "verify_profiles.yaml").write_text(yaml.safe_dump(PROFILE))
-    plan = api.stage_verification_grant("calc", cwd=str(env.proj))
-    api.apply_change(plan["id"], channel="gui", reviewed_id=plan["id"])
+    _grant(env)
     return env
 
 
@@ -160,8 +166,7 @@ def test_real_a_scheduled_worker(sched):
 def test_real_a_schedule_corrects_until_the_check_passes_and_a_check_alone(sched):
     _standin(sched.fb, repair=True, sleep=False)
     (sched.paths.config / "verify_profiles.yaml").write_text(yaml.safe_dump(PROFILE))
-    plan = api.stage_verification_grant("calc", cwd=str(sched.proj))
-    api.apply_change(plan["id"], channel="gui", reviewed_id=plan["id"])
+    _grant(sched)
     base = agent("job")
     activate(sched, {**base, "work": [{"id": "fix", "kind": "agent_verified", "agent": "writer", "task": TASK, "profile": "calc",
                                        "execution": LOCAL, "max_repairs": 2}]})

@@ -61,10 +61,13 @@ def test_the_code_and_the_list_agree_about_harnesses(repo):
     parity(repo, 'linux = {class = "ci", by = ["tests/test_worker_adapters.py"]}', old)
     f = repo / "core/atlas_core/workers/__init__.py"
     s = f.read_text(encoding="utf-8")
-    assert 'systems=("macos", "linux")' in s
-    f.write_text(s.replace('systems=("macos", "linux")', 'systems=("macos", "linux", "windows")'), encoding="utf-8")
-    assert any("local-workers is unsupported on windows, but pi is started there" in x for x in parity(repo))
-
+    assert 'systems=("macos", "linux", "windows")' in s
+    f.write_text(s.replace('systems=("macos", "linux", "windows")', 'systems=("macos", "linux")'), encoding="utf-8")
+    assert any("local-workers claims ci on windows, but pi is not started there" in x for x in parity(repo)), parity(repo)
+    f.write_text(s, encoding="utf-8")
+    old = re.search(r'id = "local-workers".*?^(windows = .*?)$', (repo / "dev/capabilities.toml").read_text(encoding="utf-8"), re.M | re.S)[1]
+    found = parity(repo, old, 'windows = {class = "unsupported", why = "not tried"}')
+    assert any("local-workers is unsupported on windows, but pi is started there" in x for x in found), found
 
 def test_the_page_says_the_same(repo):
     found = parity(repo, "| Web page", "| Web side", "docs/platforms.md")
