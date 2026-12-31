@@ -35,7 +35,8 @@ def atlas_env(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     runtime = tmp_path / "runtime"          # this code stands in for the active release
     runtime.mkdir()
-    (runtime / "current").symlink_to(REPO)
+    from atlas_core import platforms
+    platforms.make_link(runtime / "current", str(REPO))
     monkeypatch.setenv("ATLAS_RUNTIME_DIR", str(runtime))
     monkeypatch.setenv("ATLAS_COORDINATION_DIR", str(tmp_path / "coordination"))
     monkeypatch.delenv("ATLAS_DELEGATION_DEPTH", raising=False)

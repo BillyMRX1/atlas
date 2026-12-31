@@ -85,4 +85,4 @@ Who decides what, in full: [owners.md](development/owners.md). Who may import wh
 
 ## Platform
 
-What differs between systems is in `platforms.py`, and process ownership in `owned.py`. Workers and sandboxed checks need the macOS sandbox and are refused elsewhere; the rest runs on Linux and Windows too: [platforms.md](platforms.md).
+What differs between systems is in `platforms.py`, and process ownership in `owned.py`. Local workers with Pi and sandboxed checks run on all three systems, where a trial on this computer shows that the sandbox closes; the cloud workers are macOS only: [platforms.md](platforms.md).

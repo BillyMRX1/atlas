@@ -70,7 +70,7 @@ atlas --json --caller mytool agents load code-reviewer
 
 ## Linux and Windows
 
-`atlas install` writes the same entries; on Windows a skill is connected with a directory junction. Loading agents, skills and MCP tools needs no sandbox, so it is not limited there, but workers are refused: [platforms.md](platforms.md). None of these tools has been tried with Atlas on Linux or Windows yet. To try one:
+`atlas install` writes the same entries; on Windows a skill is connected with a directory junction. Loading agents, skills and MCP tools needs no sandbox, so it is not limited there; as workers these tools are refused on Linux and Windows, except Pi: [platforms.md](platforms.md). None of these tools has been tried with Atlas on Linux or Windows yet. To try one:
 
 ```sh
 atlas install codex --dry-run

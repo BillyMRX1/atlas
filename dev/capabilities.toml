@@ -89,8 +89,8 @@ name = "Scheduler in the foreground"
 commands = ["schedule", "scheduler", "quota"]
 tools = ["atlas_schedule_history", "atlas_schedule_list", "atlas_schedule_show", "atlas_stage_schedule"]
 macos = {class = "native", by = ["tests/test_sched_daemon.py", "tests/test_sched_kinds.py"]}
-linux = {class = "ci", by = ["tests/portable/test_portable.py::test_the_scheduler_runs_in_the_foreground_and_stops_when_asked", "tests/test_sched_runs.py::test_a_local_agent_run_is_completed_unverified_and_never_logs_the_task", "tests/test_sched_kinds.py::test_check_step_passes_and_fails_for_the_right_reason"], note = "local workers and checks from a schedule: on one emulated Ubuntu 26.04 machine"}
-windows = {class = "ci", by = ["tests/portable/test_portable.py::test_the_scheduler_runs_in_the_foreground_and_stops_when_asked"], note = "for commands that Atlas itself brings"}
+linux = {class = "ci", by = ["tests/portable/test_portable.py::test_the_scheduler_runs_in_the_foreground_and_stops_when_asked", "tests/test_sched_runs.py::test_a_local_agent_run_is_completed_unverified_and_never_logs_the_task", "tests/test_sched_kinds.py::test_check_step_passes_and_fails_for_the_right_reason", "tests/test_real_loop.py"], note = "also starts local workers and checks"}
+windows = {class = "ci", by = ["tests/portable/test_portable.py::test_the_scheduler_runs_in_the_foreground_and_stops_when_asked", "tests/test_real_loop.py"], note = "also starts local workers and checks; other commands only if Atlas brings them"}
 
 [[capability]]
 id = "autostart"
@@ -108,8 +108,8 @@ harness = "pi"
 commands = ["run", "jobs", "cancel", "result", "resources", "loops"]
 tools = ["atlas_run_agent", "atlas_job", "atlas_cancel", "atlas_result"]
 macos = {class = "native", by = ["tests/test_runner.py", "tests/test_runner_recovery.py"]}
-linux = {class = "ci", by = ["tests/test_linux_worker.py"], note = "on one emulated Ubuntu 26.04 machine, also with the real Pi and a local model; see [linux.md](linux.md)"}
-windows = {class = "unverified", why = "built; its tests in the real sandbox have not passed there yet"}
+linux = {class = "ci", by = ["tests/test_linux_worker.py", "tests/test_real_pi.py"], note = "also with the real Pi; see [linux.md](linux.md)"}
+windows = {class = "ci", by = ["tests/test_windows_worker.py", "tests/test_real_pi.py"], note = "also with the real Pi; not on an ordinary computer; see [windows.md](windows.md)"}
 
 [[capability]]
 id = "cloud-workers"
@@ -127,8 +127,8 @@ name = "**Checks in a sandbox** (`atlas verify`), `run --verify`"
 commands = ["verify"]
 tools = []
 macos = {class = "native", by = ["tests/test_verification_sandbox.py", "tests/test_verify_loop.py"]}
-linux = {class = "ci", by = ["tests/test_linux_checks.py"], note = "on one emulated Ubuntu 26.04 machine; see [linux.md](linux.md)"}
-windows = {class = "unverified", why = "built; its tests in the real sandbox have not passed there yet"}
+linux = {class = "ci", by = ["tests/test_linux_checks.py", "tests/test_real_loop.py"], note = "see [linux.md](linux.md)"}
+windows = {class = "ci", by = ["tests/test_windows_checks.py", "tests/test_real_loop.py"], note = "not on an ordinary computer; see [windows.md](windows.md)"}
 
 [[capability]]
 id = "app-checks"

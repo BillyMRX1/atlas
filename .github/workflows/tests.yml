@@ -51,7 +51,7 @@ jobs:
   systems:
     name: ${{ matrix.os }}, Python ${{ matrix.python }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 50        # the kit also runs the sandbox tests; Windows needs about fifteen minutes for them
     strategy:
       fail-fast: false
       matrix:

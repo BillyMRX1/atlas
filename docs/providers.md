@@ -1,19 +1,19 @@
 # Providers
 
-A provider is a way to start a worker. You need one only for `atlas run`, `--verify` repairs and scheduled agent steps. Loading agents, sharing skills and MCP work without any, and so does `atlas verify` on macOS.
+A provider is a way to start a worker. You need one only for `atlas run`, `--verify` repairs and scheduled agent steps. Loading agents, sharing skills and MCP work without any, and so does `atlas verify`, where a trial on this computer shows that the sandbox closes.
 
 ## Which case is yours
 
 | You have | You can | Not possible |
 |---|---|---|
-| **No model, no subscription** | try everything in the [tutorial](quickstart.md): agents, skills, projects, approvals, schedules, `atlas review`; on macOS also sandboxed checks | have an agent do something |
+| **No model, no subscription** | try everything in the [tutorial](quickstart.md): agents, skills, projects, approvals, schedules, `atlas review`; sandboxed checks where a trial on this computer shows that the sandbox closes | have an agent do something |
 | **Only an AI coding tool** with its subscription | connect it and load agents into its sessions. It works with its own model, as before. Set up nothing on this page | |
-| **Only a local model** | on macOS, authorize it as `pi-local` below and use `atlas run` | on Windows and Linux Atlas starts no worker. Use the model in a tool that supports local models, such as Pi or OpenCode, and connect that tool |
-| **Both** | work in your coding tool, and on macOS hand suitable tasks to the local model | Atlas does not choose between them by itself |
+| **Only a local model** | authorize it as `pi-local` below and use `atlas run`; on Linux and Windows only where a trial on this computer shows that the sandbox closes | a cloud worker: macOS only |
+| **Both** | work in your coding tool, and hand suitable tasks to the local model where the sandbox closes | Atlas does not choose between them by itself |
 
 Atlas does not need a particular model or computer. It downloads none, starts no model server for you unless you describe one, and never uses a paid provider that you did not authorize. How large a model your computer can run is up to that model's server.
 
-**The rest of this page is about workers, so about macOS.** On Windows and Linux a worker is refused, also with an authorized provider: [platforms.md](platforms.md).
+**The rest of this page is about workers.** Codex, Claude and Antigravity as workers are macOS only. On Linux and Windows Atlas starts a local worker with Pi and a model server on 127.0.0.1, and runs sandboxed checks, only when a trial on this computer shows that the sandbox closes: [platforms.md](platforms.md).
 
 | Id | Starts | Where the model runs | Isolation |
 |---|---|---|---|

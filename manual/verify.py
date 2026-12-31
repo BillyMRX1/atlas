@@ -15,11 +15,13 @@ import json
 import os
 import platform
 import re
+import runpy
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -28,7 +30,6 @@ WINDOWS = sys.platform == "win32"
 SYSTEM = {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux")
 SCRIPTS, EXE = ("Scripts", ".exe") if WINDOWS else ("bin", "")
 rows, logs = [], {}
-TRIALS = {"macos": (), "linux": ("test_bubble.py", "test_linux_state.py", "test_only_run.py"), "windows": ("test_cage.py",)}
 
 
 def clean(text: str, *temps) -> str:
@@ -51,16 +52,31 @@ def report(name, state, detail="", core=True):
     return state == "PASSED"
 
 
-def trial(code: int, text: str) -> tuple[str, str]:
-    """The state and a detail of one pytest run: only a trial that ran completely counts as passed."""
-    lines = [l.strip() for l in text.splitlines() if l.strip()]
-    line = lines[-1] if lines else ""
-    if code not in (0, 5):
-        return "FAILED", line or "no output"
-    found = re.search(r"(\d+) passed", line)
-    if found and int(found.group(1)) > 0 and "skipped" not in line:
-        return "PASSED", line
-    return "BLOCKED", f"not everything could be tried here: {line}" if line else "no output"
+def required(system: str, table: dict) -> tuple[list[str], list[str]]:
+    """The ids one system must pass, in two sorted lists: the sandbox's own tests, and those that need the real Pi."""
+    ids = list(dict.fromkeys((table.get(system) or {}).get("required") or []))
+    pi = sorted(i for i in ids if i.startswith("tests/test_real_pi.py::"))
+    rest = sorted(i for i in ids if not i.startswith("tests/test_real_pi.py::"))
+    return rest, pi
+
+
+def judge(problems: list[str], found: dict[str, str], ids: list[str]) -> tuple[str, str]:
+    """The state and a detail for the gate's problems, what pytest recorded and what the system must pass."""
+    def short(ident: str) -> str:
+        return ident.partition("::")[2] or ident
+
+    if not ids:
+        return "BLOCKED", "this system names no required sandbox test"
+    missing = [i for i in ids if i not in found]
+    bad = [i for i in ids if found.get(i) == "failed"]
+    if not bad and not missing:
+        bad = [p for p in problems if "failed" in p]
+    left = [i for i in ids if found.get(i) != "passed"]
+    if not bad and not missing and not left:
+        return "PASSED", f"{len(ids)} required tests ran and passed"
+    if bad:
+        return "FAILED", f"{len(bad)} of {len(ids)} failed: " + ", ".join(short(b) for b in bad[:3])
+    return "BLOCKED", f"{len(left)} of {len(ids)} could not be tried: " + ", ".join(short(l) for l in left[:3])
 
 
 def main() -> int:
@@ -81,10 +97,10 @@ def main() -> int:
     (base / "user").mkdir()
     uv = shutil.which("uv")
 
-    def run(label, *argv, ok=(0,), timeout=600, **more):
+    def run(label, *argv, ok=(0,), timeout=600, cwd=None, **more):
         t = time.monotonic()
         try:
-            r = subprocess.run([str(x) for x in argv], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, env={**env, **{k: str(v) for k, v in more.items()}}, cwd=base)
+            r = subprocess.run([str(x) for x in argv], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, env={**env, **{k: str(v) for k, v in more.items()}}, cwd=cwd or base)
             text, code = r.stdout + r.stderr, r.returncode
         except (OSError, subprocess.TimeoutExpired) as e:
             text, code = str(e), -1
@@ -124,17 +140,30 @@ def main() -> int:
         except ValueError:
             state = {}
         box = state.get("sandbox", {})
-        honest = {"macos": box.get("state") == "ok", "linux": box.get("state") in ("ok", "info"), "windows": box.get("state") not in (None, "ok")}[SYSTEM]
+        honest = {"macos": box.get("state") == "ok", "linux": box.get("state") in ("ok", "info"), "windows": box.get("state") in ("ok", "info", "warn")}[SYSTEM]
         report("the sandbox state is told honestly", "PASSED" if honest else "FAILED", str(box.get("detail", "no answer"))[:200])
         if SYSTEM == "macos":
             report("a sandbox for workers", "PASSED" if honest else "BLOCKED", "present; no worker is started by this check", core=False)
-        elif SYSTEM == "linux":
-            report("a sandbox for workers", "PASSED" if box.get("state") == "ok" else "BLOCKED", "present; no worker is started by this check" if box.get("state") == "ok" else str(box.get("detail", "no answer"))[:200], core=False)
         else:
-            report("a sandbox for workers", "BLOCKED", "Atlas has no sandbox for this system yet, and refuses workers", core=False)
-        if TRIALS[SYSTEM]:
-            _, code, text = run("sandbox trial", python(venv), "-m", "pytest", "-q", "-p", "no:cacheprovider", "-rs", "-k", "real or control or refusal or other_rights", *[HERE / "tests" / "sandbox" / name for name in TRIALS[SYSTEM]], ok=(0,), ATLAS_VM="1")
-            report("the sandbox closes everything it must (real trial)", *trial(code, text), core=False)
+            report("a sandbox for workers", "PASSED" if box.get("state") == "ok" else "BLOCKED", "present; no worker is started by this check" if box.get("state") == "ok" else str(box.get("detail", "no answer"))[:200], core=False)
+        if (HERE / "src").is_dir():
+            wanted = tomllib.loads((HERE / "src" / "dev" / "sandbox-tests.toml").read_text(encoding="utf-8"))
+            ids, real_pi = required(SYSTEM, wanted)
+            gate = runpy.run_path(str(HERE / "src" / "dev" / "sandbox_gate.py"))
+            pi = bool(real_pi) and shutil.which("pi") is not None
+            files = sorted({i.partition("::")[0] for i in ids} | ({"tests/test_real_pi.py"} if pi else set()))
+            found, problems, xml = {}, [], base / "sandbox.xml"
+            if files:
+                run("sandbox tests", python(venv), "-m", "pytest", "-q", "-p", "no:cacheprovider", "-rs", *files, "--junitxml", xml, ok=(), cwd=HERE / "src", timeout=3600, ATLAS_VM="1", PYTHONPATH=HERE / "src" / "core", **({"ATLAS_REAL_PI": "1"} if pi else {}))
+                if xml.is_file():
+                    found = gate["states"](gate["ElementTree"].parse(xml).getroot())
+                    problems = gate["verdict"](found, wanted[SYSTEM])
+            (base / "sandbox.json").write_text(json.dumps({"system": SYSTEM, "states": found, "problems": problems}, indent=1, sort_keys=True), encoding="utf-8")
+            report("the sandbox keeps what it must: files, network, processes, workers, checks, schedules", *judge([p for p in problems if "test_real_pi" not in p], found, ids), core=False)
+            if pi:
+                report("the real Pi works in the sandbox (stand-in model)", *judge(problems, found, real_pi), core=False)
+            else:
+                report("the real Pi works in the sandbox (stand-in model)", "BLOCKED", "Pi is not installed; npm install -g @earendil-works/pi-coding-agent", core=False)
 
         # a damaged installation must say so, and installing again must put it right
         site = Path(run("where", python(venv), "-c", "import croniter, pathlib; print(pathlib.Path(croniter.__file__).parent)")[2].strip())
@@ -192,6 +221,8 @@ def finish(a, base: Path, before: dict) -> int:
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("result.json", clean(json.dumps(summary, indent=2, ensure_ascii=False), base, HERE))
         z.writestr("log.txt", clean("\n".join(f"===== {k}\n{v}" for k, v in logs.items()), base, HERE))
+        if (base / "sandbox.json").is_file():
+            z.writestr("sandbox.json", clean((base / "sandbox.json").read_text(encoding="utf-8"), base, HERE))
     if a.keep:
         print(f"kept: {base}")
     else:

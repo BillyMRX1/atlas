@@ -57,6 +57,7 @@ required = [
     "tests/test_owned_linux.py::test_the_process_table_speaks_like_platforms",
     "tests/test_real_loop.py::test_real_a_check_that_never_passes_stops",
     "tests/test_real_loop.py::test_real_a_failed_check_is_corrected",
+    "tests/test_real_loop.py::test_real_a_schedule_corrects_until_the_check_passes_and_a_check_alone",
     "tests/test_real_loop.py::test_real_a_scheduled_worker",
     "tests/test_real_loop.py::test_real_a_scheduled_worker_is_cancelled",
     "tests/test_real_pi.py::test_real_pi_a_long_task",
@@ -88,6 +89,7 @@ required = [
     "tests/test_owned_windows.py::test_real_started_of_an_ended_process",
     "tests/test_real_loop.py::test_real_a_check_that_never_passes_stops",
     "tests/test_real_loop.py::test_real_a_failed_check_is_corrected",
+    "tests/test_real_loop.py::test_real_a_schedule_corrects_until_the_check_passes_and_a_check_alone",
     "tests/test_real_loop.py::test_real_a_scheduled_worker",
     "tests/test_real_loop.py::test_real_a_scheduled_worker_is_cancelled",
     "tests/test_real_pi.py::test_real_pi_a_long_task",
@@ -122,6 +124,8 @@ required = [
 ]
 
 [windows.may_skip]
+"tests/test_windows_names.py::test_a_new_file_under_another_name_is_refused" = "for the names that Windows itself cannot make; the others ran"
+"tests/test_windows_names.py::test_without_windows_they_come_back" = "about the other systems"
 "tests/test_cage.py::test_elsewhere_it_refuses" = "shows the refusal on other systems"
 "tests/test_staging.py::test_a_change_with_an_old_time_stamp_is_still_seen" = "modes and links of Unix"
 "tests/test_staging.py::test_links_out_of_the_project_and_special_files_are_refused" = "modes and links of Unix"

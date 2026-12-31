@@ -1,6 +1,7 @@
 """Project checks and registered commands on Linux, in the real sandbox."""
 import os
 import socket
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -176,6 +177,8 @@ def test_copy_workspace(box):
 
 
 def test_a_real_pytest_run_of_a_project(box):
+    if subprocess.run(["/usr/bin/python3", "-c", "import pytest"], capture_output=True).returncode:
+        pytest.skip("blocked: the system's own Python has no pytest (apt install python3-pytest)")
     (box.project / "test_x.py").write_text("def test_a(): assert 1 + 1 == 2\ndef test_b(): assert False\n")
     code = "import subprocess, sys; sys.exit(subprocess.run(['/usr/bin/python3', '-m', 'pytest', '-q', '-p', 'no:cacheprovider', 'test_x.py']).returncode)"
     r = box.py(code)

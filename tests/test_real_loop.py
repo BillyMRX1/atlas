@@ -14,7 +14,7 @@ import yaml
 
 from atlas_core import api, owned, platforms
 from atlas_core.sched import records, service
-from sched_env import activate, agent, due, sched, wait_for  # noqa: F401
+from sched_env import LOCAL, activate, agent, due, sched, wait_for  # noqa: F401
 from test_runner import env, make_agent, pin, set_yaml, wait_status  # noqa: F401
 
 pytestmark = pytest.mark.skipif(platforms.NAME == "macos" or platforms.sandbox_refusal() is not None,
@@ -155,6 +155,26 @@ def test_real_a_scheduled_worker(sched):
     assert "result.txt" in [x["name"] for x in records.artifacts(sched.store._db, a["id"])], e
     text = (sched.paths.scheduler / "runs" / e["id"] / a["id"] / "out" / "result.txt").read_text(encoding="utf-8")
     assert OUT in text, e
+
+
+def test_real_a_schedule_corrects_until_the_check_passes_and_a_check_alone(sched):
+    _standin(sched.fb, repair=True, sleep=False)
+    (sched.paths.config / "verify_profiles.yaml").write_text(yaml.safe_dump(PROFILE))
+    plan = api.stage_verification_grant("calc", cwd=str(sched.proj))
+    api.apply_change(plan["id"], channel="gui", reviewed_id=plan["id"])
+    base = agent("job")
+    activate(sched, {**base, "work": [{"id": "fix", "kind": "agent_verified", "agent": "writer", "task": TASK, "profile": "calc",
+                                       "execution": LOCAL, "max_repairs": 2}]})
+    activate(sched, {**agent("look"), "work": [{"id": "look", "kind": "verify", "profile": "calc"}]})
+    end = ("succeeded", "failed", "completed_unverified", "interrupted")
+    e = wait_for(sched, due(sched, "look"), *end, timeout=90)
+    assert e["state"] == "failed", (e, sched.store.attempts(e["id"]))                       # there is no calc.py yet
+    e = wait_for(sched, due(sched, "job"), *end, timeout=180)
+    a = sched.store.attempts(e["id"])[0]
+    assert e["state"] == "succeeded" and a["verification"]["repairs"] == 1, (e, a)
+    assert "a + b" in (sched.proj / "calc.py").read_text(encoding="utf-8")
+    e = wait_for(sched, due(sched, "look"), *end, timeout=90)
+    assert e["state"] == "succeeded", (e, sched.store.attempts(e["id"]))
 
 
 def test_real_a_scheduled_worker_is_cancelled(sched):

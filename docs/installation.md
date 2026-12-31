@@ -6,7 +6,7 @@
 |---|---|
 | macOS | everything. Tested on macOS 27 on Apple silicon. |
 | Linux | everything, including local workers and checks in a bubblewrap sandbox; see [linux.md](linux.md) |
-| Windows | all but workers and sandboxed checks; see [platforms.md](platforms.md) |
+| Windows | local workers with Pi and sandboxed checks, where a trial on this computer shows that the sandbox closes; see [windows.md](windows.md) |
 | bubblewrap 0.8 or later | workers and checks on Linux only; `atlas doctor --system` says whether it works on this computer |
 | [uv](https://docs.astral.sh/uv/), or Python 3.12 to 3.14 | installing. uv brings Python if you have none. |
 | Git | getting the source, project status, `atlas review` |

@@ -1,6 +1,6 @@
 # 0007 No worker where there is no equal sandbox
 
-**State:** accepted. **Kind:** record of an earlier decision, read from docs/maintaining.md and `platforms`. **Date recorded:** 2026-12-31. **Replaces:** none.
+**State:** accepted. **Kind:** record of an earlier decision, read from docs/maintaining.md and `platforms`. **Date recorded:** 2026-12-31. **Replaces:** none. **Replaced in part by:** [0014](0014-one-fence.md), which gives Linux and Windows an equal fence, so a worker there is no longer refused as such; the rule of this decision stays.
 
 **Context.** Workers run under a kernel sandbox of macOS. On Linux and Windows Atlas has nothing as strict.
 
