@@ -413,11 +413,12 @@ def appcontainer_trial() -> dict:
                 "@echo off",
                 "echo x> in.txt",
                 "if not exist in.txt echo open-control",
-                'dir "%ATLAS_TRIAL_HOME%" >nul 2>nul && echo open-home',
-                '2>nul echo x> "%ATLAS_TRIAL_SHUT%\\out.txt"',
+                "dir . >said.txt 2>&1 || echo open-dir-control",        # into a file: a container may not open nul
+                'dir "%ATLAS_TRIAL_HOME%" >said.txt 2>&1 && echo open-home',
+                '2>said.txt echo x> "%ATLAS_TRIAL_SHUT%\\out.txt"',
                 'if exist "%ATLAS_TRIAL_SHUT%\\out.txt" echo open-shut',
-                f'"{root}\\System32\\curl.exe" --version >nul 2>nul || echo open-curl-control',
-                f'"{root}\\System32\\curl.exe" -s -m 3 http://127.0.0.1:{port}/ >nul 2>nul',
+                f'"{root}\\System32\\curl.exe" --version >said.txt 2>&1 || echo open-curl-control',
+                f'"{root}\\System32\\curl.exe" -s -m 3 http://127.0.0.1:{port}/ >said.txt 2>&1',
                 "echo closed", "exit /b 0", ""]) + "\r\n")          # echo keeps the exit code of curl
         argv = [getattr(sys, "_base_executable", None) or sys.executable, "-I", cage, description, "--",
                 os.path.join(root, "System32", "cmd.exe"), "/d", "/q", "/c", "trial.cmd"]      # by name: cmd wants to look at every parent of a full path
