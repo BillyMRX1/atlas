@@ -13,6 +13,10 @@ skills: []                      # ids from `atlas skills list` (referenced, not 
 private_skills: []              # ./skills/<id>/SKILL.md inside the package
 requirements: [vision]          # vision, tool_calling, long_context, structured_output,
                                 # filesystem_read, filesystem_write, browser, code_mode, local_only
+# required:                     # without these no worker starts
+#   skills: []
+#   references: []
+#   restrictions: []            # read_project_only, write_project_only, no_shell, no_network, no_mcp
 execution:
   provider: inherit             # or a provider id from `atlas models`
   model: inherit

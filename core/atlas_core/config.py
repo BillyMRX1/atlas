@@ -10,6 +10,7 @@ from typing import Any
 
 import jsonschema
 
+from . import workers
 from .fsutil import read_json, read_yaml, sha256_file
 from .paths import AtlasPaths, canonical, resolve_user_path
 
@@ -33,7 +34,7 @@ class ConfigError(ValueError):
 
 @lru_cache(maxsize=32)
 def _schema(schema_dir: str, name: str) -> dict:
-    return json.loads((Path(schema_dir) / SCHEMA_FILES[name]).read_text())
+    return json.loads((Path(schema_dir) / SCHEMA_FILES[name]).read_text(encoding="utf-8"))
 
 
 def schema_errors(paths: AtlasPaths, name: str, data: Any) -> list[str]:
@@ -53,7 +54,6 @@ def load_validated(paths: AtlasPaths, name: str, file: Path, default: Any) -> An
     return data
 
 
-EXECUTOR_ISOLATION = {"pi": "kernel_sandbox", "codex": "native_sandbox", "claude": "native_permissions", "antigravity": "native_permissions"}
 _LOWER_IS_STRICTER = ("max_timeout_seconds", "max_delegation_depth", "max_concurrency", "approval_expiry_minutes")
 
 
@@ -64,9 +64,13 @@ def policy_loosenings(base: dict, own: dict) -> list[str]:
         out.append("allow_unsandboxed_cloud_runs")
     cm, bm = own.get("code_mode") or {}, base["code_mode"]
     out += [f"code_mode.{k}" for k, v in cm.items() if (v and not bm[k] if isinstance(v, bool) else v > bm.get(k, 0))]
-    for group, key in (("results", "retention_hours"), ("results", "compact_bytes"), ("logs", "retention_days")):
+    for group, key in (("results", "retention_hours"), ("results", "compact_bytes"), ("logs", "retention_days"), ("delivery", "max_bytes")):
         if (own.get(group) or {}).get(key, 0) > base[group][key]:
             out.append(f"{group}.{key}")
+    if set((own.get("delivery") or {}).get("private_to_providers") or []) - set(base["delivery"]["private_to_providers"]):
+        out.append("delivery.private_to_providers")
+    if (own.get("delivery") or {}).get("shared_skills") == "live" != base["delivery"]["shared_skills"]:
+        out.append("delivery.shared_skills")
     return out
 
 
@@ -83,10 +87,10 @@ def policy(paths: AtlasPaths) -> dict:
     loose = policy_loosenings(base, own)
     if loose and (read_json(policy_approval_file(paths), {}) or {}).get("sha256") == sha256_file(f):
         loose = []
-    p = {**base, **{k: v for k, v in own.items() if k not in loose and k not in ("code_mode", "protected_paths", "results", "logs", "gui")}}
-    p["code_mode"] = {**base["code_mode"], **{k: v for k, v in (own.get("code_mode") or {}).items() if f"code_mode.{k}" not in loose}}
-    for k in ("results", "logs", "gui"):
-        p[k] = {**base.get(k, {}), **{kk: v for kk, v in (own.get(k) or {}).items() if f"{k}.{kk}" not in loose}}
+    sections = [k for k, v in base.items() if isinstance(v, dict)]          # these are merged key by key, the rest replaced
+    p = {**base, **{k: v for k, v in own.items() if k not in loose and k not in sections}}
+    for k in sections:
+        p[k] = {**base[k], **{kk: v for kk, v in (own.get(k) or {}).items() if f"{k}.{kk}" not in loose}}
     p["protected_paths"] = list(dict.fromkeys([*base["protected_paths"], *(own.get("protected_paths") or [])]))
     p["ignored"] = loose
     return p
@@ -116,11 +120,14 @@ def providers(paths: AtlasPaths) -> dict:
         merged = {**base, **entry}
         if lacking := [k for k in ("harness", "executor", "locality") if not merged.get(k)]:
             raise ConfigError(f"provider '{pid}': {', '.join(lacking)} must be set")
-        want = EXECUTOR_ISOLATION.get(merged.get("executor"), "none")
+        if (executor := merged["executor"]) != "none" and executor not in workers.HARNESSES:
+            raise ConfigError(f"provider '{pid}': unknown executor '{executor}'; known: {', '.join(workers.HARNESSES)}, none")
+        harness = workers.facts(executor)
+        want = harness.isolation
         if merged.get("isolation", "none") != want:
             raise ConfigError(f"provider '{pid}': isolation for executor '{merged.get('executor')}' is {want}")
-        if merged.get("executor") == "pi" and merged.get("locality") != "local":
-            raise ConfigError(f"provider '{pid}': the pi executor only reaches models on this machine")
+        if harness.local_only and merged.get("locality") != "local":
+            raise ConfigError(f"provider '{pid}': the {executor} executor only reaches models on this machine")
         if merged.get("locality") == "local" and merged.get("endpoint") is not None and local_endpoint(merged["endpoint"]) is None:
             raise ConfigError(f"provider '{pid}': a local provider needs an endpoint on this machine, like http://127.0.0.1:<port>/v1")
         if default := merged.get("default_model"):
@@ -130,8 +137,8 @@ def providers(paths: AtlasPaths) -> dict:
                 raise ConfigError("the local provider default must be a registered non-on-demand model")
         for model in merged.get("models") or []:
             if runtime := model.get("on_demand"):
-                if merged.get("executor") != "pi" or not merged.get("model_switch_control") or not merged.get("endpoint"):
-                    raise ConfigError("on-demand models need a provider with `executor: pi`, `model_switch_control` and `endpoint`")
+                if not harness.local_only or not merged.get("model_switch_control") or not merged.get("endpoint"):
+                    raise ConfigError("on-demand models need a provider whose executor reaches only local models (pi), with `model_switch_control` and `endpoint`")
                 if not local_endpoint(runtime["endpoint"]) or local_endpoint(runtime["endpoint"]) == local_endpoint(merged["endpoint"]):
                     raise ConfigError("an on-demand endpoint must be loopback and distinct from the primary endpoint")
                 if not Path(runtime["argv"][0]).is_absolute() or not Path(merged["model_switch_control"]).is_absolute():
@@ -206,3 +213,19 @@ def is_protected(paths: AtlasPaths, target: Path) -> bool:
             if any(c == pf or c.startswith(pf + "/") for pf in spellings):
                 return True
     return False
+
+
+def find_model(prov: dict, name: str) -> dict | None:
+    for m in prov.get("models") or []:
+        if name == m["id"] or name in (m.get("aliases") or []):
+            return m
+    return None
+
+
+def code_mode_binary() -> str | None:
+    """The program that CodeMode runs its code in, or None. CodeMode is refused without it; there is no other way to run the code."""
+    try:
+        from pydantic_monty._binary import find_monty_binary
+        return str(found) if (found := find_monty_binary()) else None
+    except Exception:  # noqa: BLE001 - a helper of another project, which may fail in its own ways
+        return None

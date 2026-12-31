@@ -18,6 +18,8 @@ REPO = Path(__file__).resolve().parents[1]
 
 def test_version_is_the_same_everywhere(capsys):
     assert tomllib.loads((REPO / "pyproject.toml").read_text())["project"]["version"] == atlas_core.__version__
+    locked = tomllib.loads((REPO / "uv.lock").read_text())["package"]
+    assert [p["version"] for p in locked if p["name"] == "atlas-core"] == [atlas_core.__version__]
     assert cli.main(["version"]) == 0 and atlas_core.__version__ in capsys.readouterr().out
 
 
@@ -30,14 +32,14 @@ def test_result_prints_the_stored_text(atlas_env, capsys):
     assert capsys.readouterr().out == "the full answer\n"
 
 
-@pytest.mark.parametrize("name", ["linux", "win32"])
+@pytest.mark.parametrize("name", ["freebsd14", "cygwin"])
 def test_other_systems_get_a_clear_refusal(monkeypatch, name):
     monkeypatch.setattr(sys, "platform", name)
     from atlas_core import entry
     for start in (entry.cli, entry.mcp, lambda: cli.main(["version"])):
         with pytest.raises(SystemExit) as e:
             start()
-        assert "only on macOS" in str(e.value) and name in str(e.value)
+        assert "macOS, Linux and Windows" in str(e.value) and name in str(e.value)
 
 
 # ---- first run
@@ -46,7 +48,7 @@ def test_doctor_explains_a_missing_home(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("ATLAS_HOME", str(tmp_path / "none"))
     with pytest.raises(SystemExit) as e:
         cli.main(["doctor"])
-    assert e.value.code == 4 and "atlas init" in capsys.readouterr().out
+    assert e.value.code == 4 and f"atlas --home {tmp_path / 'none'} init" in capsys.readouterr().out
     assert not (tmp_path / "none").exists()
 
 

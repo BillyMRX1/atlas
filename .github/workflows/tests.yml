@@ -2,31 +2,117 @@ name: tests
 on:
   push: {branches: [main]}
   pull_request:
+  workflow_dispatch:
+# Read-only. No secret is used, nothing is published, no AI service is called.
 permissions:
   contents: read
 concurrency:
-  group: tests-${{ github.ref }}
+  group: tests-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
 jobs:
-  tests:
+  suite:
+    name: whole suite, macOS, Python ${{ matrix.python }}
     runs-on: macos-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix: {python: ["3.12", "3.14"]}
     steps:
-      - uses: actions/checkout@v7
+      # pinned to a commit, as GitHub advises; this one is v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: {persist-credentials: false}
-      # Homebrew's uv is used so that no third-party action is needed.
+      - name: Structure and documents
+        run: python3 dev/check.py
       - run: brew install uv
-      - run: uv python install ${{ matrix.python }}
       - run: uv sync --frozen --python ${{ matrix.python }}
       - run: .venv/bin/python -m pytest
-      - name: The package builds and starts
+
+  systems:
+    name: ${{ matrix.os }}, Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+        python: ["3.12", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {persist-credentials: false}
+      - run: pipx install uv
+      - name: Structure and documents
+        run: uv run --no-project --python ${{ matrix.python }} dev/check.py
+      - name: Tests that need no sandbox
         run: |
-          uv build
-          uv venv --python ${{ matrix.python }} "$RUNNER_TEMP/venv"
-          uv pip install --python "$RUNNER_TEMP/venv" dist/*.whl
-          ATLAS_HOME="$RUNNER_TEMP/home" "$RUNNER_TEMP/venv/bin/atlas" init
-          ATLAS_HOME="$RUNNER_TEMP/home" "$RUNNER_TEMP/venv/bin/atlas" doctor --system
-          "$RUNNER_TEMP/venv/bin/atlas-mcp" --help
+          uv sync --frozen --python ${{ matrix.python }}
+          uv run --frozen --no-sync python -m pytest tests/portable tests/test_setup.py
+      - name: The package, installed, damaged, removed (manual/verify.py)
+        run: |
+          uv run --frozen --no-sync python manual/make_kits.py "$RUNNER_TEMP/kits" --online
+          system=$(python -c 'import sys; print({"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux"))')
+          mkdir "$RUNNER_TEMP/kit" && cd "$RUNNER_TEMP/kit"
+          python -m zipfile -e "$RUNNER_TEMP"/kits/atlas-verify-$system-*.zip .
+          code=0; uv run --no-project --python ${{ matrix.python }} atlas-verify-$system/verify.py --out "$RUNNER_TEMP" || code=$?
+          test $code -eq 0 -o $code -eq 3      # 3: nothing failed, something could not be checked here
+
+  install:
+    name: install as a user, ${{ matrix.os }}, ${{ matrix.method }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+        method: [uv, venv]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {persist-credentials: false, path: "a folder with spaces/atlas"}
+      - if: matrix.method == 'uv'
+        run: pipx install uv
+      - if: runner.os == 'macOS' && matrix.method == 'venv'
+        run: brew list python@3.13 >/dev/null 2>&1 || brew install python@3.13
+      - name: Windows, as docs/windows.md says
+        if: runner.os == 'Windows'
+        shell: powershell
+        working-directory: a folder with spaces/atlas
+        run: |
+          .\install.cmd --plan --method ${{ matrix.method }}
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          .\install.cmd --yes --method ${{ matrix.method }}
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $dir = if ('${{ matrix.method }}' -eq 'uv') { (uv tool dir --bin) } else { "$env:LOCALAPPDATA\atlas-app\Scripts" }
+          $env:PATH = "$dir;$env:PATH"
+          atlas setup --yes
+          atlas setup --verify --report "$env:RUNNER_TEMP\report.json"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          atlas starter add code-reviewer --yes
+          if (Select-String -Quiet -SimpleMatch $env:USERPROFILE.Replace('\','\\') "$env:RUNNER_TEMP\report.json") { Write-Host 'the report names the user folder'; exit 1 }
+          Get-Content "$env:RUNNER_TEMP\report.json"
+          .\install.cmd --yes
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          atlas agents load code-reviewer | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          .\install.cmd --uninstall --yes
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if (Get-Command atlas -ErrorAction SilentlyContinue) { Write-Host 'atlas is still there'; exit 1 }
+          if (-not (Test-Path "$env:USERPROFILE\.atlas\atlas-home.json")) { Write-Host 'the home is gone'; exit 1 }
+          exit 0
+      - name: macOS and Linux, as docs/installation.md says
+        if: runner.os != 'Windows'
+        working-directory: a folder with spaces/atlas
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          sh install.sh --plan --method ${{ matrix.method }}
+          sh install.sh --yes --method ${{ matrix.method }}
+          atlas setup --yes
+          atlas setup --verify --report "$RUNNER_TEMP/report.json"
+          ! grep -F "$HOME" "$RUNNER_TEMP/report.json"
+          atlas starter add code-reviewer --yes
+          sh install.sh --yes
+          atlas agents load code-reviewer > /dev/null
+          sh install.sh --uninstall --yes
+          hash -r; ! command -v atlas
+          test -f "$HOME/.atlas/atlas-home.json"

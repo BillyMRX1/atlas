@@ -7,7 +7,9 @@ import sys
 
 import yaml
 
-from .api import AtlasError
+from . import owned, platforms
+from .errors import AtlasError
+from .fsutil import atomic_write
 
 cli = None      # the running cli module, set by register(): importing it here would load a second copy without its --json flag
 
@@ -33,10 +35,10 @@ def _hold_resources(klass: str) -> list[str]:
     if klass == "gpu_exclusive":
         return ["gpu"]
     if klass == "local_llm":
-        from . import api, config, runner
+        from . import api, config, coordination
         endpoint = next((p.get("endpoint") for p in config.providers(api.P()).values()
                          if p.get("locality") == "local" and p.get("endpoint")), None)
-        res = runner.local_resource(endpoint) if endpoint else None
+        res = coordination.local_resource(endpoint) if endpoint else None
         if not res:
             raise AtlasError("no local model server is configured", "not_found")
         return [res]
@@ -57,7 +59,7 @@ def cmd_schedule(a):
         d = AtlasPaths.from_env().templates / "schedules"
         names = sorted(f.stem for f in d.glob("*.yaml"))
         if a.id is None:
-            cli.out(names, "\n".join(names) + "\nPrint one: atlas schedule template <name> > my-schedule.yaml")
+            cli.out(names, "\n".join(names) + f"\nPrint one: {cli.hint('schedule template <name>')} > my-schedule.yaml")
         elif a.id not in names:
             raise AtlasError(f"no template '{a.id}'; choose one of {names}", "not_found")
         else:
@@ -123,9 +125,10 @@ def cmd_schedule(a):
     elif sub == "resume":
         cli.out(service.resume(a.id))
     elif sub == "run":
-        r = service.run_now(a.id, owner=cli.is_tty() and not os.environ.get("ATLAS_DELEGATION_DEPTH", "0").strip("0"))
+        r = service.run_now(a.id, owner=cli.is_tty() and not os.environ.get("ATLAS_DELEGATION_DEPTH", "0").strip("0"),
+                            inputs=_load(a.inputs) if a.inputs else None, reference=a.reference)
         cli.out(r, f"execution {r['execution']}" + ("" if r["scheduler_running"] else
-                 "\nThe scheduler is not running; the run will start when it does: atlas scheduler start"))
+                 f"\nThe scheduler is not running; the run will start when it does: {cli.hint('scheduler start')}"))
     elif sub == "cancel":
         cli.out(service.cancel(a.xid))
     elif sub == "history":
@@ -133,6 +136,9 @@ def cmd_schedule(a):
         cli.out(rows, cli.table(rows, ["id", "schedule_id", "state", "scheduled_for", "duration_s", "reason"]))
     elif sub == "logs":
         _logs(a)
+    elif sub == "events":
+        r = service.events(a.after, a.limit)
+        cli.out(r, cli.table(r["events"], ["seq", "at", "schedule_id", "execution", "from", "to", "reason"]) + f"\nNext: {cli.hint('schedule events --after ' + str(r['next']))}")
     elif sub == "inbox":
         rows = service.inbox(unread_only=not a.all)
         cli.out(rows, cli.table([{**r, "at": service.iso(r["created_at"])} for r in rows], ["at", "title", "count", "execution_id"]))
@@ -141,20 +147,36 @@ def cmd_schedule(a):
     elif sub == "approvals":
         if a.action == "approve":
             if not a.xid:
-                raise AtlasError("give an execution id: atlas schedule approvals approve <execution id>", "usage")
+                raise AtlasError(f"give an execution id: {cli.hint('schedule approvals approve <execution id>')}", "usage")
             cli.finish(service.stage_approval(a.xid, a.route), not a.stage_only, a.yes)
         elif a.action == "reject":
             if not a.xid:
-                raise AtlasError("give an execution id: atlas schedule approvals reject <execution id>", "usage")
+                raise AtlasError(f"give an execution id: {cli.hint('schedule approvals reject <execution id>')}", "usage")
             cli.out(service.reject(a.xid))
         else:
             rows = service.approvals()
             cli.out(rows, cli.table(rows, ["execution", "name", "step", "message"]))
 
 
+def _artifact(a, e: dict):
+    from .sched import service
+    att = a.attempt or next((at["id"] for at in reversed(e["attempts"]) if any(x["name"] == a.artifact for x in at["artifacts"])), None)
+    if not att:
+        raise AtlasError(f"no attempt recorded the artifact '{a.artifact}'", "not_found")
+    if a.save:
+        r = service.save_artifact(e["id"], att, a.artifact, a.save)
+        return cli.out(r, f"saved {r['bytes']} bytes to {r['saved']}")
+    art = service.artifact(e["id"], att, a.artifact, a.offset, a.limit)
+    cli.out(art, art["content"])
+
+
 def _logs(a):
     from .sched import service
     e = service.execution(a.xid)
+    if a.save and not a.artifact:
+        raise AtlasError("--save needs --artifact", "usage")
+    if a.artifact and (cli.JSON or a.save):
+        return _artifact(a, e)
     if cli.JSON:
         return cli.out(e)
     cli.say(f"{e['id']}  {e['state']}  {e['name']}")
@@ -168,14 +190,7 @@ def _logs(a):
             line += "  artifacts: " + ", ".join(x["name"] for x in at["artifacts"])
         cli.say(line)
     if a.artifact:
-        att = a.attempt
-        if not att:
-            att = next((at["id"] for at in reversed(e["attempts"])
-                        if any(x["name"] == a.artifact for x in at["artifacts"])), None)
-            if not att:
-                raise AtlasError(f"no attempt recorded the artifact '{a.artifact}'", "not_found")
-        art = service.artifact(e["id"], att, a.artifact)
-        cli.out(art, art["content"])
+        _artifact(a, e)
 
 
 # ------------------------------------------------------------------ scheduler
@@ -198,11 +213,17 @@ def cmd_scheduler(a):
     elif a.sub == "stop":
         d = service.status()["daemon"]
         pid = d.get("pid")
-        if d.get("running") and pid and _same_process(pid, d.get("started")):
-            os.kill(pid, signal.SIGTERM)
-            cli.out({"stopped": pid}, f"sent SIGTERM to the scheduler (pid {pid})")
+        if d.get("running") and pid and owned.same_process(pid, d.get("started")):
+            daemon_stop(pid)
+            cli.out({"stopped": pid}, f"asked the scheduler to stop (pid {pid})")
         else:
             cli.out({"stopped": None}, "the scheduler is not running")
+    elif a.sub == "plan":
+        from .paths import AtlasPaths
+        from .sched import serviceplan
+        p = AtlasPaths.from_env()
+        r = serviceplan.plan(a.system or platforms.NAME, str(p.program("atlas")), str(p.root), str(p.home), os.environ.get("PATH", ""), p.command("scheduler stop"))
+        cli.out(r, "\n".join([*r["notes"], *([f"\nfile: {r['file']}\n\n{r['content']}"] if r["file"] else [""]), "to turn it on:", *(f"  {x}" for x in r["enable"]), "to turn it off:", *(f"  {x}" for x in r["disable"])]))
     elif a.sub == "hold":
         for r in _hold_resources(a.klass):
             cli.out(_api().hold_resource(r, reason=a.reason, hours=a.hours), f"{r} is reserved: {a.reason}" + (f" (for {a.hours:g} h)" if a.hours else " (until you release it)"))
@@ -210,17 +231,20 @@ def cmd_scheduler(a):
         for r in _hold_resources(a.klass):
             cli.out(_api().release_resource(r), f"{r} is released")
     else:  # install / uninstall
-        raise AtlasError("this version of Atlas does not install a background service; run `atlas scheduler start` in a terminal and leave it open", "not_available")
+        raise AtlasError(f"this version of Atlas does not install a background service; run `{cli.hint('scheduler start')}` in a terminal and leave it open", "not_available")
+
+
+def daemon_stop(pid: int) -> None:
+    if not platforms.WINDOWS:
+        return os.kill(pid, signal.SIGTERM)
+    # There os.kill ends a process at once. A file asks instead, so that the scheduler finishes its round.
+    from .paths import AtlasPaths
+    atomic_write(AtlasPaths.from_env().scheduler / "daemon.stop", str(pid))
 
 
 def _api():
     from . import api
     return api
-
-
-def _same_process(pid: int, started) -> bool:
-    from . import runner
-    return runner.same_process(pid, started)
 
 
 # ------------------------------------------------------------------ quota
@@ -255,11 +279,17 @@ def register(add, apply_flags, ui) -> None:
     q = sp.add_parser("pause"); q.add_argument("id"); q.add_argument("--reason")
     q = sp.add_parser("resume"); q.add_argument("id")
     q = sp.add_parser("run", help="queue one run now"); q.add_argument("id")
+    q.add_argument("--inputs", metavar="FILE", help="YAML/JSON file or -, for a schedule that takes inputs")
+    q.add_argument("--reference", help="your own id for this request; asking again with it starts nothing new")
+    q = sp.add_parser("events", help="state changes of all runs after a position, for programs"); q.add_argument("--after", type=int, default=0, help="the last `next`; -1 = only tell the current position")
+    q.add_argument("--limit", type=int, default=100)
     q = sp.add_parser("cancel"); q.add_argument("xid")
     q = sp.add_parser("history", help="executions, newest first"); q.add_argument("id", nargs="?")
     q.add_argument("--state"); q.add_argument("--limit", type=int, default=20)
     q = sp.add_parser("logs", help="one execution's timeline, attempts and artifacts"); q.add_argument("xid")
     q.add_argument("--artifact", help="print this artifact's text"); q.add_argument("--attempt", help="attempt id for --artifact")
+    q.add_argument("--offset", type=int, default=0); q.add_argument("--limit", type=int, default=20000, help="bytes of the artifact to show")
+    q.add_argument("--save", metavar="FILE", help="copy the artifact to this new file instead of printing it")
     q = sp.add_parser("inbox", help="unread messages about your schedules")
     q.add_argument("--all", action="store_true", help="also show messages already read"); q.add_argument("--mark-read", action="store_true")
     q = sp.add_parser("approvals", help="decisions waiting for the owner")
@@ -275,6 +305,8 @@ def register(add, apply_flags, ui) -> None:
     q.add_argument("--reason", required=True); q.add_argument("--hours", type=float)
     q = ssp.add_parser("release"); q.add_argument("klass", choices=["light", "local_llm", "build", "gpu_exclusive"])
     ssp.add_parser("install"); ssp.add_parser("uninstall")
+    q = ssp.add_parser("plan", help="show, without doing it, how the scheduler could start at login")
+    q.add_argument("--system", choices=["macos", "linux", "windows", "foreground"], help="default: this computer's")
 
     p = add("quota", cmd_quota, "provider quota readings")
     qsp = p.add_subparsers(dest="sub", required=True)

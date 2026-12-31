@@ -1,0 +1,44 @@
+name: "Installation problem"
+description: "Installing, upgrading or removing did not work"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This page is public.** Do not post keys, tokens, credential files, private project content, unread logs, or paths with your name.
+        `atlas setup --plan --report report.json` writes a report without them. Read it before you paste it.
+        Security problems: see SECURITY.md instead.
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options:
+        - "Windows"
+        - "macOS"
+        - "Linux"
+    validations: {required: true}
+  - type: input
+    id: detail
+    attributes:
+      label: System version and processor
+      placeholder: "Windows 11 24H2, x64"
+    validations: {required: true}
+  - type: dropdown
+    id: how
+    attributes:
+      label: How you installed
+      options:
+        - "install.cmd or install.sh"
+        - "an AI coding tool with AI-INSTALL.md"
+        - "uv or pipx by hand"
+        - "another way"
+    validations: {required: true}
+  - type: textarea
+    id: got
+    attributes:
+      label: What you ran and what it said
+    validations: {required: true}
+  - type: input
+    id: tools
+    attributes:
+      label: Which of these you have
+      placeholder: "Python 3.13, uv, git"

@@ -1,0 +1,22 @@
+name: "Feature request"
+description: "Something you would like Atlas to do"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This page is public.** Do not post keys, tokens, credential files, private project content, unread logs, or paths with your name.
+        `atlas setup --plan --report report.json` writes a report without them. Read it before you paste it.
+        Security problems: see SECURITY.md instead.
+  - type: textarea
+    id: want
+    attributes:
+      label: What you want to do
+    validations: {required: true}
+  - type: textarea
+    id: now
+    attributes:
+      label: What stops you today
+  - type: textarea
+    id: others
+    attributes:
+      label: Would it help people with other tools, models and projects?

@@ -1,7 +1,7 @@
 [project]
 name = "atlas-core"
-version = "0.1.0a1"
-description = "Shared specialist agents, skills, MCP tools and sandboxed delegated runs for the AI coding tools on your Mac"
+version = "0.5.0a1"
+description = "Shared specialist agents, skills, MCP tools and sandboxed delegated runs for the AI coding tools on your computer"
 readme = "README.md"
 requires-python = ">=3.12"
 classifiers = [
@@ -9,6 +9,8 @@ classifiers = [
   "Environment :: Console",
   "Intended Audience :: Developers",
   "Operating System :: MacOS",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
   "Programming Language :: Python :: 3",
   "Private :: Do Not Upload",
 ]
@@ -17,6 +19,7 @@ dependencies = [
   "jsonschema==4.25.1",
   "fastmcp[code-mode]==4.2.7",
   "croniter==8.0.0",
+  "tzdata>=2025.2; sys_platform == 'win32'",      # Windows has no time zone files; schedules need them
   # also used directly; fastmcp brings them, these are the versions the code was written for
   "mcp-types>=2.3,<3",
   "starlette>=1.10,<2",
@@ -56,8 +59,8 @@ packages = ["core/atlas_core"]
 # The source archive holds only what is listed here. Build it from committed files (docs/releasing.md).
 [tool.hatch.build.targets.sdist]
 only-include = [
-  ".editorconfig", ".gitattributes", ".github", ".gitignore", "CHANGELOG.md", "CONTRIBUTING.md", "README.md", "SECURITY.md",
-  "bin", "core", "defaults", "docs", "examples", "gui", "integrations", "providers/pi-agent/settings.json", "sandbox", "schemas",
+  ".editorconfig", ".gitattributes", ".github", ".gitignore", "CHANGELOG.md", "CONTRIBUTING.md", "README.md", "ROADMAP.md", "SECURITY.md", "AI-INSTALL.md", "AGENTS.md", "CLAUDE.md",
+  "bin", "install.cmd", "install.sh", "scripts", "core", "defaults", "dev", "docs", "examples", "gui", "integrations", "manual", "providers/pi-agent/settings.json", "sandbox", "schemas",
   "skills/atlas", "starter", "templates", "tests", "uv.lock",
 ]
 

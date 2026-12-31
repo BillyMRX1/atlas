@@ -29,7 +29,7 @@ from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, R
 from starlette.routing import Route
 
 from . import api, gui_scheduler
-from .api import AtlasError
+from .errors import AtlasError
 from .paths import REPO_ROOT
 from .redact import redact_obj
 

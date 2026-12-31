@@ -1,0 +1,43 @@
+name: "AI coding tool"
+description: "Connecting Claude Code, Codex, Cursor, OpenCode, Pi, Antigravity or another tool"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This page is public.** Do not post keys, tokens, credential files, private project content, unread logs, or paths with your name.
+        `atlas setup --plan --report report.json` writes a report without them. Read it before you paste it.
+        Security problems: see SECURITY.md instead.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      placeholder: "the output of: atlas version"
+    validations: {required: true}
+  - type: input
+    id: tool
+    attributes:
+      label: Tool and its version
+    validations: {required: true}
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options:
+        - "Windows"
+        - "macOS"
+        - "Linux"
+    validations: {required: true}
+  - type: dropdown
+    id: way
+    attributes:
+      label: Connected with
+      options:
+        - "atlas install"
+        - "an MCP entry by hand"
+        - "the atlas command only"
+    validations: {required: true}
+  - type: textarea
+    id: got
+    attributes:
+      label: What you did and what happened
+    validations: {required: true}

@@ -29,17 +29,19 @@ The three front doors call the same functions, so a rule holds whichever one is 
 |---|---|---|
 | Program | code, schemas, defaults, templates, starter content, web page | installing a version; never written at run time |
 | Home (`~/.atlas`) | agents, skills, configuration, history, backups | you, through staged changes |
-| Harness settings | one MCP entry, skill links, one marked text block | `atlas install`, `sync`, `uninstall` |
+| Harness settings | one MCP entry that names your home, skill links, one marked text block | `atlas install`, `sync`, `uninstall` |
 
 `paths.py` is the only module that knows this layout.
 
 ## Layers
 
 - **Core**: home, configuration, agents, skills, changes, projects, policies, resolution, runner, verification, activity log.
-- **Adapters**: one file per harness in `integrations/adapters/`, and one command builder per worker type in `runner.py`.
+- **Adapters**: one file per harness in `integrations/adapters/` to connect it, and one module per worker type in `workers/` to start it.
 - **Optional parts**, which the core commands do not load: MCP gateway, web page, scheduler, quota readings, on-demand models, device and desktop QA (experimental).
 - **Optional content**: `starter/`. Never installed by itself.
 - **Your home**: never part of the program.
+
+What belongs where, and which interfaces are stable: [maintaining.md](maintaining.md).
 
 ## A delegated run
 
@@ -58,7 +60,7 @@ sequenceDiagram
   A-->>C: short result and a handle for the full text
 ```
 
-A failed check ends the run with a reason. There is no fallback.
+A failed check ends the run with a reason; no other provider is tried. The scheduler can go on to another route only if the approved schedule lists it.
 
 ## Main modules (`core/atlas_core/`)
 
@@ -70,11 +72,17 @@ A failed check ends the run with a reason. There is no fallback.
 | `config.py`, `projects.py`, `policy.py` | settings and authorization |
 | `resolver.py`, `worker_policy.py` | which provider and model |
 | `runner.py`, `capture.py` | starting workers and keeping their output |
+| `workers/` | one adapter for each harness that can be a worker |
+| `continuity*.py` | the shared plan of a project: operations, ownership, document |
+| `contribution.py`, `contribution_ledger.py` | whose accepted work it is, and the file behind it |
 | `vsandbox.py`, `verify_loop.py` | sandboxed checks and repair |
+| `owned.py` | which processes belong to a run, and ending exactly those |
 | `harness.py`, `gateway.py`, `gui_server.py` | connections |
 | `sched/` | scheduler |
 | `release.py` | managed releases |
 
+Who decides what, in full: [owners.md](development/owners.md). Who may import whom, and how that is checked: [architecture-rules.md](development/architecture-rules.md).
+
 ## Platform
 
-These rely on macOS: the sandbox (`sandbox-exec`), process checks in `vsandbox.py`, keychain references, notifications, and memory and GPU readings. Configuration, agents, skills, changes and resolution are ordinary Python on a Unix system. A port would first need equal isolation for workers; until then Atlas refuses to start on other systems.
+What differs between systems is in `platforms.py`, and process ownership in `owned.py`. Workers and sandboxed checks need the macOS sandbox and are refused elsewhere; the rest runs on Linux and Windows too: [platforms.md](platforms.md).

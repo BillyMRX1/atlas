@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import qa_player, runtime_drivers
+from .fsutil import atomic_write
 
 VERDICT_RE = re.compile(r"\{[^{}]*\"player_behaviour\"[^{}]*\}", re.S)
 
@@ -104,7 +105,7 @@ def run_review(state_dir: Path, config_dir: Path, *, scenario_id: str, builds: d
         d.mkdir(parents=True, exist_ok=True)
         pkt = packet(run, label, require_screenshots=inspect_images)
         pname = f"packet-{label}.json"
-        (d / pname).write_text(json.dumps(pkt, indent=2))
+        atomic_write(d / pname, json.dumps(pkt, indent=2))
         if inspect_images and (not visual_route_verified or not pkt["screenshot_integrity"]["ok"]):
             reason = ("no verified multimodal vision route available" if not visual_route_verified
                       else "missing or corrupted screenshot evidence")
@@ -155,5 +156,5 @@ def run_review(state_dir: Path, config_dir: Path, *, scenario_id: str, builds: d
             "agent_text_tail": text[-1500:],
         })
     (state_dir / "qa").mkdir(parents=True, exist_ok=True)
-    (state_dir / "qa" / f"{rid}.json").write_text(json.dumps(out, indent=2))
+    atomic_write(state_dir / "qa" / f"{rid}.json", json.dumps(out, indent=2))
     return out

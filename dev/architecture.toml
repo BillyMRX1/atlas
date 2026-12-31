@@ -1,0 +1,136 @@
+# The structure of core/atlas_core that `python3 dev/check.py` enforces. Explained in docs/development/architecture-rules.md.
+# Every module stands in exactly one group. A group may import itself and the groups in `may_import`, at the top of a file or in a function.
+
+[groups.foundation]
+about = "Works without knowing what an agent, a job or a provider is."
+may_import = []
+modules = ["(package)", "errors", "job_states", "redact", "platforms", "paths", "fsutil", "events", "owned"]
+
+[groups.rules]
+about = "What Atlas decides: settings, content, permission, approval, accounting, verification. Starts no worker."
+may_import = ["foundation", "harness_facts"]
+modules = ["home", "config", "changes", "coordination", "projects", "agents", "skills", "starter", "dependencies", "delegation", "restrictions",
+           "worker_policy", "policy", "resolver", "context_bundle", "delivery", "handoff", "verification", "correction", "compact",
+           "contribution", "contribution_ledger", "harness", "release"]
+
+[groups.harness_facts]
+about = "One entry for each kind of worker, as data, and what an adapter must answer."
+may_import = ["foundation"]
+modules = ["workers", "workers.contract"]
+
+[groups.sandbox]
+about = "Runs a command under kernel limits. Knows no job, agent or harness."
+may_import = ["foundation"]
+modules = ["vsandbox"]
+
+[groups.adapters]
+about = "How one harness is started and its answer read. A new harness is a new module here."
+may_import = ["foundation", "harness_facts", "rules", "sandbox"]
+modules = ["workers.*"]       # every module there that no other group names
+
+[groups.execution]
+about = "Starts, watches and ends processes, for every harness in the same way."
+may_import = ["foundation", "harness_facts", "rules", "adapters", "sandbox"]
+modules = ["runner", "capture", "verify_loop", "local_models"]
+
+[groups.continuity]
+about = "Optional: the shared plan of a project (.ai/tasks.json)."
+optional = true
+may_import = ["foundation", "harness_facts", "rules", "sandbox", "execution", "scheduler"]
+modules = ["continuity", "continuity_lease", "continuity_tasks"]
+
+[groups.review]
+about = "Optional: local code review, checks of running programs, and the check of this installation."
+optional = true
+may_import = ["foundation"]
+modules = ["codereview", "qa_player", "qa_review", "runtime_drivers", "selfcheck"]
+
+[groups.scheduler]
+about = "Optional: approved recurring work."
+optional = true
+may_import = ["foundation", "harness_facts", "rules", "sandbox", "execution"]
+modules = ["sched", "sched.admission", "sched.approvals", "sched.builtin_commands", "sched.commands", "sched.context", "sched.daemon",
+           "sched.definitions", "sched.host", "sched.launchagent", "sched.notify", "sched.planning", "sched.quota", "sched.records",
+           "sched.resources", "sched.routing", "sched.serviceplan", "sched.store", "sched.triggers"]
+
+[groups.operations]
+about = "Every operation a person or a tool can ask for. The front doors call these and decide nothing themselves."
+may_import = ["foundation", "harness_facts", "rules", "adapters", "sandbox", "execution", "continuity", "review", "scheduler"]
+modules = ["api", "sched.service", "sched.work"]
+
+[groups.interfaces]
+about = "Front doors: they translate between a person or a protocol and the operations."
+may_import = ["foundation", "harness_facts", "rules", "sandbox", "execution", "continuity", "scheduler", "operations"]
+modules = ["cli", "cli_schedule", "gateway", "gui_server", "gui_scheduler", "entry"]
+
+# A crossing that is right although the groups forbid it. One that is no longer used is an error.
+[[exception]]
+from = "runner"
+to = "continuity_tasks"
+lazy = true
+why = "A finished run is entered in the plan where the project keeps one. Without continuity the module is never loaded."
+
+# ---- packages from elsewhere: who may import them. A new one is a decision, not a detail (docs/development/reuse-and-extension.md).
+[packages]
+yaml = ["*"]
+jsonschema = ["config", "sched.host"]
+croniter = ["sched.triggers"]
+fastmcp = ["gateway"]
+mcp_types = ["gateway"]
+pydantic_monty = ["config"]
+starlette = ["gui_server"]
+uvicorn = ["gui_server"]
+
+[limits]
+direct_dependencies = 8         # entries of `dependencies` in pyproject.toml
+
+# ---- one rule, one owner. `pattern` may appear only in `owner` (and `also`, each for the reason given).
+[[rule]]
+name = "Which operating system this is"
+owner = "platforms"
+pattern = '\bsys\.platform\b|\bos\.name\b|\bplatform\.system\('
+also = { "(package)" = "refuses an unknown system before anything is imported" }
+
+[[rule]]
+name = "Ending processes"
+owner = "owned"
+pattern = '\bos\.killpg\(|\bos\.kill\('
+also = { "platforms" = "whether a process lives, signal 0", "cli_schedule" = "asks the scheduler, which is no worker, to finish its round" }
+
+[[rule]]
+name = "Locking files"
+owner = "platforms"
+pattern = '\bimport (fcntl|msvcrt)\b|\bLOCK_(EX|SH|UN)\b|\bflock\('
+
+[[rule]]
+name = "Shapes of credentials"
+owner = "redact"
+pattern = 'sk-\w*\[|ghp_|AKIA|BEGIN [A-Z ]*PRIVATE'
+
+[[rule]]
+name = "Whether workers may run here"
+owner = "platforms"
+pattern = 'def (sandbox_refusal|sandbox_state)\b'
+
+[[rule]]
+name = "Which states end a job"
+owner = "job_states"
+pattern = '''["'](succeeded|failed|timeout|cancelled|lost)["'],\s*["'](?!\1["'])(succeeded|failed|timeout|cancelled|lost|completed_unverified)["']'''
+also = { "sched.store" = "the scheduler's own list of endings, stored in its database", "qa_player" = "why a test run of a game stopped; no job" }
+
+[[rule]]
+name = "Errors that reach a person"
+owner = "errors"
+pattern = 'class AtlasError\b|def _?(wrap|operation)\(fn'
+
+[[rule]]
+name = "Names of harnesses in the engine"
+owner = "workers"
+only_in = ["execution"]
+pattern = '["\x27](pi|claude|codex|antigravity)["\x27]'
+
+# ---- advice, never an error
+[advice]
+module_lines = 900
+function_lines = 150
+complexity = 40

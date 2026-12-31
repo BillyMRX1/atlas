@@ -1,29 +1,77 @@
-# Quickstart
+# Atlas in five minutes
 
-This takes about ten minutes and uses no model, account or paid service. Install Atlas first: [installation.md](installation.md).
+No model, account or paid service is needed. Install Atlas first: [installation.md](installation.md), on Windows [windows.md](windows.md). Type the commands in the folder that you downloaded; they use the examples in it. They are the same in PowerShell.
 
-## 1. Create your home and check the machine
-
-```sh
-atlas init
-atlas doctor --system
-```
-
-`ok` means ready, `info` means optional or not set up yet, `problem` means something needs fixing. A new home shows `info` for providers, projects and agents.
-
-## 2. Add an agent and load it
+## 1. Your home
 
 ```sh
-atlas starter add code-reviewer
-atlas agents list
-atlas agents load code-reviewer
+atlas setup
 ```
 
-Atlas shows the change and, in a terminal, asks `y/N` before it writes. The last command prints JSON. Its `instructions` field is what your coding tool reads when it loads the agent. The copy in `~/.atlas/agents/code-reviewer` is yours; Atlas never overwrites it.
+Atlas asks, then creates your **home**, `~/.atlas`. Agents, skills and settings live there. Nothing is switched on. The table says what works on your system, and *Next* what you can do.
 
-## 3. Register a project
+## 2. A skill and an agent
 
-Workers and checks may use only folders that you register.
+A **skill** says how one kind of task is done. An **agent** is a role: what it should do, which skills it uses, and what it may touch. Neither is a model.
+
+```sh
+atlas skills import examples/skills/meeting-summary
+atlas agents create notes-helper --file AGENT.md=examples/first-steps/agent/AGENT.md --file profile.yaml=examples/first-steps/agent/profile.yaml
+atlas agents apply notes-helper
+```
+
+Each change is shown first. `y` accepts it. Have a look at the two files in `examples/first-steps/agent`: `AGENT.md` is the role, `profile.yaml` its limits. This agent may read and may not write.
+
+```sh
+atlas agents load notes-helper
+```
+
+This prints what an AI tool gets when you ask it to *"use Atlas to load the notes helper"*: the role, the skill and the limits. Atlas calls no model here. The thinking is done by the tool that you work in.
+
+## 3. Why skills are approved too
+
+An agent is only as trustworthy as the skills it follows.
+
+```sh
+atlas agents dependencies
+```
+
+It says `approved`, with a fingerprint of the skill. Now change the skill: open `~/.atlas/skills/global/meeting-summary/SKILL.md` in an editor, add a line, save, and run the command again. It says `changed`. The agent keeps using the content that you approved, until you look at the difference and accept it with `atlas agents pin notes-helper`.
+
+## 4. A project, and your yes
+
+Atlas lets nothing into a folder that you did not register:
+
+```sh
+atlas projects set first-steps --path examples/first-steps/project --access read_only --reason "trying Atlas"
+```
+
+This gives access, so `y` is not enough: Atlas asks for a short code. It accepts the code only from a terminal or its own web page. An AI tool can prepare such a change, and you decide. Try a wrong code first: nothing changes. ([What an approval protects](security-model.md#what-an-approval-protects), and what not.)
+
+```sh
+atlas projects list
+```
+
+## 5. Connect your AI tool
+
+```sh
+atlas doctor
+atlas install claude --dry-run
+```
+
+`doctor` lists the AI tools it found. Instead of `claude` you can write `codex`, `opencode`, `pi` or `antigravity`. The second command shows which files would change, and changes nothing. With `--apply` you approve it, by code. Then start a new session in that tool and ask: *"Use Atlas to load the notes helper and summarize examples/first-steps/project/notes.txt."* That uses the tool's own model and account.
+
+Cursor and others: [by hand](harnesses.md#cursor-and-other-mcp-clients).
+
+## What needs a model, and what does not
+
+| Without any model | With the model of the AI tool you work in | With a provider that you authorize (macOS only) |
+|---|---|---|
+| agents, skills, projects, approvals, schedules, `atlas review`, `atlas verify` (macOS) | using a loaded agent | `atlas run`: a separate worker |
+
+## Run a check in the sandbox (macOS)
+
+Atlas can run a project's tests without network access and with little to read beyond the project. Make a small project and register it:
 
 ```sh
 mkdir -p ~/atlas-demo
@@ -32,11 +80,7 @@ printf 'from calc import add\nassert add(2, 2) == 4\nprint("calc works")\n' > ~/
 atlas projects set demo --path ~/atlas-demo --access write --reason "trying Atlas"
 ```
 
-This gives access to a folder, so Atlas shows the plan and asks you to type a short code. That works only in a terminal that you are typing in: a script or an AI tool cannot approve it. From this first approval on, access that someone adds by editing the settings file is refused.
-
-## 4. Run a check in the sandbox
-
-Add a verification profile to `~/.atlas/config/verify_profiles.yaml`:
+Add a profile to `~/.atlas/config/verify_profiles.yaml`:
 
 ```yaml
 schema_version: 1
@@ -56,21 +100,22 @@ profiles:
 atlas verify demo-check --cwd ~/atlas-demo
 ```
 
-The result says `"status": "passed"`. The check ran without network access and could read little beyond this project. Now change `a + b` to `a - b` and run it again: the status is `failed`, `output_tail` shows what the check printed, and the command exits with code 4.
+The result says `"status": "passed"`. Change `a + b` to `a - b` and run it again: the status is `failed`, `output_tail` shows why, and the exit code is 4. This needs a Python from uv, Homebrew or Apple's command line tools; see [troubleshooting](troubleshooting.md) if the check is `blocked`.
 
-This needs a Python from uv, Homebrew or Apple's command line tools. See [troubleshooting](troubleshooting.md) if the check is `blocked`.
+## Commands you will use
 
-## 5. Connect your coding tool
-
-```sh
-atlas install claude --dry-run     # or codex, antigravity, pi
-atlas install claude --apply
-```
-
-The first command only shows what would change. The second asks you to approve. Start a new session in that tool and ask: *"Use Atlas to load the code reviewer and review my last change."* That uses the tool's own model and account.
+| | |
+|---|---|
+| `atlas setup` | what works here, what is missing, what is next |
+| `atlas doctor` | everything in detail |
+| `atlas agents list`, `atlas skills list`, `atlas projects list` | what you have |
+| `atlas agents load <agent>` | an agent for the session you are in |
+| `atlas changes list`, `atlas changes apply <id>` | what waits for you |
+| `atlas install <tool> --dry-run` | what connecting a tool would change |
+| `atlas backups`, `atlas rollback <backup>` | undo a change |
+| `atlas gui` | the same in a web page on your computer |
+| `atlas <command> --help` | every option |
 
 ## Next
 
-- Let a worker do a task on its own: [providers.md](providers.md)
-- Write your own agent: [agents.md](agents.md)
-- Undo everything here: [uninstalling.md](uninstalling.md)
+Your own agent from scratch: [customization.md](customization.md). A worker on macOS: [providers.md](providers.md). Undo everything here: [uninstalling.md](uninstalling.md).

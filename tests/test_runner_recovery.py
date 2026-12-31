@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from atlas_core import owned
 from test_runner import alive, api, code_of, env, runner, set_mode, set_yaml, wait_status  # noqa: F401
 
 CORE = Path(__file__).resolve().parents[1] / "core"
@@ -22,6 +23,9 @@ def counting_codex(env, seconds=0.0):
     f.write_text(textwrap.dedent(f'''\
         #!{sys.executable}
         import json, os, sys, time
+        if sys.argv[1:] == ["--version"]: print("codex-cli 0.179.0"); sys.exit(0)
+        if sys.argv[-3:] == ["mcp", "list", "--json"]:      # a question about settings, not a start
+            print("[]"); sys.exit(0)
         sys.stdin.read()
         open({str(env.tmp / "starts")!r}, "a").write(str(os.getpid()) + "\\n")
         time.sleep({seconds})
@@ -102,7 +106,7 @@ def test_foreground_job_of_a_dead_caller_is_lost_not_running_forever(env):
     assert runner().find_job(env.paths, "a_1")["status"] == "lost"
 
 
-def test_a_worker_whose_supervisor_was_killed_keeps_the_project_locked_until_cancelled(env):
+def test_a_worker_whose_supervisor_was_killed_is_ended_before_the_project_is_free(env):
     make_writer(env)
     counting_codex(env, seconds=60)
     j = api().run("writer", "x", cwd=str(env.proj), provider="codex", readonly=False, wait=False)
@@ -113,18 +117,16 @@ def test_a_worker_whose_supervisor_was_killed_keeps_the_project_locked_until_can
     rec = json.loads((env.paths.jobs / f"{j['job_id']}.json").read_text())
     assert api().job(j["job_id"])["supervised"] is True
     os.kill(rec["supervisor_pid"], signal.SIGKILL)
-    for _ in range(50):
-        if not alive(rec["supervisor_pid"]):
-            break
-        time.sleep(0.1)
-    now = api().job(j["job_id"])
-    assert now["status"] == "running" and now["supervised"] is False
-    with pytest.raises(Exception) as ei:
-        api().run("writer", "y", cwd=str(env.proj), provider="codex", readonly=False)
-    assert code_of(ei) == "project_busy"
-    assert api().cancel(j["job_id"])["status"] == "cancelled" and not alive(starts(env)[0])
     counting_codex(env)
-    assert api().run("writer", "y", cwd=str(env.proj), provider="codex", readonly=False)["status"] == "succeeded"
+    while True:                                   # refused for as long as the first worker can write, then possible without any help
+        try:
+            second = api().run("writer", "y", cwd=str(env.proj), provider="codex", readonly=False)
+            break
+        except Exception as e:
+            assert getattr(e, "code", None) == "project_busy"
+            time.sleep(0.1)
+    assert second["status"] == "succeeded" and not alive(starts(env)[0]) 
+    assert wait_status(j["job_id"], ("lost",), timeout=10)["status"] == "lost"
 
 
 def make_writer(env):
@@ -138,15 +140,15 @@ def test_a_finished_result_is_never_overwritten_by_lost(env):
     f = env.paths.jobs / ("j_" + "b" * 16 + ".json")
     stale = {"job_id": f.stem, "status": "running", "pgid": 999999, "start_time": "x", "launcher_pid": 999999, "launcher_start_time": "x"}
     write_json(f, {**stale, "status": "succeeded"})               # finished between reading the record and checking processes
-    assert r._liveness(env.paths, stale)["status"] == "succeeded" and read_json(f)["status"] == "succeeded"
+    assert r.liveness(env.paths, stale)["status"] == "succeeded" and read_json(f)["status"] == "succeeded"
 
 
 def test_process_identity_does_not_depend_on_timezone_or_language(env, monkeypatch):
-    a = runner()._proc_start_time(os.getpid())
+    a = owned.process_started(os.getpid())
     monkeypatch.setenv("TZ", "America/New_York")
     monkeypatch.setenv("LC_ALL", "ja_JP.UTF-8")
-    assert a and runner()._proc_start_time(os.getpid()) == a
-    assert runner().same_process(os.getpid(), a) and not runner().same_process(os.getpid(), None) and not runner().same_process(None, None)
+    assert a and owned.process_started(os.getpid()) == a
+    assert owned.same_process(os.getpid(), a) and not owned.same_process(os.getpid(), None) and not owned.same_process(None, None)
 
 
 # ---- one writer per project
@@ -193,7 +195,7 @@ def test_verified_run_uses_the_chosen_route_and_one_lock_for_all_repairs(env, mo
         seen.append(c.lock_project(env.proj))
         return {"status": "failed" if len(seen) == 1 else "passed", "steps": [{"id": "t", "status": "passed"}]}
     monkeypatch.setattr(verify_loop, "run_profile", verify)
-    r = api().run_verified("writer", "x", cwd=str(env.proj), profile_id="p", provider="codex", client_ref="a_5")
+    r = api().run_verified("writer", "x", cwd=str(env.proj), profile_id="p", provider="codex", client_ref="a_5", max_repairs=1)
     assert r["stop_reason"] == "passed" and [x["provider"] for x in r["attempts"]] == ["codex", "codex"]
     assert seen == [None, None], "the project must stay locked while its result is being verified"
     assert runner().find_job(env.paths, "a_5.1")["provider"] == "codex" and runner().find_job(env.paths, "a_5.2") is None
@@ -306,10 +308,10 @@ def test_masking_never_damages_the_answer(env, answer):
 
 
 def test_leftover_process_holding_the_output(env):
-    """It matters only if the end of the run was not seen."""
+    """It is ended. It matters only if the end of the run was not seen."""
     hold = 'import subprocess; subprocess.Popen(["/bin/sleep", "20"], start_new_session=True)'
     r = fake_pi(env, f'msg("ANSWER", "stop"); o.flush(); {hold}')
-    assert r["status"] == "succeeded" and any("leftover process" in n for n in r["notes"])
+    assert r["status"] == "succeeded" and any("left 1 process(es) behind" in n for n in r["notes"])
     r = fake_pi(env, f'msg("ANSWER", "stop"); o.flush(); {hold}', "")
     assert (r["status"], r["error_category"]) == ("failed", "incomplete_output")
 
@@ -343,6 +345,9 @@ def test_secrets_are_masked_in_every_kept_part(env):
 def test_long_codex_run_keeps_its_answer(env):
     f = env.fb / "codex"
     f.write_text(f"#!{sys.executable}\n" + PI.split("\n", 1)[1] + textwrap.dedent('''
+        if sys.argv[1:] == ["--version"]: print("codex-cli 0.179.0"); sys.exit(0)
+        if sys.argv[-3:] == ["mcp", "list", "--json"]:
+            print("[]"); sys.exit(0)
         sys.stdin.read()
         for i in range(60):
             w("item.completed", item={"type": "command_execution", "aggregated_output": "y" * 1_000_000})

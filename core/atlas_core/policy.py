@@ -14,7 +14,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import config
+from . import config, projects, worker_policy
 from .paths import AtlasPaths, canonical, is_within, program_root, resolve_user_path
 
 @dataclass
@@ -110,8 +110,7 @@ def authorize_workspace(paths: AtlasPaths, cwd: Path, need_write: bool) -> tuple
     if best is None:
         return None, f"{cwd} is not inside an authorized project (config/projects.yaml)"
     proj = best[0]
-    from . import projects as _projects
-    if why := _projects.unapproved(paths, config.projects(paths), cwd, proj):
+    if why := projects.unapproved(paths, config.projects(paths), cwd, proj):
         return None, why
     if proj["access"] == "never":
         return None, f"project '{proj['id']}' is marked never"
@@ -127,7 +126,6 @@ def nested_refusal(paths: AtlasPaths, cwd: Path, *, agent: str | None, provider:
                    sandboxed: bool = False) -> str | None:
     """Why a worker that gets the folder `cwd` would break the rules of something inside it, else None.
     `sandboxed`: Atlas's own kernel rules already close the Atlas home and program to this worker."""
-    from . import worker_policy
     cwd = canonical(cwd)
     if any(_inside(canonical(p), cwd) for p in config.protected_paths(paths)):
         return "workspace contains a protected folder; choose a narrower cwd"
@@ -137,20 +135,36 @@ def nested_refusal(paths: AtlasPaths, cwd: Path, *, agent: str | None, provider:
             return "workspace contains the Atlas home; choose another cwd"
         if need_write and (is_within(program, cwd) or is_within(cwd, program)):
             return "workspace contains the running Atlas program; choose another cwd, or run Atlas from another copy"
+    for child, _, rule, why in _nested_rules(paths, cwd, agent=agent, provider=provider, model=model):
+        if rule == "closed" or need_write:
+            return f"workspace contains the more restricted project '{child}' ({why}); choose a narrower cwd"
+    return None
+
+
+def _nested_rules(paths: AtlasPaths, cwd: Path, *, agent: str | None, provider: str, model: str | None):
+    """(project, folder, 'closed' or 'read_only', reason) for every project inside `cwd` that restricts this worker more."""
     for child in config.projects(paths):
-        if not _inside(canonical(resolve_user_path(child["path"], paths.home)), cwd):
+        at, why = canonical(resolve_user_path(child["path"], paths.home)), None
+        if not _inside(at, cwd):
             continue
-        why = None
-        if child["access"] == "never" or (need_write and child["access"] == "read_only"):
-            why = f"its access is {child['access']}"
+        if child["access"] == "never":
+            why = "its access is never"
         elif child.get("agents") is not None and agent not in child["agents"]:
             why = "its agents list does not include this run"
         elif child.get("worker_policy"):
             pol, _ = worker_policy.validate_policy(paths, child["worker_policy"], scope="project")
             why = worker_policy.ceiling_violation(paths, {**pol, "source": f"project:{child['id']}"}, provider, model)
         if why:
-            return f"workspace contains the more restricted project '{child['id']}' ({why}); choose a narrower cwd"
-    return None
+            yield child["id"], at, "closed", why
+        elif child["access"] == "read_only":
+            yield child["id"], at, "read_only", "its access is read_only"
+
+
+def worker_closed_inside(paths: AtlasPaths, cwd: Path, *, agent: str | None, provider: str, model: str | None) -> dict[str, tuple[Path, ...]]:
+    """The same restrictions as `nested_refusal`, as folders for the kernel rules of a sandboxed worker. A run is refused before
+    it starts, so this is a second, independent layer; commands get theirs from `closed_inside`."""
+    rules = list(_nested_rules(paths, canonical(cwd), agent=agent, provider=provider, model=model))
+    return {k: tuple(dict.fromkeys(at for _, at, rule, _ in rules if rule == k)) for k in ("closed", "read_only")}
 
 
 def closed_inside(paths: AtlasPaths, root: Path) -> dict[str, tuple[Path, ...]]:
@@ -229,3 +243,23 @@ def approval_reasons(new: dict, old: dict | None) -> list[str]:
 
 RANK_FS = {"none": 0, "read_only": 1, "workspace_write": 2}
 RANK_NET = {"none": 0, "local_only": 1, "declared": 2}
+
+
+_FETCHERS = {"npx": ("--no-install", "--no", "--offline"), "pnpx": ("--offline",), "bunx": ("--no-install",),
+             "uvx": ("--offline",), "pipx": ()}
+
+
+def runtime_download(spec: dict) -> str | None:
+    """The launcher that could fetch and run unreviewed code at start, if any."""
+    argv = [spec.get("command") or "", *(spec.get("args") or [])]
+    names = [re.sub(r"\.(cmd|exe|bat|ps1)$", "", re.split(r"[/\\]", a)[-1], flags=re.I) for a in argv]       # npx is npx.cmd on Windows
+    names = [n.lower() if n.lower() in _FETCHERS or n.lower() in ("npm", "pnpm", "yarn") else n for n in names]
+    for i, n in enumerate(names):
+        if n in _FETCHERS and not any(x in _FETCHERS[n] for x in argv[i + 1:]):
+            return n
+        if n in ("npm", "pnpm", "yarn") and any(x in ("exec", "x", "dlx") for x in names[i + 1:i + 3]) \
+                and not any(x in ("--no", "--offline") for x in argv[i + 1:]):
+            return n
+        if n == "uv" and "run" in names[i + 1:] and "--offline" not in argv[i + 1:]:
+            return n
+    return None

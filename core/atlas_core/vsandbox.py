@@ -17,13 +17,10 @@ No grant, an unknown profile or an unusable toolchain means the step is blocked,
 from __future__ import annotations
 
 import contextlib
-import ctypes
-import fcntl
 import hashlib
 import json
 import os
 import re
-import resource
 import secrets
 import shutil
 import signal
@@ -36,11 +33,16 @@ from types import SimpleNamespace
 
 import yaml
 
-from .paths import canonical, is_within
+from .owned import Keeper, Marked as _Members, SandboxUnavailable, new_mark
+from .errors import fail
+from .paths import canonical, is_within, opened_path
+from . import owned, platforms
+from .platforms import is_link
 
-SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+SANDBOX_EXEC = platforms.SANDBOX_EXEC
 BROKERS = ("unity_licensing",)
 RUN_TMP = "/private/tmp"          # short on purpose: tools put Unix sockets here, whose paths are limited to 104 bytes
+METAL_COMPILER = "com.apple.MTLCompilerService"
 UNITY_TEAM = "9QW8UQUTAA"
 NETWORKS = ("none", "ports", "loopback", "outbound")
 DEVICES = ("none", "adb", "simulator")
@@ -64,20 +66,12 @@ SECRET_FILES = r"/(\.netrc|\.npmrc|\.pypirc|credentials(\.json|\.toml)?|auth\.js
 SENSITIVE_PORTS = {5037: "adb server"}
 
 
-class SandboxUnavailable(ValueError):
-    """The step must not run. `code` is approval_required or sandbox_unavailable."""
-
-    def __init__(self, message: str, code: str = "sandbox_unavailable", **details):
-        super().__init__(message)
-        self.code, self.details = code, details
-
-
 # ------------------------------------------------------------------ profiles
 
 def load_capabilities(sandbox_dir: Path) -> dict:
     f = sandbox_dir / "verification_profiles.yaml"
     try:
-        data = yaml.safe_load(f.read_text()) or {}
+        data = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
     except FileNotFoundError:
         return {}
     if data.get("schema_version") != 1:
@@ -126,7 +120,7 @@ def effective(caps: dict, profile: dict) -> dict:
     cap = capability(caps, name)
     r, e = profile.get("restrict") or {}, profile.get("extend") or {}
     if bad := (set(r) - {"executables", "project_writes", "limits", "network", "loopback_ports"}) | (
-            set(e) - {"executables", "toolchains", "read", "project_writes", "network", "devices", "gui", "loopback_ports", "project_executables"}):
+            set(e) - {"executables", "toolchains", "read", "project_writes", "network", "devices", "gui", "loopback_ports", "project_executables", "gpu"}):
         raise SandboxUnavailable(f"unsupported restrict/extend settings {sorted(bad)}")
     for k in ("executables", "project_writes"):
         if k in r:
@@ -161,6 +155,9 @@ def effective(caps: dict, profile: dict) -> dict:
     if e.get("project_executables") and not cap["project_executables"]:
         cap["project_executables"] = True
         cap["needs_grant"].append("run programs that are in the project")
+    if e.get("gpu"):                    # Metal without a window. OpenGL needs the window server, which stays closed
+        cap["gpu"], cap["xpc"] = True, list(dict.fromkeys([*cap["xpc"], METAL_COMPILER]))
+        cap["needs_grant"].append("the graphics card (Metal, no windows)")
     if len(cap["loopback_ports"]) > 64 or not all(isinstance(x, int) and 1024 <= x <= 65535 for x in cap["loopback_ports"]):
         raise SandboxUnavailable("loopback_ports must be at most 64 ports from 1024 to 65535")
     for flag, label in ((cap["network"] == "loopback", "every service on this Mac (loopback network)"),
@@ -235,10 +232,10 @@ def disposable_copy(project_root: str, inside: dict | None = None) -> Path:
         for child in sorted(a.iterdir()):
             if child in shut or (top and child.name.casefold() in (".git", ".plastic")):
                 continue
-            if not child.is_symlink() and any(is_within(x, child) for x in shut):
+            if not is_link(child) and any(is_within(x, child) for x in shut):
                 fill(child, b / child.name, False)
                 continue
-            r = subprocess.run(["/bin/cp", "-cRpP", "--", str(child), str(b) + "/"], capture_output=True, text=True, timeout=900)
+            r = subprocess.run(["/bin/cp", "-cRpP", "--", str(child), str(b) + "/"], capture_output=True, text=True, timeout=900, encoding="utf-8")
             if r.returncode != 0:
                 raise SandboxUnavailable(f"could not copy the project for verification: {r.stderr.strip()[:200]}")
     try:
@@ -280,7 +277,7 @@ def _project_write(root: Path, rel: str) -> Path:
 
 def _listening_ports() -> set[int]:
     try:
-        out = subprocess.run(["/usr/sbin/lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fn"], capture_output=True, text=True, timeout=10).stdout
+        out = subprocess.run(["/usr/sbin/lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-Fn"], capture_output=True, text=True, timeout=10, encoding="utf-8").stdout
     except (OSError, subprocess.SubprocessError) as e:
         raise SandboxUnavailable("cannot list local services, so local network access cannot be checked") from e
     return {int(m) for m in re.findall(r"^n.*:(\d+)$", out, re.M)}
@@ -300,7 +297,7 @@ def build_profile(cap: dict, project: Path, scratch: Path, evidence: Path, token
                                            *([project] if cap["workspace"] == "copy" else []),
                                            *(_roots(cap["shared_writes"], tmp_ok=True)))]
     write += [f"(literal {P(x)})" for x in ("/dev/null", "/dev/zero", "/dev/dtracehelper")] + [f"(subpath {P('/dev/fd')})"]
-    mach = [f"atlas.verify.{token}", *MACH_BASE, *cap["mach"], *(MACH_GUI if cap["gui"] else ())]
+    mach = [token, *MACH_BASE, *cap["mach"], *(MACH_GUI if cap["gui"] else ())]
     rules = ["(version 1)", "(deny default)", f"(allow process-exec* {' '.join(runnable)})",
              f"(deny process-exec* {' '.join(f'(literal {P(x)})' for x in NEVER_EXEC)})",
              "(allow process-fork)", f"(allow network* (subpath {P(scratch)}))",      # Unix sockets between its own processes
@@ -378,7 +375,8 @@ def _resolve_argv0(cap: dict, argv0: str, cwd: Path, project: Path, env: dict) -
             return str(literal)                   # keep a venv's own path; the kernel decides what it may reach
         if name not in cap["executables"] or not any(is_within(path, r) for r in (Path("/usr"), Path("/bin"), *_roots(cap["toolchains"]))):
             raise SandboxUnavailable(f"'{argv0}' is not an executable this sandbox allows")
-        return str(path)
+        # an environment outside the project finds its packages by the path it was started with; the kernel checks both
+        return str(literal) if any(is_within(literal, r) for r in _roots(cap["toolchains"])) else str(path)
     if name not in cap["executables"]:
         raise SandboxUnavailable(f"'{name}' is not an executable this sandbox allows ({cap['executables']})")
     found = shutil.which(name, path=env["PATH"])
@@ -388,61 +386,6 @@ def _resolve_argv0(cap: dict, argv0: str, cwd: Path, project: Path, env: dict) -
 
 
 # ------------------------------------------------------------------ running
-
-_LIBSANDBOX = None
-_FILTER_GLOBAL_NAME, _NO_REPORT = 2, 0x40000000
-
-
-def _sandbox_allows(pid: int, service: str) -> bool:
-    """Does this process's kernel sandbox allow looking up the named service?"""
-    global _LIBSANDBOX
-    if _LIBSANDBOX is None:
-        try:
-            lib = ctypes.CDLL("/usr/lib/libsandbox.dylib", use_errno=True)
-            lib.sandbox_check.argtypes, lib.sandbox_check.restype = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int], ctypes.c_int
-        except (OSError, AttributeError) as e:
-            raise SandboxUnavailable("cannot identify sandboxed processes on this system, so they could not be stopped") from e
-        _LIBSANDBOX = lib
-    return _LIBSANDBOX.sandbox_check(pid, b"mach-lookup", _FILTER_GLOBAL_NAME | _NO_REPORT, ctypes.c_char_p(service.encode())) == 0
-
-
-class _Members:
-    """All processes of one run, recognised by the kernel sandbox they inherited. Leaving the process
-    group, being re-parented or clearing the environment changes nothing: a sandbox cannot be removed.
-
-    The run's profile allows one random service name and no other. A process belongs to the run if it is
-    allowed that name and refused a second random one (which excludes unsandboxed and allow-default ones)."""
-
-    def __init__(self, token: str):
-        self.mine, self.decoy = f"atlas.verify.{token}", f"atlas.decoy.{secrets.token_hex(16)}"
-        _sandbox_allows(os.getpid(), self.decoy)         # fail before anything starts if the check is unavailable
-
-    def pids(self) -> dict[int, int]:
-        out = subprocess.run(["/bin/ps", "-axo", "pid=,uid=,rss="], capture_output=True, text=True, timeout=10).stdout
-        rows = [tuple(map(int, ln.split())) for ln in out.splitlines() if len(ln.split()) == 3]
-        return {p: rss for p, uid, rss in rows if uid == os.getuid() and p != os.getpid()
-                and _sandbox_allows(p, self.mine) and not _sandbox_allows(p, self.decoy)}
-
-    def rss_kb(self) -> int:
-        return sum(self.pids().values())
-
-    def kill(self, seconds: float = 10.0) -> tuple[int, bool]:
-        """(processes stopped, all gone). Freeze first so nothing can fork away between passes."""
-        stopped, clean, deadline = set(), 0, time.monotonic() + seconds
-        while clean < 2 and time.monotonic() < deadline:
-            found = self.pids()
-            clean = 0 if found else clean + 1
-            for sig in (signal.SIGSTOP, signal.SIGKILL):
-                for pid in found:
-                    if _sandbox_allows(pid, self.mine) and not _sandbox_allows(pid, self.decoy):
-                        try:
-                            os.kill(pid, sig)
-                            stopped.add(pid)
-                        except (ProcessLookupError, PermissionError):
-                            pass
-            time.sleep(0.03)
-        return len(stopped), clean >= 2
-
 
 @contextlib.contextmanager
 def unity_licensing(argv: list[str]):
@@ -457,7 +400,7 @@ def unity_licensing(argv: list[str]):
     if client is None or not is_within(client, Path("/Applications/Unity/Hub/Editor")):
         raise SandboxUnavailable("Unity licensing is only available for editors installed by Unity Hub")
     sig = subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "-R", f'=anchor apple generic and certificate leaf[subject.OU] = "{UNITY_TEAM}"',
-                          str(client)], capture_output=True, text=True, timeout=60)
+                          str(client)], capture_output=True, text=True, timeout=60, encoding="utf-8")
     if sig.returncode != 0:
         raise SandboxUnavailable(f"the Unity licensing client is not validly signed by Unity: {sig.stderr.strip()[:200]}")
     name = "atlas-" + secrets.token_hex(12)
@@ -474,22 +417,13 @@ def unity_licensing(argv: list[str]):
         # no window server in the sandbox, so Unity must not look for a display
         yield ["-licensingIpc", name, "-nographics"], f"/private/tmp/Unity-{name}"
     finally:
-        for sig in (signal.SIGTERM, signal.SIGKILL):
-            if proc.poll() is not None:
-                break
-            try:
-                os.killpg(proc.pid, sig)
-            except (ProcessLookupError, PermissionError):     # macOS reports EPERM for a group that just exited
-                pass
-            try:
-                proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                pass
+        owned.stop_child(proc, ((signal.SIGTERM, 10), (signal.SIGKILL, 10)))
         for s in Path("/private/tmp").glob(f"Unity-{name}*"):
             s.unlink(missing_ok=True)
 
 
 def _limits(lim: dict):
+    import resource
     def apply() -> None:
         for what, value in ((resource.RLIMIT_CPU, lim["cpu_s"]), (resource.RLIMIT_FSIZE, lim["file_mb"] << 20), (resource.RLIMIT_CORE, 0)):
             resource.setrlimit(what, (value, value))
@@ -508,8 +442,8 @@ def _run(argv: list[str], *, cap: dict, project_root: str, evidence_dir: Path, c
          inside: dict | None = None):
     """Run one command in the sandbox. Returns returncode/stdout/stderr plus `stopped`
     (None, 'timeout', 'memory', 'output' or 'cleanup'). Raises SandboxUnavailable instead of running open."""
-    if not os.access(SANDBOX_EXEC, os.X_OK):
-        raise SandboxUnavailable("sandbox-exec is not available on this system")
+    if (why := platforms.sandbox_refusal()) or not os.access(SANDBOX_EXEC, os.X_OK):
+        raise SandboxUnavailable(why or "sandbox-exec is not available on this system")
     project, evidence = canonical(project_root), canonical(evidence_dir)
     where = canonical(cwd or project)
     if not is_within(where, project):
@@ -521,7 +455,7 @@ def _run(argv: list[str], *, cap: dict, project_root: str, evidence_dir: Path, c
         for d in ("home", "tmp"):
             (scratch / d).mkdir()
         env = _environment(cap, scratch)
-        token = secrets.token_hex(16)
+        token = new_mark("verify")
         members = _Members(token)
         sbpl, params = build_profile(cap, project, scratch, evidence, token, inside)
         cmd = [SANDBOX_EXEC, "-p", sbpl]
@@ -532,6 +466,7 @@ def _run(argv: list[str], *, cap: dict, project_root: str, evidence_dir: Path, c
         cmd += [_resolve_argv0(cap, argv[0], where, project, env), *(a.replace("{scratch}", str(scratch)) for a in argv[1:])]
         stopped = None
         with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            keeper = Keeper(mark=token)          # ends the run if this process is killed
             proc = subprocess.Popen(cmd, cwd=str(where), env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
                                     start_new_session=True, close_fds=True, preexec_fn=_limits(lim))
             deadline = time.monotonic() + limit_s
@@ -559,6 +494,7 @@ def _run(argv: list[str], *, cap: dict, project_root: str, evidence_dir: Path, c
                     except ProcessLookupError:
                         pass
                 rc = proc.wait()
+                keeper.dismiss() if gone else keeper.end()
             if not gone:
                 stopped = "cleanup"          # something of this run may still be alive: never report success
             if stopped is None and os.fstat(out.fileno()).st_size + os.fstat(err.fileno()).st_size > lim["output_mb"] << 20:
@@ -600,7 +536,9 @@ def safe_read(path: Path, roots: list[Path], max_bytes: int = 32 << 20, closed: 
     except OSError:
         return None
     with os.fdopen(fd, "rb") as fh:
-        real = Path(os.fsdecode(fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).split(b"\0", 1)[0]))
+        real = opened_path(fd)
+        if real is None:                # "nothing to read" would let a check pass that saw nothing
+            fail("this system cannot tell which file is open, so Atlas does not trust its content", "isolation_unavailable")
         st = os.fstat(fd)
         home = next((r for r in map(canonical, roots) if is_within(real, r)), None)      # the evidence folder comes first
         if home is None or any(is_within(real, canonical(c)) and not is_within(home, canonical(c)) for c in closed) or not stat.S_ISREG(st.st_mode) or st.st_nlink > 1 or st.st_size > max_bytes:

@@ -1,0 +1,19 @@
+name: "Documentation"
+description: "Something is wrong, missing or hard to understand"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This page is public.** Do not post keys, tokens, credential files, private project content, unread logs, or paths with your name.
+        `atlas setup --plan --report report.json` writes a report without them. Read it before you paste it.
+        Security problems: see SECURITY.md instead.
+  - type: input
+    id: page
+    attributes:
+      label: Page
+    validations: {required: true}
+  - type: textarea
+    id: got
+    attributes:
+      label: What you looked for, and what you found
+    validations: {required: true}

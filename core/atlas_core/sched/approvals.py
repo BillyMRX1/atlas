@@ -18,6 +18,7 @@ from ..fsutil import digest_path, read_json
 from ..paths import AtlasPaths
 from . import records
 from .store import Store
+from ..platforms import is_link
 
 _XID = re.compile(r"^x_[0-9a-f]{16}$")
 
@@ -63,7 +64,7 @@ def approved(paths: AtlasPaths, store: Store, execution: dict, step: dict, route
         return True
     f = grant_file(paths, execution["id"], digest)
     try:
-        rec = read_json(f) if not f.is_symlink() else None
+        rec = read_json(f) if not is_link(f) else None
     except (OSError, ValueError):
         return False
     if not isinstance(rec, dict) or rec.get("execution") != execution["id"] or rec.get("action_digest") != digest:

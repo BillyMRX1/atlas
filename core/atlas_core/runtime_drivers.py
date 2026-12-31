@@ -15,6 +15,7 @@ import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
+from .platforms import is_link
 
 PNG_SIG = b"\x89PNG\r\n\x1a\n"
 
@@ -39,7 +40,7 @@ def _safe_evidence_path(evidence_dir: Path, raw_name: str, suffix: str = "") -> 
         name = f"{name}{suffix}"
     base = evidence_dir.resolve()
     raw_out = base / name
-    if raw_out.is_symlink():
+    if is_link(raw_out):
         raise ValueError(f"refusing symlink evidence target: {raw_name!r}")
     out = raw_out.resolve()
     if out.parent != base:
@@ -49,7 +50,7 @@ def _safe_evidence_path(evidence_dir: Path, raw_name: str, suffix: str = "") -> 
 
 def verify_screenshot(path: Path) -> dict[str, Any]:
     """Deterministically validate a captured PNG screenshot (header, IHDR, zlib IDAT scanlines, IEND)."""
-    if not path.is_file() or path.is_symlink():
+    if not path.is_file() or is_link(path):
         return {"ok": False, "path": str(path), "reason": "screenshot file missing"}
     data = path.read_bytes()
     size = len(data)
@@ -103,7 +104,7 @@ def verify_screenshot(path: Path) -> dict[str, Any]:
 
 def _host_free_ram_gb() -> float | None:
     try:
-        out = subprocess.run(["/usr/bin/vm_stat"], capture_output=True, text=True, timeout=5).stdout
+        out = subprocess.run(["/usr/bin/vm_stat"], capture_output=True, text=True, timeout=5, encoding="utf-8").stdout
         ps_m = re.search(r"page size of (\d+) bytes", out)
         free_m = re.search(r"Pages free:\s+(\d+)", out)
         inact_m = re.search(r"Pages inactive:\s+(\d+)", out)
@@ -181,7 +182,7 @@ class AndroidAdbDriver:
         if target:
             cmd += ["-s", target]
         cmd += list(args)
-        return self.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return self.run(cmd, capture_output=True, text=True, timeout=timeout, encoding="utf-8")
 
     def _adb_shell(self, *args: str, timeout: int = 30) -> subprocess.CompletedProcess:
         """Execute an adb shell command with every argument quoted for the remote shell."""
@@ -189,7 +190,7 @@ class AndroidAdbDriver:
         return self._adb_cmd("shell", *quoted, timeout=timeout)
 
     def _attached_serials(self) -> list[str]:
-        devs = self.run([self._adb, "devices"], capture_output=True, text=True, timeout=10)
+        devs = self.run([self._adb, "devices"], capture_output=True, text=True, timeout=10, encoding="utf-8")
         return [ln.split()[0] for ln in (devs.stdout or "").splitlines()[1:] if "\tdevice" in ln]
 
     @staticmethod
@@ -227,7 +228,7 @@ class AndroidAdbDriver:
         if self.avd_name:
             if not Path(self._emulator).exists():
                 return {"status": "blocked", "reason": f"emulator binary not found at {self._emulator}"}
-            avds = self.run([self._emulator, "-list-avds"], capture_output=True, text=True, timeout=10)
+            avds = self.run([self._emulator, "-list-avds"], capture_output=True, text=True, timeout=10, encoding="utf-8")
             available = {ln.strip() for ln in (avds.stdout or "").splitlines() if ln.strip()}
             if self.avd_name not in available:
                 return {"status": "blocked", "reason": f"AVD '{self.avd_name}' not found (available: {sorted(available)})"}
@@ -383,7 +384,7 @@ class AndroidAdbDriver:
                 return DriverStepResult(ok=False, op=op, reason=f"invalid dumpsys service: {service!r}")
             r = self._adb_shell("dumpsys", service, timeout=20)
             out = _safe_evidence_path(self.evidence, f"dumpsys_{service.replace('/', '_')}.txt")
-            out.write_text(r.stdout or "", encoding="utf-8", errors="replace")
+            out.write_text(r.stdout or "", encoding="utf-8", errors="replace", newline="\n")
             expect = step.get("expect_regex")
             ok = r.returncode == 0 and (bool(re.search(expect, r.stdout or "")) if expect else True)
             return DriverStepResult(ok=ok, op=op, detail={"file": out.name, "matched": ok})
@@ -457,7 +458,7 @@ class AndroidAdbDriver:
                 log_p = self.collect_logs(str(step.get("file", "logcat.txt")))
             except ValueError as e:
                 return DriverStepResult(ok=False, op=op, reason=str(e))
-            txt = log_p.read_text(errors="replace") if log_p else ""
+            txt = log_p.read_text(errors="replace", encoding="utf-8") if log_p else ""
             rx = re.compile(step["regex"])
             m = rx.search(txt)
             negate = bool(step.get("negate", False))
@@ -469,7 +470,7 @@ class AndroidAdbDriver:
     def collect_logs(self, name: str = "logcat.txt") -> Path | None:
         p = _safe_evidence_path(self.evidence, name)
         r = self._adb_cmd("logcat", "-d", "-v", "time", timeout=20)
-        p.write_text(r.stdout or "", encoding="utf-8", errors="replace")
+        p.write_text(r.stdout or "", encoding="utf-8", errors="replace", newline="\n")
         return p
 
     def teardown(self) -> dict[str, Any]:
@@ -548,7 +549,7 @@ class IOSSimctlDriver:
 
     def preflight(self) -> dict[str, Any]:
         try:
-            r = self.run(["/usr/bin/xcrun", "simctl", "help"], capture_output=True, text=True, timeout=10)
+            r = self.run(["/usr/bin/xcrun", "simctl", "help"], capture_output=True, text=True, timeout=10, encoding="utf-8")
             if r.returncode != 0:
                 return {"status": "blocked", "reason": "Xcode.app / xcrun simctl is not installed on this host"}
             return {"status": "blocked", "reason": "iOS Simulator runtime execution is not yet implemented (capability-gated)"}

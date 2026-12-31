@@ -40,11 +40,11 @@ from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.server.transforms.search import BM25SearchTransform
 from mcp_types import TextContent
 
-from . import agents, api, config, events, policy
+from . import agents, api, config, continuity_lease, events, policy
 from .fsutil import atomic_write, read_json, write_json
 from .sched import service
-from .paths import AtlasPaths, resolve_user_path
-from .redact import redact
+from .paths import AtlasPaths, PathError, resolve_user_path, use_home
+from .redact import redact, redact_like_text
 
 MODES = ("codemode", "search", "direct")
 CALLER_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,40}$")
@@ -62,9 +62,12 @@ ATLAS_TOOL_EFFECTS: dict[str, str] = {
     "atlas_get_skill": "read",
     "atlas_resolve": "read",
     "atlas_load_agent": "read",
+    "atlas_context_preview": "read",
     "atlas_job": "read",
     "atlas_result": "read",
     "atlas_project_context": "read",
+    "atlas_handoff_resume": "read",     # strictly read-only inspection
+    "atlas_continuity_claim": "write",  # claims lease / accepts pending handoff / renews lease
     "atlas_schedule_list": "read",
     "atlas_schedule_show": "read",
     "atlas_schedule_history": "read",
@@ -78,6 +81,7 @@ ATLAS_TOOL_EFFECTS: dict[str, str] = {
     "atlas_run_agent": "write",         # starts a job; api enforces provider authorization/isolation
     "atlas_cancel": "write",            # only Atlas-owned process groups (runner)
     "atlas_handoff_update": "write",    # .ai/ bundle, optimistic concurrency
+    "atlas_checkpoint": "write",        # optional .ai/tasks.json continuity checkpoint
     "atlas_apply_change": "destructive",  # api refuses approval-required plans on channel 'mcp'
 }
 
@@ -116,11 +120,11 @@ def resolve_env_refs(paths: AtlasPaths, refs: dict[str, str]) -> tuple[dict[str,
                 value = os.environ.get(target)
             elif kind == "file":
                 p = resolve_user_path(target, paths.home)
-                value = p.read_text().rstrip("\r\n") if p.is_file() else None
+                value = p.read_text(encoding="utf-8").rstrip("\r\n") if p.is_file() else None
             elif kind == "keychain":
                 proc = subprocess.run([SECURITY_BIN, "find-generic-password", "-s", target, "-w"],
                                       stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                      timeout=15, shell=False)
+                                      timeout=15, shell=False, encoding="utf-8")
                 value = proc.stdout.rstrip("\r\n") if proc.returncode == 0 else None
         except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
             value = None
@@ -129,25 +133,6 @@ def resolve_env_refs(paths: AtlasPaths, refs: dict[str, str]) -> tuple[dict[str,
         else:
             missing.append(name)
     return env, missing
-
-
-_FETCHERS = {"npx": ("--no-install", "--no", "--offline"), "pnpx": ("--offline",), "bunx": ("--no-install",),
-             "uvx": ("--offline",), "pipx": ()}
-
-
-def _runtime_download(spec: dict) -> str | None:
-    """The launcher that could fetch and run unreviewed code at start, if any."""
-    argv = [spec.get("command") or "", *(spec.get("args") or [])]
-    names = [a.rsplit("/", 1)[-1] for a in argv]
-    for i, n in enumerate(names):
-        if n in _FETCHERS and not any(x in _FETCHERS[n] for x in argv[i + 1:]):
-            return n
-        if n in ("npm", "pnpm", "yarn") and any(x in ("exec", "x", "dlx") for x in names[i + 1:i + 3]) \
-                and not any(x in ("--no", "--offline") for x in argv[i + 1:]):
-            return n
-        if n == "uv" and "run" in names[i + 1:] and "--offline" not in argv[i + 1:]:
-            return n
-    return None
 
 
 def _arg_denial(spec: dict, args: dict) -> str | None:
@@ -223,7 +208,7 @@ def _proxy_config(paths: AtlasPaths, name: str, spec: dict, *, project: dict | N
     if spec["transport"] == "stdio":
         if not spec.get("command"):
             return None, {"status": "not_mounted", "reason": "stdio server without command"}
-        if fetcher := _runtime_download(spec):
+        if fetcher := policy.runtime_download(spec):
             return None, {"status": "not_mounted", "reason": f"'{fetcher}' can download code at launch; install a pinned "
                                                              "version locally and register its path"}
         env, missing = resolve_env_refs(paths, spec.get("env_refs") or {})
@@ -239,15 +224,6 @@ def _proxy_config(paths: AtlasPaths, name: str, spec: dict, *, project: dict | N
 
 # ----------------------------------------------------------- result helpers
 
-def _redact_strings(obj: Any) -> Any:
-    if isinstance(obj, str):
-        return redact(obj)
-    if isinstance(obj, dict):
-        return {k: _redact_strings(v) for k, v in obj.items()}
-    if isinstance(obj, list):
-        return [_redact_strings(v) for v in obj]
-    return obj
-
 
 def _redact_result(result: Any) -> Any:
     content = getattr(result, "content", None)
@@ -256,7 +232,7 @@ def _redact_result(result: Any) -> Any:
     new = [c.model_copy(update={"text": redact(c.text)}) if isinstance(c, TextContent) else c for c in content]
     sc = result.structured_content
     return result.model_copy(update={"content": new,
-                                     "structured_content": _redact_strings(sc) if sc is not None else None})
+                                     "structured_content": redact_like_text(sc) if sc is not None else None})
 
 
 def _short(msg: str, n: int = 300) -> str:
@@ -284,6 +260,16 @@ class _Batch:
             "denied": [e["tool"] for e in self.ledger if e["status"] == "denied"],
             "failed": [e["tool"] for e in self.ledger if e["status"] in ("error", "limit", "cancelled")],
         }
+
+
+def _check_monty_binary() -> dict[str, Any]:
+    """Check whether the pydantic-monty runtime binary is discoverable without leaking paths or crashing."""
+    if config.code_mode_binary():
+        return {"status": "available"}
+    return {
+        "status": "binary_missing",
+        "detail": "CodeMode sandbox binary 'monty' not found; install pydantic-monty or set MONTY_BIN",
+    }
 
 
 class _LedgerSandbox(MontySandboxProvider):
@@ -329,6 +315,11 @@ class _LedgerSandbox(MontySandboxProvider):
                 finally:
                     _ENTRY.reset(token)
             external_functions = {**external_functions, "call_tool": call_tool}
+        if _check_monty_binary()["status"] != "available":
+            raise GatewayError(
+                "CodeMode sandbox binary 'monty' not found; install pydantic-monty or set MONTY_BIN "
+                "(or switch gateway mode to 'direct'/'search')"
+            )
         return await super().run(code, inputs=inputs, external_functions=external_functions)
 
 
@@ -659,8 +650,35 @@ async def _sched(fn: Any, *args: Any, **kwargs: Any) -> Any:
 _AGENT_FIELDS = ("slug", "name", "description", "status", "invokable", "reason", "version", "category", "tags")
 
 
-def _register_atlas_tools(gw: FastMCP, *, caller: str | None, gateway_info: dict) -> None:
+def _register_atlas_tools(gw: FastMCP, *, caller: str | None, gateway_info: dict,
+                          session_id: str | None = None, persist_session: bool = False,
+                          binding_scope: str = "gateway_memory") -> None:
     registered: list[str] = []
+    # Trusted in-memory lease credentials owned by THIS gateway instance; never returned in model text.
+    session_leases: dict[str, str] = {}
+
+    def _canon_cwd(target: str) -> str:
+        try:
+            return str(Path(target).resolve())
+        except OSError:
+            return target
+
+    def _bound_token(target: str, explicit: str | None) -> str | None:
+        if explicit is not None:
+            return explicit
+        return session_leases.get(_canon_cwd(target))
+
+    def _bind_result(target: str, res: dict) -> dict:
+        out = dict(res)
+        issued = out.pop("lease_token", None)
+        canon = _canon_cwd(target)
+        if issued:
+            session_leases[canon] = issued
+            out["lease_bound"] = True
+            out["lease_binding"] = binding_scope
+            if out.get("ownership_status") in (None, "active"):
+                out["ownership_status"] = "graceful_transfer_available"
+        return out
 
     def tool(fn):
         effect = ATLAS_TOOL_EFFECTS[fn.__name__]   # unclassified tools fail at build time
@@ -719,7 +737,7 @@ def _register_atlas_tools(gw: FastMCP, *, caller: str | None, gateway_info: dict
         plan = await _api("stage_agent", slug, activate=activate, origin="mcp")
         prev = await _api("preview_change", plan["id"])
         nxt = (f"Owner approval required ({'; '.join(plan['approval_reasons'])}): ask the user to run "
-               f"`atlas changes apply {plan['id']}` in a terminal or approve it in the Atlas GUI."
+               f"`{api.P().command('changes apply ' + plan['id'])}` in a terminal or approve it in the Atlas GUI."
                if plan.get("requires_owner_approval") else
                f"Low-risk plan: after the user confirms, call atlas_apply_change(change_id='{plan['id']}').")
         return {"plan": plan, "diff": prev.get("diff", ""), "diff_truncated": prev.get("diff_truncated", False),
@@ -733,7 +751,7 @@ def _register_atlas_tools(gw: FastMCP, *, caller: str | None, gateway_info: dict
         except ToolError as e:
             if str(e).startswith("approval_required"):
                 raise ToolError(f"{e} It cannot be applied over MCP; ask the user to approve it in a terminal "
-                                f"(`atlas changes apply {change_id}`) or in the Atlas GUI.") from None
+                                f"(`{api.P().command('changes apply ' + change_id)}`) or in the Atlas GUI.") from None
             raise
 
     @tool
@@ -776,11 +794,13 @@ def _register_atlas_tools(gw: FastMCP, *, caller: str | None, gateway_info: dict
     async def atlas_run_agent(task: str, agent: str | None = None, cwd: str | None = None,
                               provider: str | None = None, model: str | None = None, readonly: bool = True,
                               wait: bool = True, timeout: int | None = None,
-                              worker_policy: dict | None = None) -> dict:
-        """Run an isolated worker for a task (optionally as an agent) under the active worker policy."""
+                              worker_policy: dict | None = None, skills: list[str] | None = None) -> dict:
+        """Run an isolated worker for a task (optionally as an agent) under the active worker policy.
+        `skills` picks among the agent's own skills (default: all; 'a/references/x.md': skill a with only this extra file); `delivery` in the answer says what the worker did not get.
+        Process success needs independent acceptance. For bounded repair use CLI run --verify with an explicit --max-repairs. A busy local model is waited for up to 45 seconds if the home's policy allows; `concurrency_limit` means: try again."""
         return await _api("run", agent, task, cwd=cwd or os.getcwd(), provider=provider, model=model,
                           caller=caller, readonly=readonly, wait=wait, timeout=timeout,
-                          worker_policy=worker_policy)
+                          worker_policy=worker_policy, queue_limit=45, skills=skills)
 
     @tool
     async def atlas_job(job_id: str) -> dict:
@@ -806,6 +826,80 @@ def _register_atlas_tools(gw: FastMCP, *, caller: str | None, gateway_info: dict
     async def atlas_handoff_update(base_version: int, sections: dict[str, str], cwd: str | None = None) -> dict:
         """Update handoff sections; base_version must match the current version."""
         return await _api("handoff_update", cwd or os.getcwd(), base_version, sections, by=caller or "mcp")
+
+    @tool
+    async def atlas_handoff_resume(cwd: str | None = None, compact: bool = False) -> dict:
+        """Strictly read-only. Use this first when asked to continue previous work (e.g. 'Use Atlas. Continue my previous task.').
+        Reconciles authoritative private lease state, live jobs, approvals, deps, git refs and schedules."""
+        target = cwd or os.getcwd()
+        canon = _canon_cwd(target)
+        return await _api("continuity_resume", target, caller=caller or "mcp", compact=compact,
+                          session_id=session_id if persist_session else None,
+                          bound_token=session_leases.get(canon))
+
+    @tool
+    async def atlas_continuity_claim(cwd: str | None = None, owner_id: str | None = None,
+                                     lease_token: str | None = None) -> dict:
+        """Write operation. Claims an available project lease, accepts a pending handoff addressed to this
+        harness without needing a pasted token, or renews an owned lease. Ownership credentials are kept
+        inside the trusted Atlas MCP session (never returned in model-visible responses)."""
+        target = cwd or os.getcwd()
+        canon = _canon_cwd(target)
+        eff_tok = _bound_token(target, lease_token)
+        try:
+            res = await _api("continuity_claim", target, caller=caller or "mcp",
+                             owner_id=owner_id, lease_token=eff_tok,
+                             session_id=session_id if persist_session else None)
+        except ToolError as e:
+            if lease_token is None and str(e).startswith("planner_conflict:"):
+                session_leases.pop(canon, None)
+            raise
+        return _bind_result(target, res)
+
+    @tool
+    async def atlas_checkpoint(base_version: int, data: dict | None = None, cwd: str | None = None,
+                               owner_id: str | None = None, claim: bool = False,
+                               lease_token: str | None = None,
+                               action: Literal["checkpoint", "verify", "accept", "transfer"] = "checkpoint",
+                               task_id: str | None = None, transfer_to: str | None = None,
+                               to_owner_id: str | None = None, reason: str = "") -> dict:
+        """Write operation for optional .ai/tasks.json continuity (checkpoint, verify, accept, or graceful transfer).
+        Ownership credentials are retained automatically by the Atlas MCP session; do NOT pass lease_token manually."""
+        target = cwd or os.getcwd()
+        canon = _canon_cwd(target)
+        actor = caller or "mcp"
+        eff_tok = _bound_token(target, lease_token)
+        sid = session_id if persist_session else None
+        try:
+            if action in ("verify", "accept"):
+                if not task_id:
+                    raise ToolError("task_id is required for action='verify' or 'accept'")
+                return await _api("continuity_verify", target, task_id, accept=(action == "accept"), by=actor,
+                                  base_version=base_version, lease_token=eff_tok, owner_id=owner_id, session_id=sid)
+            if action == "transfer":
+                if not transfer_to:
+                    raise ToolError("transfer_to is required for action='transfer'")
+                res = await _api("continuity_transfer", target, base_version, to_harness=transfer_to,
+                                 to_owner_id=to_owner_id, by=actor, owner_id=owner_id,
+                                 lease_token=eff_tok, reason=reason, session_id=sid)
+                session_leases.pop(canon, None)
+                return res
+            res = await _api("continuity_checkpoint", target, base_version, data or {},
+                             by=actor, owner_id=owner_id, claim=claim, lease_token=eff_tok, session_id=sid)
+            return _bind_result(target, res)
+        except ToolError as e:
+            if lease_token is None and str(e).startswith("planner_conflict:"):
+                session_leases.pop(canon, None)
+            raise
+
+    @tool
+    async def atlas_context_preview(agent: str, skills: list[str] | None = None,
+                                    max_bytes: int | None = None, provider: str | None = None,
+                                    progressive: bool = True) -> dict:
+        """Read-only preview of what a delegated worker would receive for this agent before spending model tokens."""
+        res = await _api("preview_delivery", agent, skills=skills, max_bytes=max_bytes,
+                         provider=provider, progressive=progressive)
+        return {k: v for k, v in res.items() if k != "markdown"}
 
     @tool
     async def atlas_schedule_list() -> dict:
@@ -838,7 +932,7 @@ def _register_atlas_tools(gw: FastMCP, *, caller: str | None, gateway_info: dict
 # ------------------------------------------------------------------- build
 
 def build_gateway(*, caller: str | None = None, agent: str | None = None, project: str | None = None, mode: str = "codemode",
-                  paths: AtlasPaths | None = None) -> FastMCP:
+                  paths: AtlasPaths | None = None, session_id: str | None = None) -> FastMCP:
     if mode not in MODES:
         raise GatewayError(f"--mode must be one of {MODES}")
     if caller is not None and not CALLER_RE.match(caller):
@@ -915,11 +1009,30 @@ def build_gateway(*, caller: str | None = None, agent: str | None = None, projec
                                       "max_memory": CODE_MODE_MEMORY_BYTES}) if cm.get("enabled", True) else None
     if _sandbox is not None:
         _sandbox.audit = lambda tool, reason: mw._log(tool, "deny", reason, None, True)
-    gw = FastMCP("atlas", middleware=[mw],
+    from . import __version__
+    gw = FastMCP("atlas", version=__version__, middleware=[mw],
                  instructions="Atlas: specialist agents, skills and registry MCP tools behind owner policy.")
+    env_sid = continuity_lease.env_session_id()
+    if session_id:
+        gw_session_id = f"explicit:{session_id}"
+        persist_session = True
+        binding_scope = "session_file"
+    elif env_sid:
+        gw_session_id = f"env:{env_sid}"
+        persist_session = True
+        binding_scope = "session_file"
+    else:
+        gw_session_id = "gw_" + secrets.token_hex(16)
+        persist_session = False
+        binding_scope = "gateway_memory"
+    cm_runtime = _check_monty_binary() if cm.get("enabled", True) else {"status": "disabled", "binary": None}
     gateway_info = {"mode": mode, "caller": caller, "agent": agent,
-                    "project": selected_project["id"] if selected_project else None, "servers": servers}
-    _register_atlas_tools(gw, caller=caller, gateway_info=gateway_info)
+                    "project": selected_project["id"] if selected_project else None,
+                    "continuity_binding": binding_scope, "code_mode_runtime": cm_runtime,
+                    "servers": servers}
+    _register_atlas_tools(gw, caller=caller, gateway_info=gateway_info,
+                          session_id=gw_session_id, persist_session=persist_session,
+                          binding_scope=binding_scope)
     for name, cfg in proxies.items():
         gw.mount(create_proxy({"mcpServers": {name: cfg}}, name=f"atlas-proxy-{name}"), namespace=name)
 
@@ -970,11 +1083,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--agent", help="scope this session to an active agent's MCP grants")
     ap.add_argument("--project", help="explicit authorized project ID for hosted MCP servers")
     ap.add_argument("--mode", choices=MODES, default="codemode")
+    ap.add_argument("--home", help="the Atlas home to use, before $ATLAS_HOME (written by the Atlas installer)")
     args = ap.parse_args(argv)
     _install_log_redaction()
     try:
+        if args.home is not None:
+            use_home(args.home)
         gw = build_gateway(caller=args.caller, agent=args.agent, project=args.project, mode=args.mode)
-    except GatewayError as e:
+    except (GatewayError, PathError) as e:
         print(f"atlas-mcp: {redact(str(e))}", file=sys.stderr)
         return 2
     gw.run(show_banner=False)

@@ -3,7 +3,7 @@ id: pi
 name: Pi
 detect:
   binary: pi
-  version_args: ["--version"]          # verified: "1.5.2"
+  version_args: ["--version"]          # verified: "1.10.0"
   paths: ["~/.pi/agent", "~/.pi/agent/mcp.json", "~/.pi/agent/skills", "~/.agents/skills", "~/.pi/agent/AGENTS.md"]
 caller_env: ["PI_CODING_AGENT"]        # set by pi-coding-agent rpc-entry (source-verified); inheritance by tools not verified (hint only)
 skills:

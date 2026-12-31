@@ -16,13 +16,14 @@ import os
 import re
 import subprocess
 from pathlib import Path
-from typing import Any
 
 from . import policy as _policy
+from .errors import fail as _fail
 from .events import log_event, now_iso
 from .fsutil import atomic_write, file_lock, read_json, write_json
 from .paths import AtlasPaths
 from .redact import contains_secret
+from .platforms import is_link
 
 # short aliases a harness can use instead of the full section titles
 ALIASES = {"objective": 0, "completed": 1, "done": 1, "next": 2, "in_progress": 2, "decisions": 3,
@@ -42,12 +43,7 @@ MAX_BY = 64
 BUNDLE = ".ai"
 
 
-def _fail(message: str, code: str, **details: Any):
-    from .api import AtlasError
-    raise AtlasError(message, code, **details)
-
-
-def _project(paths: AtlasPaths, cwd: str | os.PathLike, need_write: bool) -> tuple[dict, Path]:
+def project_for(paths: AtlasPaths, cwd: str | os.PathLike, need_write: bool) -> tuple[dict, Path]:
     p = Path(cwd).expanduser()
     if not p.is_dir():
         _fail(f"not a directory: {cwd}", "invalid")
@@ -57,12 +53,12 @@ def _project(paths: AtlasPaths, cwd: str | os.PathLike, need_write: bool) -> tup
     return proj, Path(proj["root"])
 
 
-def _bundle(root: Path) -> Path:
+def bundle(root: Path) -> Path:
     b = root / BUNDLE
-    if b.is_symlink():
+    if is_link(b):
         _fail(f"{b} is a symlink; refusing", "forbidden")
     for name in ("handoff.md", "state.json"):
-        if (b / name).is_symlink():
+        if is_link(b / name):
             _fail(f"{b / name} is a symlink; refusing", "forbidden")
     return b
 
@@ -78,7 +74,7 @@ def git_info(root: Path) -> dict:
     def run(*args: str) -> str | None:
         try:
             r = subprocess.run(base + list(args), capture_output=True, text=True, timeout=5, env=env,
-                               stdin=subprocess.DEVNULL)
+                               stdin=subprocess.DEVNULL, encoding="utf-8")
         except (OSError, subprocess.SubprocessError):
             return None
         return r.stdout.strip() if r.returncode == 0 else None
@@ -119,16 +115,16 @@ def render_handoff(project: str, sections: dict[str, str], state: dict) -> str:
     return "\n".join(lines)
 
 
-def _lock_path(paths: AtlasPaths, root: Path) -> Path:
+def lock_path(paths: AtlasPaths, root: Path) -> Path:
     return paths.state / "handoff" / (hashlib.sha256(str(root).encode()).hexdigest()[:24] + ".lock")
 
 
 def read(paths: AtlasPaths, cwd: str) -> dict:
-    proj, root = _project(paths, cwd, need_write=False)
-    b = _bundle(root)
+    proj, root = project_for(paths, cwd, need_write=False)
+    b = bundle(root)
     st = read_json(b / "state.json", None) if (b / "state.json").is_file() else None
     hf = b / "handoff.md"
-    sections = parse_handoff(hf.read_text(errors="replace")) if hf.is_file() else {s: "" for s in SECTIONS}
+    sections = parse_handoff(hf.read_text(errors="replace", encoding="utf-8")) if hf.is_file() else {s: "" for s in SECTIONS}
     for k in sections:
         sections[k] = sections[k] if sections[k] != "_(none)_" else ""
     return {"project": proj["id"], "root": str(root), "path": str(b), "exists": hf.is_file(),
@@ -139,7 +135,7 @@ def read(paths: AtlasPaths, cwd: str) -> dict:
 
 
 def update(paths: AtlasPaths, cwd: str, base_version: int, sections: dict[str, str], by: str | None = None) -> dict:
-    proj, root = _project(paths, cwd, need_write=True)
+    proj, root = project_for(paths, cwd, need_write=True)
     if not isinstance(sections, dict) or not sections:
         _fail("sections must be a non-empty mapping of section name -> text", "invalid")
     known = {s.lower(): s for s in SECTIONS}
@@ -163,8 +159,8 @@ def update(paths: AtlasPaths, cwd: str, base_version: int, sections: dict[str, s
         base = int(base_version)
     except (TypeError, ValueError):
         _fail("base_version must be an integer", "invalid")
-    b = _bundle(root)
-    with file_lock(_lock_path(paths, root)):
+    b = bundle(root)
+    with file_lock(lock_path(paths, root)):
         st = read_json(b / "state.json", None) if (b / "state.json").is_file() else None
         cur = int((st or {}).get("version", 0))
         if base != cur:
@@ -172,7 +168,7 @@ def update(paths: AtlasPaths, cwd: str, base_version: int, sections: dict[str, s
             _fail(f"handoff changed since you read it (base {base}, current {cur}); re-read and re-apply",
                   "conflict", current_version=cur, base_version=base)
         hf = b / "handoff.md"
-        existing = parse_handoff(hf.read_text(errors="replace")) if hf.is_file() else {s: "" for s in SECTIONS}
+        existing = parse_handoff(hf.read_text(errors="replace", encoding="utf-8")) if hf.is_file() else {s: "" for s in SECTIONS}
         existing = {k: ("" if v == "_(none)_" else v) for k, v in existing.items()}
         existing.update(clean)
         new_state = {"version": cur + 1, "updated_at": now_iso(), "updated_by": by, "git": git_info(root)}

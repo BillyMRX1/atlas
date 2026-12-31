@@ -5,7 +5,6 @@ times are simply in the past. All work happens in host processes, so stopping or
 """
 from __future__ import annotations
 
-import fcntl
 import os
 import signal
 import subprocess
@@ -14,15 +13,17 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from .. import runner, worker_policy
+from .. import owned, platforms, worker_policy
 from ..events import log_event
 from ..fsutil import write_json
 from ..paths import AtlasPaths
 from . import admission, definitions, notify, planning, records, triggers
 from .host import MAX_WAIT, child_env, open_store
 from .store import ACTIVE, TERMINAL, WAITING, Store
+from ..platforms import is_link
 
 TICK, BUSY_TICK = 15.0, 3.0
+LOOK = 1.0                     # between rounds, how often to look whether somebody asked for a run
 SPAWN_PATIENCE = 20             # seconds a new host gets to claim its execution
 MAX_TAKEOVERS = 5               # a run that keeps killing its host is given up
 MAX_HOST_FAILURES = 3
@@ -51,7 +52,7 @@ def ended(d: definitions.Definition, at: datetime) -> bool:
         return False
     end = datetime.fromisoformat(raw)
     if end.tzinfo is None:
-        end = end.replace(tzinfo=triggers._zone(d.data["trigger"].get("timezone", triggers.DEFAULT_TZ)))
+        end = end.replace(tzinfo=triggers.time_zone(d.data["trigger"].get("timezone", triggers.DEFAULT_TZ)))
     return at >= end
 
 
@@ -172,10 +173,10 @@ class Daemon:
     def recover(self) -> None:
         """An expired lease alone proves nothing (the Mac may have slept): only a host that is gone is replaced."""
         for e in self.store.active():
-            if e["id"] in self.hosts or runner.same_process(e["host_pid"], e["host_start_time"]):
+            if e["id"] in self.hosts or owned.same_process(e["host_pid"], e["host_start_time"]):
                 continue
             if sum(t["reason"] == "taken over" for t in self.store.transitions(e["id"])) >= MAX_TAKEOVERS:
-                fence = self.store.take_over(e["id"], e["fence"], "scheduler", 60, os.getpid(), runner._proc_start_time(os.getpid()) or "unknown")
+                fence = self.store.take_over(e["id"], e["fence"], "scheduler", 60, os.getpid(), owned.process_started(os.getpid()) or "unknown")
                 if fence:
                     self.store.transition(e["id"], "interrupted", expect=e["state"], actor="scheduler", fence=fence, reason="the process for this run died repeatedly")
                 continue
@@ -191,6 +192,7 @@ class Daemon:
             if planning.give_up(now, e["wait_deadline"]):
                 self.store.transition(e["id"], "skipped", expect=e["state"], actor="scheduler", reason=f"waited too long: {e['reason']}")
         rows = [*self.store.ready(), *(e for e in self.store.waiting() if (e["not_before"] or 0) <= now)]
+        rows.sort(key=lambda e: (-(e["priority"] + (now - e["created_at"]) / 600), e["scheduled_for"]))      # the one that waits longest is not passed by newer ones
         busy = {e["schedule_id"] for e in self.store.active()}
         for e in rows:
             if e["id"] in self.hosts:
@@ -255,7 +257,7 @@ class Daemon:
         now, runs = self.now(), self.paths.scheduler / "runs"
         for folder in runs.iterdir() if runs.is_dir() else ():
             e = self.store.execution(folder.name)
-            if not folder.is_symlink() and (e is None or (e["ended_at"] and e["ended_at"] < now - keep["output_days"] * 86400)):
+            if not is_link(folder) and (e is None or (e["ended_at"] and e["ended_at"] < now - keep["output_days"] * 86400)):
                 shutil.rmtree(folder, ignore_errors=True)
         records.prune(self.store._db, now - keep["history_days"] * 86400)
         self.pruned_day = today
@@ -267,10 +269,10 @@ def status(paths: AtlasPaths) -> dict:
     f = paths.scheduler / "daemon.lock"
     running = False
     if f.exists():
-        with open(f, "a+") as fh:
+        with open(f, "a+", encoding="utf-8", newline="\n") as fh:
             try:
-                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                fcntl.flock(fh, fcntl.LOCK_UN)
+                platforms.lock(fh, blocking=False)
+                platforms.unlock(fh)
             except BlockingIOError:
                 running = True
     return {"running": running, **({k: v for k, v in (read_json(paths.scheduler / "daemon.json", {}) or {}).items()} if running else {})}
@@ -282,6 +284,17 @@ def replaced(paths: AtlasPaths) -> bool:
     return os.environ.get("ATLAS_SERVICE") == "1" and current.exists() and current.resolve() != paths.source.resolve()
 
 
+def _rest(d: Daemon, stop: threading.Event, pause: float) -> None:
+    """Sleep until the next round, or less if a new run was asked for: a person may be waiting for it."""
+    until, seen = time.monotonic() + pause, d.store.last_seq()
+    while (left := until - time.monotonic()) > 0 and not stop.wait(min(LOOK, left)):
+        try:
+            if d.store.last_seq() != seen:
+                return
+        except Exception:                      # a busy database: the next round is soon enough
+            pass
+
+
 def main() -> int:
     worker_policy.check_not_worker()
     paths = AtlasPaths.from_env()
@@ -289,16 +302,19 @@ def main() -> int:
     home.require(paths)
     paths.ensure_private_dirs()
     paths.scheduler.mkdir(mode=0o700, exist_ok=True)
-    lock = open(paths.scheduler / "daemon.lock", "a+")
+    lock = open(paths.scheduler / "daemon.lock", "a+", encoding="utf-8", newline="\n")
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        platforms.lock(lock, blocking=False)
     except BlockingIOError:
         print("a scheduler is already running for this Atlas home", file=sys.stderr)
         return 0
     stop = threading.Event()
     for s in (signal.SIGTERM, signal.SIGINT):
         signal.signal(s, lambda *_: stop.set())
-    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    asked = paths.scheduler / "daemon.stop"          # written by `atlas scheduler stop` on Windows
+    asked.unlink(missing_ok=True)
     d = Daemon(paths)
     log_event(paths, "schedule.daemon", status="started", pid=os.getpid())
     while not stop.is_set():
@@ -307,11 +323,14 @@ def main() -> int:
         except Exception as e:                # for example a configuration file that is being edited
             d._problem("tick", e)
             pause = TICK
-        write_json(paths.scheduler / "daemon.json", {"pid": os.getpid(), "beat_at": int(time.time()), "source": str(paths.source), "started": runner._proc_start_time(os.getpid())})
+        write_json(paths.scheduler / "daemon.json", {"pid": os.getpid(), "beat_at": int(time.time()), "source": str(paths.source), "started": owned.process_started(os.getpid())})
         if replaced(paths):                   # launchd starts the new release; running work is not affected
             log_event(paths, "schedule.daemon", status="replaced", pid=os.getpid())
             return 0
-        stop.wait(pause)
+        _rest(d, stop, pause)
+        if asked.exists() and asked.read_text(encoding="utf-8") == str(os.getpid()):
+            asked.unlink(missing_ok=True)
+            stop.set()
     log_event(paths, "schedule.daemon", status="stopped", pid=os.getpid())
     return 0
 

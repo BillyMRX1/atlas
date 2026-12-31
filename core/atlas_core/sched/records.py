@@ -7,10 +7,11 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 from collections.abc import Iterator
+from ..platforms import is_link
+from .store import TERMINAL
 
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,119}$")
 _READING_FIELDS = {"account_ref", "pool", "remaining", "resets_at", "fetched_at", "expires_at", "status"}
-_TERMINAL = ("succeeded", "completed_unverified", "failed", "cancelled", "interrupted", "skipped", "timed_out")
 
 
 class RecordError(ValueError):
@@ -40,7 +41,7 @@ def add_artifact(db: sqlite3.Connection, attempt_id: str, name: str, path: Path,
         raise RecordError(f"invalid artifact name: {name!r}", "name")
     root_resolved = root.resolve()
     resolved = path.resolve()
-    if path.is_symlink() or not resolved.is_file() or not resolved.is_relative_to(root_resolved):
+    if is_link(path) or not resolved.is_file() or not resolved.is_relative_to(root_resolved):
         raise RecordError(f"invalid artifact path: {path!r}", "path")
     digest = hashlib.sha256()
     size = 0
@@ -75,7 +76,7 @@ def check_artifact(db: sqlite3.Connection, attempt_id: str, name: str, root: Pat
         return False
     root_resolved = root.resolve()
     path = root_resolved / row["path"]
-    if path.is_symlink() or not path.is_file():
+    if is_link(path) or not path.is_file():
         return False
     try:
         resolved = path.resolve()
@@ -186,8 +187,8 @@ def mark_read(db: sqlite3.Connection, key: str | None = None) -> int:
 
 def prune(db: sqlite3.Connection, before: int) -> dict:
     """Delete old terminal executions with their attempts, artifacts and transitions, plus old notifications; keep approvals."""
-    old = "SELECT id FROM executions WHERE state IN (%s) AND ended_at < ?" % ",".join("?" * len(_TERMINAL))
-    args = (*_TERMINAL, before)
+    old = "SELECT id FROM executions WHERE state IN (%s) AND ended_at < ?" % ",".join("?" * len(TERMINAL))
+    args = (*TERMINAL, before)
     with _tx(db):
         db.execute(f"DELETE FROM artifacts WHERE attempt_id IN (SELECT id FROM attempts WHERE execution_id IN ({old}))", args)
         for table in ("attempts", "transitions"):

@@ -8,7 +8,8 @@
 ;;     the model server on this machine (LLM);
 ;;   * no signals to processes outside this sandbox, no Apple Events, no keychain,
 ;;     pasteboard or LaunchServices (`open URL` would escape the network rule).
-;; Enforced by the kernel, not by the model. Rule order matters: the LAST matching rule wins.
+;; Enforced by the kernel, not by the model. Rule order matters: the LAST matching rule wins, but only among rules that
+;; name the same operation. A rule for `file-read*` does not undo an earlier one for `file-read-data`: name both.
 ;; Parameters (sandbox-exec -D, all absolute real paths):
 ;;   HOME, WORK_DIR, PROJECT_READ, PI_BIN, PI_INSTALL, PI_NODE,
 ;;   JOB_DIR, AGENT_DIR, AGENT_DIR_RE and WORK_DIR_RE (regex-escaped), ATLAS_ROOT (the Atlas home), ATLAS_SOURCE (the running code). The runner appends
@@ -41,7 +42,7 @@
   (literal (param "PATH_NODE")))
 
 ;; ---- secret paths stay denied even if nested in an authorized project
-(deny file-read* file-write*
+(deny file-read* file-read-data file-write*
   (subpath (string-append (param "HOME") "/.ssh"))
   (subpath (string-append (param "HOME") "/.aws"))
   (subpath (string-append (param "HOME") "/.gnupg"))
@@ -80,7 +81,7 @@
   (literal (string-append (param "HOME") "/.npmrc")))
 
 ;; ---- Atlas private runtime: unreadable / unwritable ...
-(deny file-read* file-write*
+(deny file-read* file-read-data file-write*
   (subpath (string-append (param "ATLAS_ROOT") "/state"))
   (subpath (string-append (param "ATLAS_ROOT") "/backups"))
   (subpath (string-append (param "ATLAS_ROOT") "/logs")))
@@ -110,8 +111,8 @@
 ;; ... no preferences: cfprefsd would write them outside the sandbox on the worker's behalf
 (deny user-preference-write)
 ;; ... except this job's own dir, and the Pi agent dir (read; bookkeeping files writable)
-(allow file-read* (subpath (param "AGENT_DIR")))
-(allow file-read* file-write* (subpath (param "JOB_DIR")))
+(allow file-read* file-read-data (subpath (param "AGENT_DIR")))
+(allow file-read* file-read-data file-write* (subpath (param "JOB_DIR")))
 (allow file-write*
   (regex (string-append "^" (param "AGENT_DIR_RE") "/(trust|auth|models-store|settings)\\.json(\\.lock(/.*)?|\\.tmp.*)?$")))
 ;; path resolution needs metadata (lstat) of the ancestors of AGENT_DIR / JOB_DIR;

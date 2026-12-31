@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import uuid
 
+from .errors import fail as _fail
 from .events import now_iso
 from .fsutil import atomic_write, read_json, write_json
 from .paths import AtlasPaths
@@ -12,19 +13,14 @@ HOME_SCHEMA = 1
 MARKER = "atlas-home.json"
 STARTER = {
     "config/policy.yaml": "# Your additions to the shipped limits (defaults/policy.yaml in the Atlas code). Tighter values apply at once;\n"
-                          "# looser ones are ignored until you approve this file: atlas policy approve\nschema_version: 1\nprotected_paths: []\n",
-    "config/projects.yaml": "# Folders Atlas workers may use. Missing = denied. Change with: atlas projects set\nschema_version: 1\nprojects: []\n",
+                          "# looser ones are ignored until you approve this file: atlas policy approve (with --home, if this is not ~/.atlas)\nschema_version: 1\nprotected_paths: []\n",
+    "config/projects.yaml": "# Folders Atlas workers may use. Missing = denied. Change with: atlas projects set (with --home, if this is not ~/.atlas)\nschema_version: 1\nprojects: []\n",
     "config/providers.yaml": "# Turn on providers and describe your endpoints and models. Shipped facts: defaults/providers.yaml\nschema_version: 1\nproviders: {}\n",
     "config/verify_profiles.yaml": "# Your verification profiles, added to the shipped ones.\nschema_version: 1\nprofiles: {}\n",
     "config/qa_scenarios.yaml": "schema_version: 1\nbuilds: {}\nscenarios: {}\n",
     "mcp/registry.yaml": "# MCP servers. Secrets are references only (keychain:/file:/env:), never values.\nschema_version: 1\nservers: {}\n",
     "tools/registry.yaml": "schema_version: 1\ntools: {}\n",
 }
-
-
-def _fail(message: str, code: str, **details):
-    from .api import AtlasError
-    raise AtlasError(message, code, **details)
 
 
 def info(paths: AtlasPaths) -> dict | None:
@@ -35,7 +31,7 @@ def require(paths: AtlasPaths) -> dict:
     """Every operation except `init` starts here. There is no fallback to the code folder."""
     rec = info(paths)
     if rec is None:
-        _fail(f"no Atlas home at {paths.root}; create one with `atlas init`",
+        _fail(f"no Atlas home at {paths.root}; create one with `{paths.command('init')}`",
               "not_initialized")
     v = rec.get("home_schema")
     if not isinstance(v, int) or v > HOME_SCHEMA:

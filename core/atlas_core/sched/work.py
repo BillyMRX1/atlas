@@ -41,7 +41,7 @@ def _verdict(status: str, code: str | None, reason: str | None, evidence: dict) 
 
 
 def _agent_verified(spec: dict, out: Path) -> dict:
-    r = api.run_verified(spec["agent"], spec["task"], cwd=spec["cwd"], profile_id=spec["profile"], max_repairs=spec.get("max_repairs", 2),
+    r = api.run_verified(spec["agent"], spec["task"], cwd=spec["cwd"], profile_id=spec["profile"], max_repairs=spec.get("max_repairs", 0),
                          caller="scheduler", provider=spec["route"]["provider"], model=spec["route"]["model"], timeout=spec.get("job_timeout"),
                          client_ref=spec["attempt"], build_held=spec.get("build_held", False))
     last = r["attempts"][-1] if r["attempts"] else {}
@@ -88,7 +88,7 @@ def main(folder: str) -> int:
     signal.signal(signal.SIGTERM, stop)
     if sys.stdin.readline().strip() != "go":
         return 3                                             # the host died before it recorded this process
-    spec = json.loads((d / "spec.json").read_text())
+    spec = json.loads((d / "spec.json").read_text(encoding="utf-8"))
     write_json(d / "started.json", {"started": True})
     try:
         result = perform(spec, d / "out")

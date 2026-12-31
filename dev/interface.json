@@ -1,0 +1,888 @@
+{
+ "commands": [
+  "activity",
+  "agents",
+  "agents apply",
+  "agents archive",
+  "agents create",
+  "agents delete",
+  "agents dependencies",
+  "agents disable",
+  "agents discard",
+  "agents draft-files",
+  "agents enable",
+  "agents list",
+  "agents load",
+  "agents pin",
+  "agents rollback",
+  "agents show",
+  "agents validate",
+  "agents versions",
+  "backups",
+  "cancel",
+  "changes",
+  "changes apply",
+  "changes discard",
+  "changes list",
+  "changes recover",
+  "changes show",
+  "checkpoint",
+  "context",
+  "context preview",
+  "contribution",
+  "contribution record",
+  "contribution summary",
+  "delegation",
+  "delegation plan",
+  "delegation recommend",
+  "deliverable",
+  "deliverable verify",
+  "discover",
+  "doctor",
+  "gui",
+  "handoff",
+  "handoff resume",
+  "handoff show",
+  "handoff update",
+  "import",
+  "init",
+  "install",
+  "jobs",
+  "loops",
+  "mcp",
+  "mcp add",
+  "mcp list",
+  "mcp remove",
+  "models",
+  "policy",
+  "policy approve",
+  "policy show",
+  "projects",
+  "projects baseline",
+  "projects history",
+  "projects list",
+  "projects remove",
+  "projects set",
+  "qa",
+  "qa-review",
+  "quota",
+  "quota refresh",
+  "quota status",
+  "resolve",
+  "resources",
+  "resources hold",
+  "resources queue",
+  "resources recover",
+  "resources release",
+  "resources run",
+  "resources status",
+  "result",
+  "review",
+  "rollback",
+  "run",
+  "runtime",
+  "runtime activate",
+  "runtime install",
+  "runtime list",
+  "runtime remove",
+  "runtime rollback",
+  "runtime verify",
+  "schedule",
+  "schedule approvals",
+  "schedule cancel",
+  "schedule create",
+  "schedule delete",
+  "schedule disable",
+  "schedule edit",
+  "schedule enable",
+  "schedule events",
+  "schedule export",
+  "schedule history",
+  "schedule import",
+  "schedule inbox",
+  "schedule list",
+  "schedule logs",
+  "schedule pause",
+  "schedule resume",
+  "schedule run",
+  "schedule show",
+  "schedule template",
+  "schedule validate",
+  "scheduler",
+  "scheduler doctor",
+  "scheduler hold",
+  "scheduler install",
+  "scheduler plan",
+  "scheduler release",
+  "scheduler start",
+  "scheduler status",
+  "scheduler stop",
+  "scheduler uninstall",
+  "setup",
+  "skills",
+  "skills delete",
+  "skills disable",
+  "skills enable",
+  "skills import",
+  "skills list",
+  "skills show",
+  "starter",
+  "starter add",
+  "starter list",
+  "status",
+  "sync",
+  "tools",
+  "uninstall",
+  "verify",
+  "version",
+  "worker-policy",
+  "worker-policy clear",
+  "worker-policy set",
+  "worker-policy show"
+ ],
+ "mcp_tools": [
+  "atlas_apply_change",
+  "atlas_cancel",
+  "atlas_checkpoint",
+  "atlas_context_preview",
+  "atlas_continuity_claim",
+  "atlas_draft_agent",
+  "atlas_get_agent",
+  "atlas_get_skill",
+  "atlas_handoff_resume",
+  "atlas_handoff_update",
+  "atlas_job",
+  "atlas_list",
+  "atlas_load_agent",
+  "atlas_project_context",
+  "atlas_resolve",
+  "atlas_result",
+  "atlas_run_agent",
+  "atlas_schedule_history",
+  "atlas_schedule_list",
+  "atlas_schedule_show",
+  "atlas_set_worker_policy",
+  "atlas_stage_agent",
+  "atlas_stage_schedule",
+  "atlas_status",
+  "atlas_update_draft",
+  "atlas_validate_agent",
+  "atlas_worker_policy"
+ ],
+ "operations": {
+  "agent_dependencies": {
+   "optional": {
+    "skill": "None",
+    "slugs": "None"
+   },
+   "required": []
+  },
+  "agent_versions": {
+   "optional": {},
+   "required": [
+    "slug"
+   ]
+  },
+  "apply_change": {
+   "optional": {
+    "reviewed_id": "None"
+   },
+   "required": [
+    "change_id",
+    "channel"
+   ]
+  },
+  "cancel": {
+   "optional": {},
+   "required": [
+    "job_id"
+   ]
+  },
+  "clear_worker_policy": {
+   "optional": {
+    "caller": "None"
+   },
+   "required": []
+  },
+  "continuity_checkpoint": {
+   "optional": {
+    "by": "None",
+    "claim": "False",
+    "lease_token": "None",
+    "owner_id": "None",
+    "session_id": "None"
+   },
+   "required": [
+    "cwd",
+    "base_version",
+    "data"
+   ]
+  },
+  "continuity_claim": {
+   "optional": {
+    "caller": "None",
+    "lease_token": "None",
+    "owner_id": "None",
+    "session_id": "None"
+   },
+   "required": [
+    "cwd"
+   ]
+  },
+  "continuity_recover": {
+   "optional": {
+    "by": "None",
+    "owner_approved": "False",
+    "reason": "''",
+    "to_owner_id": "None"
+   },
+   "required": [
+    "cwd",
+    "base_version",
+    "mode",
+    "to_harness"
+   ]
+  },
+  "continuity_resume": {
+   "optional": {
+    "bound_token": "None",
+    "caller": "None",
+    "compact": "False",
+    "model": "None",
+    "owner_id": "None",
+    "provider": "None",
+    "session_id": "None"
+   },
+   "required": [
+    "cwd"
+   ]
+  },
+  "continuity_transfer": {
+   "optional": {
+    "by": "None",
+    "lease_token": "None",
+    "owner_id": "None",
+    "reason": "''",
+    "session_id": "None",
+    "to_owner_id": "None"
+   },
+   "required": [
+    "cwd",
+    "base_version",
+    "to_harness"
+   ]
+  },
+  "continuity_verify": {
+   "optional": {
+    "accept": "False",
+    "base_version": "None",
+    "by": "None",
+    "lease_token": "None",
+    "owner_id": "None",
+    "session_id": "None"
+   },
+   "required": [
+    "cwd",
+    "task_id"
+   ]
+  },
+  "contribution_summary": {
+   "optional": {
+    "revision": "None"
+   },
+   "required": [
+    "project"
+   ]
+  },
+  "create_draft": {
+   "optional": {
+    "description": "None",
+    "files": "None",
+    "from_agent": "None",
+    "name": "None",
+    "origin": "'cli'",
+    "overwrite": "False"
+   },
+   "required": [
+    "slug"
+   ]
+  },
+  "discard_change": {
+   "optional": {},
+   "required": [
+    "change_id"
+   ]
+  },
+  "discard_draft": {
+   "optional": {},
+   "required": [
+    "slug"
+   ]
+  },
+  "draft_from_version": {
+   "optional": {
+    "origin": "'cli'",
+    "overwrite": "True"
+   },
+   "required": [
+    "slug",
+    "version"
+   ]
+  },
+  "events": {
+   "optional": {
+    "kind": "None",
+    "limit": "200",
+    "status": "None"
+   },
+   "required": []
+  },
+  "find_job": {
+   "optional": {},
+   "required": [
+    "reference"
+   ]
+  },
+  "get_agent": {
+   "optional": {
+    "draft": "False",
+    "with_instructions": "False"
+   },
+   "required": [
+    "slug"
+   ]
+  },
+  "get_skill": {
+   "optional": {
+    "full": "False"
+   },
+   "required": [
+    "skill_id"
+   ]
+  },
+  "get_worker_policy": {
+   "optional": {
+    "caller": "None",
+    "cwd": "None"
+   },
+   "required": []
+  },
+  "handoff_read": {
+   "optional": {},
+   "required": [
+    "cwd"
+   ]
+  },
+  "handoff_update": {
+   "optional": {
+    "by": "None"
+   },
+   "required": [
+    "cwd",
+    "base_version",
+    "sections"
+   ]
+  },
+  "harnesses": {
+   "optional": {},
+   "required": []
+  },
+  "hold_resource": {
+   "optional": {
+    "by": "'owner'",
+    "hours": "None"
+   },
+   "required": [
+    "resource",
+    "reason"
+   ]
+  },
+  "import_inventory": {
+   "optional": {},
+   "required": [
+    "harness_id"
+   ]
+  },
+  "job": {
+   "optional": {},
+   "required": [
+    "job_id"
+   ]
+  },
+  "job_brief": {
+   "optional": {},
+   "required": [
+    "job_id"
+   ]
+  },
+  "list_agents": {
+   "optional": {
+    "include_drafts": "True",
+    "only_invokable": "False"
+   },
+   "required": []
+  },
+  "list_backups": {
+   "optional": {},
+   "required": []
+  },
+  "list_changes": {
+   "optional": {
+    "status": "None"
+   },
+   "required": []
+  },
+  "list_jobs": {
+   "optional": {
+    "limit": "50"
+   },
+   "required": []
+  },
+  "list_mcp": {
+   "optional": {},
+   "required": []
+  },
+  "list_models": {
+   "optional": {},
+   "required": []
+  },
+  "list_projects": {
+   "optional": {},
+   "required": []
+  },
+  "list_providers": {
+   "optional": {},
+   "required": []
+  },
+  "list_skills": {
+   "optional": {},
+   "required": []
+  },
+  "list_starter": {
+   "optional": {},
+   "required": []
+  },
+  "list_tools": {
+   "optional": {},
+   "required": []
+  },
+  "load_agent": {
+   "optional": {
+    "caller": "None",
+    "cwd": "None"
+   },
+   "required": [
+    "slug"
+   ]
+  },
+  "local_review": {
+   "optional": {
+    "agent": "None",
+    "base": "None",
+    "expect": "None",
+    "model": "None",
+    "provider": "None",
+    "staged": "False"
+   },
+   "required": [
+    "repo"
+   ]
+  },
+  "plan_delegation": {
+   "optional": {
+    "cwd": "None",
+    "drift_threshold": "0.5",
+    "policy_mode": "None",
+    "recent_history": "None"
+   },
+   "required": [
+    "plan"
+   ]
+  },
+  "policy_status": {
+   "optional": {},
+   "required": []
+  },
+  "preview_change": {
+   "optional": {
+    "max_lines": "400"
+   },
+   "required": [
+    "change_id"
+   ]
+  },
+  "preview_delivery": {
+   "optional": {
+    "max_bytes": "None",
+    "progressive": "True",
+    "provider": "None",
+    "skills": "None"
+   },
+   "required": [
+    "agent"
+   ]
+  },
+  "project_history": {
+   "optional": {
+    "project_id": "None"
+   },
+   "required": []
+  },
+  "qa": {
+   "optional": {},
+   "required": [
+    "scenario_id"
+   ]
+  },
+  "qa_review": {
+   "optional": {
+    "caller": "None"
+   },
+   "required": [
+    "scenario_id",
+    "builds",
+    "criterion",
+    "review_cwd",
+    "agent"
+   ]
+  },
+  "record_contribution": {
+   "optional": {},
+   "required": [
+    "project",
+    "event"
+   ]
+  },
+  "recover_changes": {
+   "optional": {
+    "native_restored": "False"
+   },
+   "required": []
+  },
+  "recover_resource": {
+   "optional": {},
+   "required": [
+    "resource"
+   ]
+  },
+  "release_resource": {
+   "optional": {},
+   "required": [
+    "resource"
+   ]
+  },
+  "resolve": {
+   "optional": {
+    "agent": "None",
+    "caller": "None",
+    "cwd": "None",
+    "mode": "'run'",
+    "model": "None",
+    "provider": "None",
+    "worker_policy": "None"
+   },
+   "required": []
+  },
+  "resource_queue": {
+   "optional": {
+    "avg_duration_s": "None",
+    "resource": "None"
+   },
+   "required": []
+  },
+  "resources": {
+   "optional": {},
+   "required": []
+  },
+  "result": {
+   "optional": {
+    "limit": "20000",
+    "offset": "0"
+   },
+   "required": [
+    "handle"
+   ]
+  },
+  "resume_verified": {
+   "optional": {
+    "caller": "None",
+    "queue": "None",
+    "reconciled": "False"
+   },
+   "required": [
+    "loop_id"
+   ]
+  },
+  "run": {
+   "optional": {
+    "assignment": "None",
+    "caller": "None",
+    "keep_trace": "True",
+    "model": "None",
+    "no_tools": "False",
+    "priority": "None",
+    "provider": "None",
+    "queue": "None",
+    "queue_limit": "None",
+    "readonly": "True",
+    "reference": "None",
+    "skills": "None",
+    "timeout": "None",
+    "wait": "True",
+    "worker_policy": "None"
+   },
+   "required": [
+    "agent",
+    "task",
+    "cwd"
+   ]
+  },
+  "run_verified": {
+   "optional": {
+    "assignment": "None",
+    "build_held": "False",
+    "caller": "None",
+    "client_ref": "None",
+    "max_repairs": "0",
+    "model": "None",
+    "priority": "None",
+    "provider": "None",
+    "queue": "None",
+    "reconciled": "False",
+    "resume": "None",
+    "skills": "None",
+    "timeout": "None"
+   },
+   "required": [
+    "agent",
+    "task",
+    "cwd",
+    "profile_id"
+   ]
+  },
+  "self_check": {
+   "optional": {},
+   "required": []
+  },
+  "set_worker_policy": {
+   "optional": {
+    "by": "None",
+    "caller": "None"
+   },
+   "required": [
+    "policy"
+   ]
+  },
+  "setup_state": {
+   "optional": {
+    "shareable": "False"
+   },
+   "required": []
+  },
+  "shareable": {
+   "optional": {},
+   "required": [
+    "data"
+   ]
+  },
+  "stage_agent": {
+   "optional": {
+    "activate": "True",
+    "origin": "'cli'"
+   },
+   "required": [
+    "slug"
+   ]
+  },
+  "stage_agent_delete": {
+   "optional": {},
+   "required": [
+    "slug"
+   ]
+  },
+  "stage_agent_pins": {
+   "optional": {
+    "origin": "'cli'",
+    "skill": "None",
+    "slugs": "None",
+    "to": "None"
+   },
+   "required": []
+  },
+  "stage_agent_state": {
+   "optional": {
+    "origin": "'cli'"
+   },
+   "required": [
+    "slug",
+    "state"
+   ]
+  },
+  "stage_install": {
+   "optional": {
+    "components": "None",
+    "harness_ids": "None"
+   },
+   "required": []
+  },
+  "stage_mcp_enabled": {
+   "optional": {},
+   "required": [
+    "name",
+    "enabled"
+   ]
+  },
+  "stage_mcp_remove": {
+   "optional": {},
+   "required": [
+    "name"
+   ]
+  },
+  "stage_mcp_upsert": {
+   "optional": {
+    "preserve_env_refs": "False"
+   },
+   "required": [
+    "name",
+    "spec"
+   ]
+  },
+  "stage_policy_approval": {
+   "optional": {},
+   "required": []
+  },
+  "stage_project": {
+   "optional": {
+    "access": "None",
+    "agents": "None",
+    "path": "None",
+    "reason": "''",
+    "requested_by": "'unknown'",
+    "worker_policy": "None"
+   },
+   "required": [
+    "project_id"
+   ]
+  },
+  "stage_project_baseline": {
+   "optional": {},
+   "required": []
+  },
+  "stage_project_remove": {
+   "optional": {
+    "reason": "''",
+    "requested_by": "'unknown'"
+   },
+   "required": [
+    "project_id"
+   ]
+  },
+  "stage_restore": {
+   "optional": {},
+   "required": [
+    "backup_id"
+   ]
+  },
+  "stage_skill_delete": {
+   "optional": {},
+   "required": [
+    "skill_id"
+   ]
+  },
+  "stage_skill_enabled": {
+   "optional": {},
+   "required": [
+    "skill_id",
+    "enabled"
+   ]
+  },
+  "stage_skill_import": {
+   "optional": {
+    "provenance": "None",
+    "skill_id": "None"
+   },
+   "required": [
+    "src"
+   ]
+  },
+  "stage_starter": {
+   "optional": {},
+   "required": [
+    "item_id"
+   ]
+  },
+  "stage_sync": {
+   "optional": {},
+   "required": []
+  },
+  "stage_uninstall": {
+   "optional": {
+    "harness_ids": "None"
+   },
+   "required": []
+  },
+  "stage_verification_grant": {
+   "optional": {},
+   "required": [
+    "profile_id",
+    "cwd"
+   ]
+  },
+  "stage_verification_revoke": {
+   "optional": {},
+   "required": [
+    "profile_id",
+    "cwd"
+   ]
+  },
+  "status": {
+   "optional": {},
+   "required": []
+  },
+  "system_checks": {
+   "optional": {},
+   "required": []
+  },
+  "update_draft": {
+   "optional": {},
+   "required": [
+    "slug",
+    "files"
+   ]
+  },
+  "validate_agent": {
+   "optional": {},
+   "required": [
+    "slug"
+   ]
+  },
+  "validate_draft": {
+   "optional": {},
+   "required": [
+    "slug"
+   ]
+  },
+  "verified_runs": {
+   "optional": {
+    "limit": "20"
+   },
+   "required": []
+  },
+  "verify": {
+   "optional": {
+    "build_held": "False"
+   },
+   "required": [
+    "profile_id",
+    "cwd"
+   ]
+  },
+  "verify_deliverable": {
+   "optional": {},
+   "required": [
+    "cwd",
+    "task"
+   ]
+  }
+ }
+}

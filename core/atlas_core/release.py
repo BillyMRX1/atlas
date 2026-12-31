@@ -29,6 +29,8 @@ from typing import Any, Callable
 from .events import now_iso
 from .fsutil import file_lock, read_json, sha256_file, write_json
 from .paths import AtlasPaths
+from . import platforms
+from .platforms import is_link, read_link
 
 ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")      # never "." or "..": ids become folder names
 TMP_PREFIX = ".tmp-release-"
@@ -65,7 +67,7 @@ def _walk(folder: Path, exclude: frozenset[str]) -> list[Path]:
         rp = Path(root)
         dirs[:] = sorted(d for d in dirs if d not in exclude)
         out.extend(rp / name for name in sorted(files))
-        out.extend(rp / d for d in dirs if (rp / d).is_symlink())
+        out.extend(rp / d for d in dirs if is_link(rp / d))
     return out
 
 
@@ -76,8 +78,8 @@ def _digest(folder: Path, exclude: frozenset[str]) -> dict[str, str]:
         rel = p.relative_to(folder).as_posix()
         if rel == "RELEASE.json":
             continue
-        if p.is_symlink():
-            files[rel] = "link:" + os.readlink(p)
+        if is_link(p):
+            files[rel] = "link:" + read_link(p)
         elif p.is_file():
             files[rel] = sha256_file(p)
     return files
@@ -89,7 +91,7 @@ def _read_only(folder: Path) -> None:
         rp = Path(root)
         for name in list(files) + list(dirs):
             p = rp / name
-            if p.is_symlink():
+            if is_link(p):
                 continue
             executable = bool(p.lstat().st_mode & 0o111)
             os.chmod(p, 0o555 if (p.is_dir() or executable) else 0o444)
@@ -101,7 +103,7 @@ def _writable(folder: Path) -> None:
         rp = Path(root)
         for name in list(files) + list(dirs):
             p = rp / name
-            if p.is_symlink():
+            if is_link(p):
                 continue
             executable = bool(p.lstat().st_mode & 0o111)
             os.chmod(p, 0o755 if (p.is_dir() or executable) else 0o644)
@@ -120,7 +122,7 @@ def _discard(folder: Path) -> None:
 
 
 def _git(repo: Path, args: list[str], *, timeout: int = 120) -> str:
-    proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=timeout)
+    proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=timeout, encoding="utf-8")
     if proc.returncode != 0:
         raise ReleaseError((proc.stderr or proc.stdout or "git failed").strip()[-400:], code="environment")
     return proc.stdout.strip()
@@ -130,7 +132,7 @@ def _uv_sync(folder: Path) -> None:
     env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
     try:
         proc = subprocess.run(["uv", "sync", "--frozen", "--no-dev", "--no-install-project"], cwd=str(folder), env=env,
-                              capture_output=True, text=True, timeout=600)
+                              capture_output=True, text=True, timeout=600, encoding="utf-8")
     except FileNotFoundError:
         raise ReleaseError("uv is not installed", code="environment")
     except subprocess.TimeoutExpired:
@@ -154,7 +156,7 @@ def _version_of(folder: Path) -> str:
     if not pyproject.is_file():
         raise ReleaseError("the committed tree has no pyproject.toml", code="invalid")
     try:
-        version = tomllib.loads(pyproject.read_text())["project"]["version"]
+        version = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"]
     except (tomllib.TOMLDecodeError, KeyError, UnicodeDecodeError) as exc:
         raise ReleaseError(f"cannot read the version from pyproject.toml: {exc}", code="invalid")
     if not isinstance(version, str) or not version:
@@ -240,7 +242,7 @@ def verify(paths: AtlasPaths, release_id: str) -> dict:
     """Compare an installed release against its RELEASE.json record."""
     _check_id(release_id)
     folder = _release_dir(paths, release_id)
-    if folder.is_symlink() or not folder.is_dir():
+    if is_link(folder) or not folder.is_dir():
         raise ReleaseError(f"release {release_id} is not installed", code="not_found")
     record = _load_record(paths, release_id)
     expected = record.get("files")
@@ -261,7 +263,7 @@ def installed(paths: AtlasPaths) -> list[dict]:
     current = active(paths)
     out: list[dict] = []
     for entry in versions.iterdir():
-        if not entry.is_dir() or entry.is_symlink() or entry.name.startswith(TMP_PREFIX):
+        if not entry.is_dir() or is_link(entry) or entry.name.startswith(TMP_PREFIX):
             continue
         record = read_json(entry / "RELEASE.json")
         if not isinstance(record, dict):
@@ -276,23 +278,26 @@ def installed(paths: AtlasPaths) -> list[dict]:
 def active(paths: AtlasPaths) -> str | None:
     """The release id current points at, or None when nothing is activated."""
     current = paths.runtime / "current"
-    if current.is_symlink():
-        return Path(os.readlink(current)).name
+    if is_link(current):
+        return Path(read_link(current)).name
     return None
 
 
 def activate(paths: AtlasPaths, release_id: str) -> dict:
     """Point `current` at *release_id* atomically and append to history.json."""
     _check_id(release_id)
+    if platforms.WINDOWS:
+        raise ReleaseError("side-by-side runtime versions are not available on Windows, because a running program cannot be replaced there. "
+                           "Install each version into its own environment instead; see docs/installation.md", code="unsupported")
     _ensure_dir(paths.runtime)
     with file_lock(paths.runtime / ".lock"):
         folder = _release_dir(paths, release_id)
-        if folder.is_symlink() or not folder.is_dir():
+        if is_link(folder) or not folder.is_dir():
             raise ReleaseError(f"release {release_id} is not installed", code="not_found")
         if not verify(paths, release_id)["ok"]:
             raise ReleaseError(f"release {release_id} does not verify", code="damaged")
         current = paths.runtime / "current"
-        if os.path.lexists(current) and not current.is_symlink():
+        if os.path.lexists(current) and not is_link(current):
             raise ReleaseError(f"{current} exists and is not a symbolic link", code="conflict")
         previous = active(paths)
         tmp = paths.runtime / f".current.{os.getpid()}.tmp"
@@ -325,7 +330,7 @@ def rollback(paths: AtlasPaths) -> dict:
         except ReleaseError:
             continue
         folder = _release_dir(paths, candidate)
-        if folder.is_symlink() or not folder.is_dir():
+        if is_link(folder) or not folder.is_dir():
             continue
         return activate(paths, candidate)
     raise ReleaseError("there is no previous release to roll back to", code="no_previous")
@@ -338,7 +343,7 @@ def remove(paths: AtlasPaths, release_id: str) -> None:
         if release_id == active(paths):
             raise ReleaseError(f"release {release_id} is active", code="active")
         folder = _release_dir(paths, release_id)
-        if folder.is_symlink() or not folder.is_dir():
+        if is_link(folder) or not folder.is_dir():
             raise ReleaseError(f"release {release_id} is not installed", code="not_found")
         os.chmod(folder, 0o755)
         _writable(folder)

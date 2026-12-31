@@ -11,15 +11,16 @@ from __future__ import annotations
 import threading
 from collections import deque
 
+from . import workers
+
 HEAD, TAIL, PENDING, MAX_LINE = 16 << 20, 8 << 20, 16 << 20, 16 << 20
-PROGRESS = {"pi": b'{"type":"message_update"'}
 STARTS, ENDS = b'{"type":"message_start"', b'{"type":"message_end"'
 GAP = '{"type":"atlas_gap","bytes":%d}\n'
 
 
 class Capture:
     def __init__(self, executor: str | None = None, *, head: int = HEAD, tail: int = TAIL, pending: int = PENDING, max_line: int = MAX_LINE):
-        self.progress = PROGRESS.get(executor or "")
+        self.progress = workers.facts(executor).progress
         self._head_cap, self._tail_cap, self._pending_cap, self._max_line = head, tail, pending, max_line
         self._head: list[bytes] = []
         self._tail: deque[bytes] = deque()

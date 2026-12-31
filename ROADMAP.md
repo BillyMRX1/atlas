@@ -1,0 +1,25 @@
+# Roadmap
+
+Directions, not promises. There are no dates. What works today is described in the [README](README.md) and the [changelog](CHANGELOG.md).
+
+## Now: 0.5.0 previews
+
+- Fixes from the first evaluations, with a test for each
+- Atlas on ordinary Windows and Linux computers, with real AI tools connected
+- A license, chosen by the owner
+
+## Before 0.5.0 is stable
+
+- A time of daily use without a serious fault
+- Tests on more macOS versions and on Intel Macs
+- `python` checks with Python from more sources, such as pyenv
+- Clearer messages where people get stuck
+
+## After that
+
+- A sandbox for workers on Linux, as strict as on macOS; then Windows. Until then workers stay refused there
+- A background service for the scheduler, installed only when asked for
+- Packing one's own agents and skills into a folder to share, and checking one that came from somebody else
+- More local worker programs besides Pi
+
+Not planned: accounts, telemetry, or limits on agents, skills or models.

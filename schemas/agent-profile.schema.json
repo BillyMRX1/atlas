@@ -21,6 +21,15 @@
     "instructions": {"type": "string", "pattern": "^[A-Za-z0-9_.-]+\\.md$"},
     "skills": {"type": "array", "items": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$"}, "uniqueItems": true},
     "private_skills": {"type": "array", "items": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$"}, "uniqueItems": true},
+    "required": {"type": "object", "additionalProperties": false,
+      "description": "declared parts without which a delegated worker must not start; everything else is optional and reported if it is missing",
+      "properties": {
+        "skills": {"type": "array", "items": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$"}, "uniqueItems": true},
+        "references": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+        "mcp_tools": {"type": "array", "items": {"type": "string", "pattern": "^[A-Za-z0-9_.-]+(\\.\\*)?$"}, "uniqueItems": true},
+        "restrictions": {"type": "array", "items": {"enum": ["read_project_only", "write_project_only", "no_shell", "no_network", "no_mcp"]}, "uniqueItems": true,
+          "description": "limits that the provider must reliably keep, or no worker starts"}
+      }},
     "requirements": {"type": "array", "uniqueItems": true,
       "items": {"enum": ["vision", "tool_calling", "long_context", "structured_output", "filesystem_read", "filesystem_write", "browser", "code_mode", "local_only"]}},
     "execution": {

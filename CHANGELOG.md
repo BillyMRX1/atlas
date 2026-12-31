@@ -1,12 +1,44 @@
 # Changelog
 
+## 0.5.0a1 (tag `v0.5.0-alpha.1`), 2026-12-31
+
+The first published preview, for evaluation. The versions between 0.1.0a1 and this one were not published.
+
+**New**
+- **Installer:** `install.sh` and `install.cmd` show a plan, ask, install for your account with uv or in an environment of their own, replace an earlier version, and remove it again. [AI-INSTALL.md](AI-INSTALL.md) lets an AI coding tool do it.
+- **`atlas setup`:** creates the home, says what works on this system, which AI tools were found and what is next. `--verify` tries the installation in a throwaway home. `--report FILE` writes it down without keys and private names.
+- **Linux and Windows:** everything except workers and sandboxed checks, which Atlas refuses there: [docs/platforms.md](docs/platforms.md).
+- **What a worker gets:** an agent's skills and reference files arrive in its task, up to a size limit, and the job says what was left out. An agent can demand skills, references and limits with `required`; without them it does not start.
+- **Approved skill content:** approving an agent records a fingerprint of its shared skills. Workers get that content until you accept a change: `atlas agents dependencies`, `atlas agents pin`.
+- **Work on request:** `atlas run --reference`, and an interface for [companion programs](docs/companion-programs.md).
+- **Verified runs:** `atlas run --verify` repairs within a budget, notices weakened tests, and continues after an interruption with `--resume`; `atlas loops` lists them.
+- **Shared plans (optional, off):** [continuity](docs/continuity.md) of a project's tasks between tools.
+- **Review without a model:** `atlas review` names file and line and gives each change an id.
+- **Contribution records:** who did which part of a project's work, counted only for work that was checked.
+- `atlas jobs ID --brief`, `atlas context preview`, `atlas scheduler plan`, `atlas resources queue`.
+
+**Changed**
+- A worker needs a sandbox that Atlas can rely on. Codex as a worker needs version 0.169.0 or later.
+- `--json` also works after `setup` and `doctor`.
+- Files named on the command line that are missing or not valid give a message and not a Python error.
+
+**For contributors**
+- [AGENTS.md](AGENTS.md), `docs/development/` and `docs/decisions/`; `python3 dev/check.py` enforces the structure.
+
+**Known limits**
+- No workers and no sandboxed checks on Windows and Linux.
+- No AI tool has been connected on Windows or Linux yet. Cloud workers were tested with stand-in programs only.
+- You start the scheduler yourself. No license has been chosen.
+
+**Upgrade and going back:** [docs/upgrading.md](docs/upgrading.md). From 0.1.0a1, run `atlas agents pin --all` once if your agents use shared skills.
+
 ## 0.1.0a1 (not released)
 
 First version prepared for the public.
 
 ### Added
 
-- Shared agents, skills and MCP tools for Claude Code, Codex, Antigravity, Pi and OpenCode (not fully checked).
+- Shared agents, skills and MCP tools for Claude Code, Codex, Antigravity, Pi and OpenCode. What was tested: `docs/compatibility.md`.
 - Delegated runs with worker policies, project permissions and a macOS sandbox for local workers.
 - Sandboxed verification and an optional repair loop.
 - Scheduler with approvals, resource limits, quota limits and an inbox.
@@ -16,6 +48,31 @@ First version prepared for the public.
 - `atlas version` and `atlas doctor --system`.
 - Installation as a Python package, besides managed releases.
 - For local model servers: `health_path`, `max_concurrent_runs`, `model_processes` and `keychain:` key references.
+
+- Work on request: schedules with trigger `manual`, declared inputs, request limits and promised output files.
+- For programs around Atlas (`docs/companion-programs.md`): `atlas schedule events`, `atlas schedule run --reference`, `atlas schedule logs --artifact … --save`, `atlas run --reference/--no-tools/--discard-trace`, `atlas jobs --reference`, and `interface` in `atlas version`.
+- `config/commands.d/`: one file of commands per integration.
+- Exit code 65 in work on request: the program refuses these inputs. Such a run does not count towards pausing the schedule.
+- `extend: {gpu: true}` for commands and checks: Metal without a window, after your approval. A Python environment outside the project keeps its packages.
+- Waiting for a busy local model: `atlas run --queue SECONDS --priority …` and `queue` in the policy. Turns go by urgency and arrival, and nobody waits forever. Without a setting a busy model is refused as before.
+- An interrupted model switch is finished by the next run or by `atlas resources recover`; `atlas resources status` tells busy, switching, loading, reserved, offline, failed and stale apart. An on-demand server that outlived its guardian is ended by the recovery, and only that one. Before a switch, Atlas waits for programs that still use the main server.
+- `--home` for `atlas` and `atlas-mcp`, and guides for customizing Atlas, several homes, compatibility and maintaining.
+
+### Fixed before the first release
+
+- A program that a worker started and detached could run on after its job had ended, and change files. Atlas now ends everything a local worker, check or command started, however the run ends, and what it can recognise of a cloud worker's children (`docs/security-model.md`, "When a run ends").
+- A local worker whose watching process was killed ran on without a time limit. It is now ended at once.
+- A project that contained the Atlas home let a local worker read Atlas's state, logs and backups; writing was refused. The kernel rules for protected places closed writing but not reading.
+- The kernel rules of local workers now also close stricter projects inside the folder, besides the refusal before the start.
+- `atlas skills delete` did not name the agents that use the skill.
+- `atlas --json schedule logs <run> --artifact <name>` ignored `--artifact`. It now returns the artifact.
+- A run without tools is refused for workers that cannot do it, instead of ignoring the restriction.
+- `atlas doctor --system`, `atlas models` and `atlas resolve` say whether Atlas accepts delegated runs on a provider, and why not. Before, an authorized provider without a sandbox or with an old Codex was called ready.
+- The web page no longer shows a command for the standard home if it cannot find out which home it serves.
+- A requested run starts within about a second instead of at the scheduler's next round.
+- Stopping the program that asked for an on-demand model could also end the process that brings the main model back, and its hold then blocked every later local run. That process now runs on its own and finishes, writes its outcome to `model-switch.log`, and a refusal names a hold left by a job that has ended and how to remove it. The main model is also started again if the on-demand server ends at the very moment Atlas stops it.
+- Codex workers got the MCP servers, plugins and connectors from your Codex settings. The Atlas gateway among them could have been used to start further workers. They are now switched off for workers, and a run is refused if that fails or if Codex is older than 0.169.0.
+- Connected tools always opened `~/.atlas`, even if they were connected from another home. Entries now name their home. If you tried an earlier build, run `atlas sync --apply`.
 
 ### Known limits
 

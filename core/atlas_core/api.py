@@ -13,40 +13,19 @@ import json as _json
 import re as _re
 import shutil
 from pathlib import Path
-from typing import Any
 
 from . import agents as _agents
 from . import changes as _changes
 from . import config as _config
+from . import dependencies as _dependencies
 from . import events as _events
+from . import platforms
 from . import skills as _skills
 from .changes import Op
+from .errors import AtlasError, operation
 from .fsutil import digest_path, dump_yaml, file_lock, read_json as _read_json, read_yaml
-from .paths import PACKAGED, AtlasPaths
+from .paths import PACKAGED, AtlasPaths, is_within
 from .redact import redact_obj
-
-
-class AtlasError(Exception):
-    def __init__(self, message: str, code: str = "error", **details: Any):
-        super().__init__(message)
-        self.code = code
-        self.details = details
-
-    def as_dict(self) -> dict:
-        return {"error": str(self), "code": self.code, **self.details}
-
-
-def _wrap(fn):
-    def inner(*a, **kw):
-        try:
-            return fn(*a, **kw)
-        except AtlasError:
-            raise
-        except (_agents.AgentError, _changes.ChangeError, _config.ConfigError, ValueError, FileNotFoundError) as e:
-            raise AtlasError(str(e), getattr(e, "code", e.__class__.__name__.lower())) from e
-    inner.__name__ = fn.__name__
-    inner.__doc__ = fn.__doc__
-    return inner
 
 
 def P() -> AtlasPaths:
@@ -59,12 +38,23 @@ def P() -> AtlasPaths:
 
 # ------------------------------------------------------------------ overview
 
-@_wrap
+@operation
 def status() -> dict:
     p = P()
     ag = _agents.list_agents(p)
+    provs = {}
+    try:
+        for pid, prov in _config.providers(p).items():
+            provs[pid] = {
+                "executor": prov.get("executor"),
+                "locality": prov.get("locality"),
+                "delegation_authorized": bool(prov.get("delegation_authorized", False)),
+                "isolation": prov.get("isolation"),
+            }
+    except Exception:  # a broken providers.yaml must not hide the rest of status
+        provs = {"error": "providers config unreadable"}
     out = {
-        "atlas_root": str(p.root), "atlas_source": str(p.source),
+        "atlas_root": str(p.root), "command": p.command("").strip(), "atlas_source": str(p.source),
         "skills": {"total": len(sk := _skills.list_skills(p)), "invalid": sum(not s["valid"] for s in sk),
                    "disabled": sum(not s["enabled"] for s in sk)},
         "mcp_servers": len(_config.mcp_registry(p)),
@@ -72,6 +62,9 @@ def status() -> dict:
         "agents": {s: sum(a["status"] == s for a in ag) for s in
                    ("active", "validated", "draft", "disabled", "archived", "modified", "unregistered")},
         "pending_changes": len(_changes.list_changes(p, "pending")),
+        "providers": provs,
+        "delegatable_providers": sorted(k for k, v in provs.items() if isinstance(v, dict) and v.get("delegation_authorized")),
+        "contribution_hint": "per-project accepted contribution: atlas contribution summary <project>",
         "policy": {k: v for k, v in _config.policy(p).items() if k not in ("protected_paths",)},
         "worker_policy": _worker_policy_summary(p),
         "global_default_model": None,
@@ -84,7 +77,7 @@ def status() -> dict:
     return out
 
 
-@_wrap
+@operation
 def system_checks() -> list[dict]:
     """What this machine and home offer. state: ok | info (optional or not set up yet) | problem. Works without a home."""
     import os
@@ -94,8 +87,12 @@ def system_checks() -> list[dict]:
 
     def add(check: str, state: str, detail: str) -> None:
         out.append({"check": check, "state": state, "detail": detail})
-    box = os.access(resolver.SANDBOX_EXEC, os.X_OK)
-    add("sandbox", "ok" if box else "problem", "sandbox-exec is available" if box else "sandbox-exec is missing: local workers and verification are refused")
+    here = platforms.describe()
+    add("platform", "ok", f"{here['system']} {here['release']}, {here['machine']}, Python {here['python']}")
+    why = platforms.sandbox_refusal()
+    add("sandbox", "problem" if why and here["system"] == "macos" else "info" if why else "ok", why or here["sandbox"]["detail"])
+    mem, gpu = here["memory"], here["accelerator"]
+    add("hardware", "info", (f"{mem['total'] / 2**30:.0f} GiB memory" if mem["total"] else "memory size unknown") + f"; accelerator: {gpu['kind']} ({gpu['detail']})")
     add("git", *(("ok", "installed") if shutil.which("git") else ("info", "not found; project state and `atlas runtime install` need it")))
     try:
         home.require(p)
@@ -103,6 +100,10 @@ def system_checks() -> list[dict]:
         add("home", "problem", str(e))
         return out
     add("home", "ok", str(p.root))
+    private = platforms.private_home(p.root)
+    add("home privacy", {platforms.VERIFIED: "ok", platforms.UNVERIFIED: "info"}.get(private["state"], "problem"), private["detail"])
+    if platforms.is_network_path(p.root):
+        add("home location", "problem", "on a network share: file locks and approvals are not reliable there; use a folder on this computer")
     from . import qa_player, verify_loop
     files = {"config/policy.yaml": lambda: _config.policy(p), "config/verify_profiles.yaml": lambda: verify_loop.load_profiles(p.config),
              "config/skills.yaml": lambda: _skills.skills_state(p), "mcp/registry.yaml": lambda: _config.mcp_registry(p),
@@ -115,7 +116,11 @@ def system_checks() -> list[dict]:
         try:
             got = load()
             if name == "config/policy.yaml" and got["ignored"]:
-                add(name, "info", f"looser than the shipped limits and not approved, so ignored: {', '.join(got['ignored'])}; see `atlas policy approve`")
+                add(name, "info", f"looser than the shipped limits and not approved, so ignored: {', '.join(got['ignored'])}; see `{p.command('policy approve')}`")
+            if name == "config/policy.yaml" and (got.get("code_mode") or {}).get("enabled", True):
+                mbin = _config.code_mode_binary()
+                add("code_mode_runtime", "ok" if mbin else "problem",
+                    f"monty binary available ({mbin})" if mbin else "CodeMode sandbox binary 'monty' not found; install pydantic-monty or set MONTY_BIN")
         except (ValueError, OSError) as e:
             bad += 1
             add(name, "problem", str(e))
@@ -125,29 +130,98 @@ def system_checks() -> list[dict]:
     try:
         provs = _config.providers(p)
         on = {k: v for k, v in provs.items() if v.get("delegation_authorized")}
-        add("providers", "ok" if on else "info", "may run delegated work: " + ", ".join(sorted(on)) if on else
+        can = {k: resolver.delegation(p, k, v) for k, v in on.items()}
+        able = sorted(k for k, c in can.items() if c["eligible"])
+        add("providers", "ok" if able else "info", "may run delegated work: " + ", ".join(able) if able else
+            "authorized, but Atlas refuses delegated runs on: " + ", ".join(sorted(on)) if on else
             "none is authorized, so `atlas run` is refused. Loading agents into your own session works without one. To authorize one: config/providers.yaml")
         for pid, prov in sorted(on.items()):
+            if not can[pid]["eligible"]:
+                add(f"provider {pid}", "info", "authorized, but delegated runs are refused: " + "; ".join(b["reason"] for b in can[pid]["blockers"]))
+                continue
             live = resolver.provider_live(pid, prov)
             add(f"provider {pid}", "ok" if live["state"] == "ready" else "problem",
                 {"ready": "ready", "binary_missing": f"the program '{live['binary']}' is not on PATH", "sandbox_missing": "sandbox-exec is missing",
                  "endpoint_down": f"no healthy answer from {live.get('endpoint')}; start the model server or set health_path"}[live["state"]])
         n = len(_config.projects(p))
-        add("projects", "ok" if n else "info", f"{n} registered" if n else "none registered; workers may use no folder until you run `atlas projects set`")
+        add("projects", "ok" if n else "info", f"{n} registered" if n else "none registered; workers may use no folder until you run `" + p.command("projects set") + "`")
     except (_config.ConfigError, ValueError) as e:
         add("configuration", "problem", str(e))
     n = sum(bool(a.get("invokable")) for a in _agents.list_agents(p))
-    add("agents", "ok" if n else "info", f"{n} active" if n else "none yet; see `atlas starter list` or `atlas agents create`")
+    add("agents", "ok" if n else "info", f"{n} active" if n else f"none yet; see `{p.command('starter list')}` or `{p.command('agents create')}`")
     return out
 
 
-@_wrap
+@operation
+def setup_state(*, shareable: bool = False) -> dict:
+    """What a person, or an assistant that helps them, needs to finish an installation. Reads only. `shareable`: fit to be
+    sent to somebody, with placeholders instead of private names and folders."""
+    import platform
+    from . import INTERFACE, __version__, home
+    p = AtlasPaths.from_env()
+    ready, checks = home.info(p) is not None, system_checks()
+    problems = [c for c in checks if c["state"] == "problem" and not (c["check"] == "home" and not ready)]
+    tools = [{"id": h["id"], "name": h["name"], "version": h.get("version"), "connected": bool(h.get("configured")),
+              "would_change": sorted(h.get("config_paths") or [])} for h in _harness_rows(p) if h["detected"] and h["id"] != "generic-shell"]
+    refused = platforms.sandbox_refusal()
+    on = [c["check"][9:] for c in checks if c["check"].startswith("provider ") and c["state"] == "ok"]
+    waiting = [{"id": c["id"], "title": c["title"], "do": p.command(f"changes apply {c['id']}")} for c in _changes.list_changes(p, "pending")] if ready else []
+    features = [{"feature": name, "state": state, "detail": detail} for name, state, detail in (
+        ("agents, skills, approvals, MCP server", "available" if ready else "needs a home", "no model is needed"),
+        ("connect an AI coding tool", "available" if tools else "no tool found", ", ".join(t["name"] for t in tools)),
+        ("delegated workers", "unsupported" if refused else "available" if on else "needs a provider", refused or "docs/providers.md"),
+        ("project checks in a sandbox", "unsupported" if refused else "available", refused or "needs no model"),
+        ("schedules", "available", f"you start the scheduler yourself: {p.command('scheduler start')}"))]
+    todo = [f"{c['check']}: {c['detail']}" for c in problems] + [f"decide: {w['do']}" for w in waiting]
+    todo += [p.command("setup")] if not ready else []
+    if ready and not any(c["check"] == "agents" and c["state"] == "ok" for c in checks):
+        todo.append(p.command("starter add code-reviewer"))
+    todo += [p.command(f"install {t['id']} --dry-run") for t in tools if ready and not t["connected"]]
+    state = {"schema": "atlas-setup/1", "version": __version__, "interface": INTERFACE, "installed_at": str(p.source), "home": str(p.root), "home_ready": ready,
+             "system": platforms.NAME, "machine": platform.machine(), "python": platform.python_version(), "problems": len(problems),
+             "checks": checks, "features": features, "tools": tools, "providers_ready": on, "waiting_for_approval": waiting, "next": todo}
+    if not shareable:
+        return redact_obj(state)
+    return _shareable(p, state)
+
+
+def _shareable(p: AtlasPaths, data):
+    """The user's folder is a private name itself; the Atlas home may stand elsewhere."""
+    import os
+    import platform
+    from .redact import impersonal
+    words = [os.environ.get("USERNAME", ""), os.environ.get("USER", ""), p.home.name, platform.node(), platform.node().split(".")[0]]
+    folders = {str(p.home): "~", str(platforms.user_home()): "~"} | ({} if is_within(p.root, p.home) else {str(p.root): "<atlas home>"})
+    return impersonal(data, folders, words)
+
+
+@operation
+def shareable(data: list) -> list:
+    """The same data without secrets and private names, for a report that the user may send to somebody."""
+    return _shareable(AtlasPaths.from_env(), data)
+
+
+def _harness_rows(p: AtlasPaths) -> list[dict]:
+    from . import harness, home
+    if home.info(p) is None:                       # without a home there is nothing to compare with; only look
+        return [harness.detect(p, h) for h in harness.known(p)]
+    return [{**h, "config_paths": harness.detect(p, h["id"])["config_paths"]} for h in harness.doctor(p)]
+
+
+@operation
+def self_check() -> list[dict]:
+    """Try this installation in a throwaway home. Changes nothing of the user, starts no model."""
+    from . import selfcheck
+    return selfcheck.run()
+
+
+@operation
 def list_starter() -> list[dict]:
     from . import starter
     return starter.entries(P())
 
 
-@_wrap
+@operation
 def stage_starter(item_id: str) -> dict:
     """Stage adding one starter agent or skill to the home. Never replaces anything there."""
     from . import starter
@@ -164,12 +238,12 @@ def stage_starter(item_id: str) -> dict:
 
 # -------------------------------------------------------------------- skills
 
-@_wrap
+@operation
 def list_skills() -> list[dict]:
     return _skills.list_skills(P())
 
 
-@_wrap
+@operation
 def get_skill(skill_id: str, full: bool = False) -> dict:
     s = _skills.get_skill(P(), skill_id, full=full)
     if not s:
@@ -177,7 +251,11 @@ def get_skill(skill_id: str, full: bool = False) -> dict:
     return s
 
 
-@_wrap
+def _users(p, skill_id: str) -> list[str]:
+    return [a["slug"] for a in _agents.list_agents(p, include_drafts=False) if skill_id in (a["profile"].get("skills") or [])]
+
+
+@operation
 def stage_skill_import(src: str, skill_id: str | None = None, provenance: str | None = None) -> dict:
     """Copy a skill directory (never its symlinks) into skills/global with provenance."""
     p = P()
@@ -198,14 +276,17 @@ def stage_skill_import(src: str, skill_id: str | None = None, provenance: str | 
         shutil.rmtree(stage_dir, ignore_errors=True)
         raise AtlasError("skill invalid after copy: " + "; ".join(staged["errors"]), "invalid")
     (stage_dir / ".provenance.yaml").write_text(dump_yaml({
-        "source": provenance or str(srcp), "imported_digest": digest_path(srcp), "imported_by": "atlas skills import"}))
+        "source": provenance or str(srcp), "imported_digest": digest_path(srcp), "imported_by": "atlas skills import"}), encoding="utf-8", newline="\n")
+    users = _users(p, sid)
     reasons = [f"overwrite existing skill '{sid}'"] if dest.exists() else []
+    if reasons and users:
+        reasons.append(f"used by agents: {', '.join(users)}. Their workers keep the approved content until you run `{p.command('agents pin --skill ' + sid)}`")
     return _changes.stage(p, "skill.import", f"Import skill '{sid}'",
                           [Op("copytree", str(dest), base=digest_path(dest), src=str(stage_dir), note="import skill")],
-                          approval_reasons=reasons, meta={"skill": sid, "cleanup_staging": [str(stage_dir)]})
+                          approval_reasons=reasons, meta={"skill": sid, "used_by_agents": users, "cleanup_staging": [str(stage_dir)]})
 
 
-@_wrap
+@operation
 def stage_skill_enabled(skill_id: str, enabled: bool) -> dict:
     p = P()
     if not _skills.get_skill(p, skill_id):
@@ -220,7 +301,7 @@ def stage_skill_enabled(skill_id: str, enabled: bool) -> dict:
                           meta={"skill": skill_id, "enabled": enabled})
 
 
-@_wrap
+@operation
 def stage_skill_delete(skill_id: str) -> dict:
     p = P()
     s = _skills.get_skill(p, skill_id)
@@ -228,8 +309,8 @@ def stage_skill_delete(skill_id: str) -> dict:
         raise AtlasError(f"no skill '{skill_id}'", "not_found")
     d = p.global_skills / skill_id
     if s["kind"] != "global" or not d.is_dir():
-        raise AtlasError(f"'{skill_id}' ships with Atlas; use `atlas skills disable`", "invalid")
-    users = [a["slug"] for a in _agents.list_agents(p) if skill_id in (a.get("skills") or [])]
+        raise AtlasError(f"'{skill_id}' ships with Atlas; use `{P().command('skills disable ' + skill_id)}`", "invalid")
+    users = _users(p, skill_id)
     ops = [Op("delete", str(d), base=digest_path(d), note="remove skill (backed up)")]
     f = p.config / "skills.yaml"
     st = read_yaml(f, None)
@@ -248,12 +329,12 @@ def _mask_server(name: str, s: dict) -> dict:
     return {"name": name, **redact_obj(s)}
 
 
-@_wrap
+@operation
 def list_mcp() -> list[dict]:
     return [_mask_server(n, s) for n, s in sorted(_config.mcp_registry(P()).items())]
 
 
-@_wrap
+@operation
 def stage_mcp_upsert(name: str, spec: dict, *, preserve_env_refs: bool = False) -> dict:
     p = P()
     base = digest_path(p.mcp_registry)
@@ -269,8 +350,8 @@ def _stage_mcp_spec(p: AtlasPaths, base: str, reg: dict, name: str, spec: dict) 
     errs = _config.schema_errors(p, "mcp-registry", new)
     if errs:
         raise AtlasError("invalid MCP server definition: " + "; ".join(errs[:5]), "invalid")
-    from . import gateway as _gw, policy as _pol
-    if spec.get("enabled", True) and (fetcher := _gw._runtime_download(spec)):   # disabling is always possible
+    from . import policy as _pol
+    if spec.get("enabled", True) and (fetcher := _pol.runtime_download(spec)):   # disabling is always possible
         raise AtlasError(f"'{fetcher}' can download code at launch; install a pinned version and register its path", "invalid")
     tools = spec.get("tools") or {}
     blocked = sorted(t for t, m in tools.items() if _pol.is_composite(t, m))
@@ -283,7 +364,7 @@ def _stage_mcp_spec(p: AtlasPaths, base: str, reg: dict, name: str, spec: dict) 
                           meta={"server": name, "always_refused_composite_tools": blocked})
 
 
-@_wrap
+@operation
 def stage_mcp_enabled(name: str, enabled: bool) -> dict:
     p = P()
     base = digest_path(p.mcp_registry)
@@ -294,7 +375,7 @@ def stage_mcp_enabled(name: str, enabled: bool) -> dict:
     return _stage_mcp_spec(p, base, reg, name, {**old, "enabled": enabled})
 
 
-@_wrap
+@operation
 def stage_mcp_remove(name: str) -> dict:
     p = P()
     reg = read_yaml(p.mcp_registry, {"schema_version": 1, "servers": {}})
@@ -311,29 +392,29 @@ def stage_mcp_remove(name: str) -> dict:
                           meta={"server": name, "used_by": users})
 
 
-@_wrap
+@operation
 def list_tools() -> list[dict]:
     return [{"id": k, **v} for k, v in sorted(_config.tools_registry(P()).items())]
 
 
-@_wrap
+@operation
 def list_providers() -> dict:
     return _config.providers(P())
 
 
 # -------------------------------------------------------------------- agents
 
-@_wrap
+@operation
 def list_agents(include_drafts: bool = True, only_invokable: bool = False) -> list[dict]:
     return _agents.list_agents(P(), include_drafts=include_drafts, only_invokable=only_invokable)
 
 
-@_wrap
+@operation
 def get_agent(slug: str, with_instructions: bool = False, *, draft: bool = False) -> dict:
     return _agents.get_agent(P(), slug, with_instructions=with_instructions, draft=draft)
 
 
-@_wrap
+@operation
 def create_draft(slug: str, name: str | None = None, description: str | None = None,
                  files: dict[str, str] | None = None, from_agent: str | None = None,
                  origin: str = "cli", overwrite: bool = False) -> dict:
@@ -343,21 +424,21 @@ def create_draft(slug: str, name: str | None = None, description: str | None = N
                                     from_agent=from_agent, origin=origin, overwrite=overwrite)
 
 
-@_wrap
+@operation
 def update_draft(slug: str, files: dict[str, str]) -> dict:
     p = P()
     with file_lock(p.staging / "drafts.lock"):
         return {"slug": slug, "written": _agents.write_draft_files(p, slug, files)}
 
 
-@_wrap
+@operation
 def validate_draft(slug: str) -> dict:
     rep = _agents.validate_draft(P(), slug)
     rep.pop("profile", None)
     return rep
 
 
-@_wrap
+@operation
 def validate_agent(slug: str) -> dict:
     p = P()
     d = _agents.agent_dir(p, slug)
@@ -368,7 +449,7 @@ def validate_agent(slug: str) -> dict:
     return rep
 
 
-@_wrap
+@operation
 def discard_draft(slug: str) -> dict:
     p = P()
     with file_lock(p.staging / "drafts.lock"):
@@ -376,27 +457,41 @@ def discard_draft(slug: str) -> dict:
     return {"slug": slug, "discarded": True}
 
 
-@_wrap
+@operation
 def stage_agent(slug: str, activate: bool = True, origin: str = "cli") -> dict:
     return _agents.plan_apply(P(), slug, activate=activate, origin=origin)
 
 
-@_wrap
+@operation
 def stage_agent_state(slug: str, state: str, origin: str = "cli") -> dict:
     return _agents.plan_state(P(), slug, state, origin=origin)
 
 
-@_wrap
+@operation
 def stage_agent_delete(slug: str) -> dict:
     return _agents.plan_delete(P(), slug)
 
 
-@_wrap
+@operation
 def agent_versions(slug: str) -> list[dict]:
     return _agents.versions(P(), slug)
 
 
-@_wrap
+@operation
+def agent_dependencies(slugs: list[str] | None = None, skill: str | None = None) -> list[dict]:
+    p = P()
+    return _dependencies.status(p, _agents.with_records(p, slugs or None), skill)
+
+
+@operation
+def stage_agent_pins(slugs: list[str] | None = None, skill: str | None = None, to: str | None = None, origin: str = "cli") -> dict:
+    """Stage the installed content of shared skills (or an earlier approved one, `to`) as approved for these agents; None: all that declare it."""
+    p = P()
+    rows = _agents.with_records(p, slugs or None)
+    return _dependencies.plan_pin(p, rows if slugs or not skill else [a for a in rows if skill in (a["profile"].get("skills") or [])], only=skill, to=to, origin=origin)
+
+
+@operation
 def draft_from_version(slug: str, version: int, origin: str = "cli", *, overwrite: bool = True) -> dict:
     p = P()
     with file_lock(p.staging / "drafts.lock"):
@@ -405,45 +500,45 @@ def draft_from_version(slug: str, version: int, origin: str = "cli", *, overwrit
 
 # ------------------------------------------------------------------- changes
 
-@_wrap
+@operation
 def list_changes(status: str | None = None) -> list[dict]:
     return _changes.list_changes(P(), status)
 
 
-@_wrap
+@operation
 def preview_change(change_id: str, max_lines: int | None = 400) -> dict:
     return _changes.preview(P(), change_id, max_lines)
 
 
-@_wrap
+@operation
 def apply_change(change_id: str, channel: str, reviewed_id: str | None = None) -> dict:
     return _changes.apply(P(), change_id, channel=channel, reviewed_id=reviewed_id)
 
 
-@_wrap
+@operation
 def recover_changes(*, native_restored: bool = False) -> dict:
     return _changes.recover(P(), native_restored=native_restored)
 
 
-@_wrap
+@operation
 def discard_change(change_id: str) -> dict:
     _changes.discard(P(), change_id)
     return {"id": change_id, "status": "discarded"}
 
 
-@_wrap
+@operation
 def list_backups() -> list[dict]:
     return _changes.list_backups(P())
 
 
-@_wrap
+@operation
 def stage_restore(backup_id: str) -> dict:
     return _changes.plan_restore(P(), backup_id)
 
 
 # -------------------------------------------------------------------- events
 
-@_wrap
+@operation
 def events(limit: int = 200, kind: str | None = None, status: str | None = None) -> list[dict]:
     return _events.read_events(P(), limit=limit, kind=kind, status=status)
 
@@ -452,7 +547,7 @@ def events(limit: int = 200, kind: str | None = None, status: str | None = None)
 # Implemented in harness.py, runner.py, handoff.py. Thin pass-throughs keep a
 # single surface for CLI/MCP/GUI.
 
-@_wrap
+@operation
 def harnesses() -> list[dict]:
     from . import harness
     return harness.doctor(P())
@@ -462,35 +557,35 @@ def _release_only(p: AtlasPaths) -> AtlasPaths:
     """Harnesses may only be pointed at an installed release: a checkout changes under them."""
     if not PACKAGED and p.launch_root == p.source:
         raise AtlasError("this Atlas is not the active installed release, so harnesses cannot be connected to it; "
-                         "install one with `atlas runtime install` and `atlas runtime activate`", "not_a_release")
+                         f"install one with `{p.command('runtime install')}` and `{p.command('runtime activate <id>')}`", "not_a_release")
     return p
 
 
-@_wrap
+@operation
 def stage_install(harness_ids: list[str] | None = None, components: list[str] | None = None) -> dict:
     from . import harness
     return harness.plan_install(_release_only(P()), harness_ids, components)
 
 
-@_wrap
+@operation
 def stage_sync() -> dict:
     from . import harness
     return harness.plan_sync(_release_only(P()))
 
 
-@_wrap
+@operation
 def stage_uninstall(harness_ids: list[str] | None = None) -> dict:
     from . import harness
     return harness.plan_uninstall(P(), harness_ids)
 
 
-@_wrap
+@operation
 def import_inventory(harness_id: str) -> dict:
     from . import harness
     return harness.import_inventory(P(), harness_id)
 
 
-@_wrap
+@operation
 def list_models() -> list[dict]:
     from . import runner
     return runner.list_models(P())
@@ -501,19 +596,19 @@ def _worker_policy_summary(p: AtlasPaths) -> dict:
     return _wp.list_all(p)
 
 
-@_wrap
+@operation
 def get_worker_policy(caller: str | None = None, cwd: str | None = None) -> dict:
     from . import worker_policy as _wp
     return _wp.list_all(P(), caller=caller, cwd=cwd)
 
 
-@_wrap
+@operation
 def set_worker_policy(policy: dict, *, caller: str | None = None, by: str | None = None) -> dict:
     from . import worker_policy as _wp
     return _wp.set_session_policy(P(), policy, caller=caller, by=by)
 
 
-@_wrap
+@operation
 def clear_worker_policy(caller: str | None = None) -> dict:
     from . import worker_policy as _wp
     return _wp.clear_session_policy(P(), caller=caller)
@@ -527,7 +622,7 @@ def init_home() -> dict:
         raise AtlasError(str(e), "invalid") from e
 
 
-@_wrap
+@operation
 def policy_status() -> dict:
     p = P()
     eff = _config.policy(p)
@@ -535,7 +630,7 @@ def policy_status() -> dict:
             "file": str(p.config / "policy.yaml")}
 
 
-@_wrap
+@operation
 def stage_policy_approval() -> dict:
     """Let the owner accept the looser values in exactly the current policy file."""
     from .fsutil import sha256_file
@@ -551,19 +646,19 @@ def stage_policy_approval() -> dict:
                           approval_reasons=[f"loosen '{k}' to {own.get(k, (own.get('code_mode') or {}).get(k.split('.')[-1]))}" for k in loose], risk="high")
 
 
-@_wrap
+@operation
 def list_projects() -> dict:
     from . import projects
     return projects.list_projects(P())
 
 
-@_wrap
+@operation
 def project_history(project_id: str | None = None) -> list[dict]:
     from . import projects
     return projects.history(P(), project_id)
 
 
-@_wrap
+@operation
 def stage_project(project_id: str, *, path: str | None = None, access: str | None = None, worker_policy: dict | None = None,
                   agents: list[str] | None = None, reason: str = "", requested_by: str = "unknown") -> dict:
     from . import projects
@@ -571,19 +666,19 @@ def stage_project(project_id: str, *, path: str | None = None, access: str | Non
                               reason=reason, requested_by=requested_by)
 
 
-@_wrap
+@operation
 def stage_project_remove(project_id: str, *, reason: str = "", requested_by: str = "unknown") -> dict:
     from . import projects
     return projects.stage_remove(P(), project_id, reason=reason, requested_by=requested_by)
 
 
-@_wrap
+@operation
 def stage_project_baseline() -> dict:
     from . import projects
     return projects.stage_baseline(P())
 
 
-@_wrap
+@operation
 def resolve(agent: str | None = None, provider: str | None = None, model: str | None = None,
             caller: str | None = None, mode: str = "run", cwd: str | None = None,
             worker_policy: dict | None = None) -> dict:
@@ -592,59 +687,259 @@ def resolve(agent: str | None = None, provider: str | None = None, model: str | 
                           cwd=cwd, worker_policy=worker_policy)
 
 
-@_wrap
+@operation
 def load_agent(slug: str, caller: str | None = None, cwd: str | None = None) -> dict:
     from . import runner
     return runner.load(P(), slug, caller=caller, cwd=cwd)
 
 
-@_wrap
+@operation
 def run(agent: str | None, task: str, *, cwd: str, provider: str | None = None, model: str | None = None,
         caller: str | None = None, readonly: bool = True, wait: bool = True, timeout: int | None = None,
-        worker_policy: dict | None = None) -> dict:
+        worker_policy: dict | None = None, reference: str | None = None, no_tools: bool = False, keep_trace: bool = True,
+        queue: float | None = None, priority: str | None = None, queue_limit: float | None = None, assignment: str | None = None,
+        skills: list[str] | None = None) -> dict:
+    """`skills`: which of the agent's skills this task needs (default: all). `queue`: seconds to wait for a busy local model (default: policy). `queue_limit` caps it for callers that cannot wait long."""
     from . import runner
+    if queue is None:
+        queue = runner.queue_rule(P(), caller)["wait_seconds"]
+    if queue_limit is not None:
+        queue = min(queue, queue_limit)
     return runner.start(P(), agent=agent, task=task, cwd=cwd, provider=provider, model=model,
                         caller=caller, readonly=readonly, wait=wait, timeout=timeout,
-                        worker_policy=worker_policy)
+                        worker_policy=worker_policy, client_ref=reference, no_tools=no_tools, retain_raw_trace=keep_trace,
+                        queue_seconds=queue, priority=priority, skills=skills, assignment=assignment)
 
 
-@_wrap
+@operation
+def find_job(reference: str) -> dict:
+    """The job that was started with this reference."""
+    from . import runner
+    if (found := runner.find_job(P(), reference)) is None:
+        raise AtlasError(f"no job was started with the reference '{reference}'", "not_found")
+    return found
+
+
+@operation
 def job(job_id: str) -> dict:
     from . import runner
     return runner.job(P(), job_id)
 
 
-@_wrap
+@operation
+def job_brief(job_id: str) -> dict:
+    """What a reviewer needs first: outcome, risks, and where the rest is. Nothing is left out without a word about it."""
+    from . import compact, runner
+    runner.job(P(), job_id)                     # settles a job whose process is gone, and checks the id
+    return compact.build_compact_result(_read_json(P().jobs / f"{job_id}.json"))
+
+
+@operation
 def list_jobs(limit: int = 50) -> list[dict]:
     from . import runner
     return runner.list_jobs(P(), limit)
 
 
-@_wrap
+@operation
 def cancel(job_id: str) -> dict:
     from . import runner
     return runner.cancel(P(), job_id)
 
 
-@_wrap
+@operation
 def result(handle: str, offset: int = 0, limit: int = 20000) -> dict:
     from . import runner
     return runner.result(P(), handle, offset, limit)
 
 
-@_wrap
+@operation
 def handoff_read(cwd: str) -> dict:
     from . import handoff
     return handoff.read(P(), cwd)
 
 
-@_wrap
+@operation
 def handoff_update(cwd: str, base_version: int, sections: dict[str, str], by: str | None = None) -> dict:
     from . import handoff
     return handoff.update(P(), cwd, base_version, sections, by=by)
 
 
-@_wrap
+@operation
+def continuity_checkpoint(cwd: str, base_version: int, data: dict, *, by: str | None = None,
+                          owner_id: str | None = None, claim: bool = False,
+                          lease_token: str | None = None, session_id: str | None = None) -> dict:
+    from . import continuity
+    return continuity.checkpoint(P(), cwd, base_version, data, by=by, owner_id=owner_id,
+                                 claim=claim, lease_token=lease_token, session_id=session_id)
+
+
+@operation
+def continuity_resume(cwd: str, *, caller: str | None = None, owner_id: str | None = None,
+                      compact: bool = False, provider: str | None = None,
+                      model: str | None = None, session_id: str | None = None,
+                      bound_token: str | None = None) -> dict:
+    from . import continuity
+    return continuity.resume(P(), cwd, caller=caller, owner_id=owner_id,
+                             compact=compact, provider=provider, model=model,
+                             session_id=session_id, bound_token=bound_token)
+
+
+@operation
+def continuity_claim(cwd: str, *, caller: str | None = None, owner_id: str | None = None,
+                     lease_token: str | None = None, session_id: str | None = None) -> dict:
+    from . import continuity
+    return continuity.claim(P(), cwd, caller=caller, owner_id=owner_id,
+                            lease_token=lease_token, session_id=session_id)
+
+
+@operation
+def continuity_verify(cwd: str, task_id: str, *, accept: bool = False, by: str | None = None,
+                      base_version: int | None = None, lease_token: str | None = None,
+                      owner_id: str | None = None, session_id: str | None = None) -> dict:
+    from . import continuity
+    return continuity.verify_task(P(), cwd, task_id, accept=accept, by=by,
+                                  base_version=base_version, lease_token=lease_token,
+                                  owner_id=owner_id, session_id=session_id)
+
+
+@operation
+def continuity_transfer(cwd: str, base_version: int, *, to_harness: str, to_owner_id: str | None = None,
+                        by: str | None = None, owner_id: str | None = None, lease_token: str | None = None,
+                        reason: str = "", session_id: str | None = None) -> dict:
+    from . import continuity
+    return continuity.transfer(P(), cwd, base_version, to_harness=to_harness, to_owner_id=to_owner_id,
+                               by=by, owner_id=owner_id, lease_token=lease_token,
+                               reason=reason, session_id=session_id)
+
+
+@operation
+def continuity_recover(cwd: str, base_version: int, *, mode: str, to_harness: str, to_owner_id: str | None = None,
+                       by: str | None = None, reason: str = "", owner_approved: bool = False) -> dict:
+    from . import continuity
+    return continuity.recover(P(), cwd, base_version, mode=mode, to_harness=to_harness, to_owner_id=to_owner_id,
+                              by=by, reason=reason, owner_approved=owner_approved)
+
+
+@operation
+def verify_deliverable(cwd: str, task: dict) -> dict:
+    """Deterministically verify one deliverable task spec against on-disk evidence (never executes shell commands)."""
+    from . import verification
+    root = Path(cwd).expanduser().resolve()
+    if not root.is_dir():
+        raise AtlasError(f"cwd is not a directory: {cwd}", "invalid")
+    return verification.verify_task_obj(root, task)
+
+
+@operation
+def plan_delegation(plan: dict, *, cwd: str | None = None, policy_mode: str | None = None,
+                    recent_history: list[dict] | None = None, drift_threshold: float = 0.5) -> dict:
+    """Validate a task plan and emit advisory-only delegation recommendations (zero model calls, zero permissions granted)."""
+    from . import delegation, resolver
+    p = P()
+    available = [a["slug"] for a in _agents.list_agents(p, only_invokable=True)]
+    local_ready = False
+    try:
+        provs = _config.providers(p)
+        local_ready = any(
+            v.get("locality") == "local" and v.get("delegation_authorized") and resolver.provider_live(k, v).get("state") == "ready"
+            for k, v in provs.items()
+        )
+    except Exception:
+        local_ready = False
+    return delegation.recommend(
+        plan,
+        available_agents=available,
+        local_worker_ready=local_ready,
+        policy_mode=policy_mode,
+        recent_history=recent_history,
+        drift_threshold=drift_threshold,
+    )
+
+
+@operation
+def record_contribution(project: str, event: dict) -> dict:
+    """Append one metadata-only contribution event (never prompts or secrets)."""
+    from . import contribution
+    return contribution.append_event(P().state, project, event)
+
+
+@operation
+def local_review(repo: str, *, staged: bool = False, base: str | None = None, expect: str | None = None,
+                 agent: str | None = None, provider: str | None = None, model: str | None = None) -> dict:
+    """Optional local review of current code changes. Never publishes anything. With `expect`, says whether an earlier
+    review (its `change_id`) still describes the change. With `agent`, a worker you authorized adds its own remarks."""
+    from . import codereview
+    evidence = codereview.review(repo, staged=staged, base=base)
+    if expect:
+        evidence["up_to_date"] = evidence["change_id"] == expect
+    if agent and evidence["file_count"]:
+        job = run(agent, codereview.model_task(evidence), cwd=str(repo), provider=provider, model=model, readonly=True, wait=True)
+        if job.get("status") != "succeeded":
+            raise AtlasError(f"the reviewing worker ended as '{job.get('status')}' ({job.get('error_category')}); its job is {job.get('job_id')}", "worker_failed")
+        handle = job["result"]["handle"]
+        text, at = "", 0
+        while at is not None:
+            part = result(handle, at, 200_000)
+            text, at = text + part["content"], part["next_offset"]
+        evidence["model_review"] = {**codereview.read_remarks(text, evidence), "agent": agent, "provider": job.get("provider"), "model": job.get("observed_model"),
+                                    "job_id": job["job_id"], "result_handle": handle, "duration_s": job.get("duration_s"),
+                                    "answer_understood": text.strip().strip("`*. ").upper().endswith("NONE") or "|" in text}
+        evidence["note"] = "findings come from deterministic checks; the model's remarks are listed apart and nobody has confirmed them"
+        if codereview.review(repo, staged=staged, base=base)["change_id"] != evidence["change_id"]:
+            evidence["up_to_date"] = False       # edited while the model was reading
+    evidence["markdown"] = codereview.render_review_markdown(evidence)
+    return evidence
+
+
+@operation
+def contribution_summary(project: str, *, revision: str | None = None) -> dict:
+    """Compute honest contribution categories A–H for `project` (keeping unknown metrics unmeasurable/unobserved)."""
+    from . import contribution
+    evs, warns = contribution.load_events_resilient(P().state, project, revision=revision)
+    summary = contribution.summarize(evs, project=project, revision=revision, warnings=warns)
+    summary["markdown"] = contribution.render_markdown(summary)
+    summary["cli"] = contribution.render_cli(summary)
+    return summary
+
+
+@operation
+def resource_queue(resource: str | None = None, *, avg_duration_s: float | None = None) -> list[dict]:
+    """Structured queue snapshot for one or all known shared resources."""
+    from . import coordination
+    if resource:
+        return [coordination.queue_status(resource, avg_duration_s=avg_duration_s)]
+    return [coordination.queue_status(r["resource"], avg_duration_s=avg_duration_s) for r in coordination.status()]
+
+
+@operation
+def preview_delivery(agent: str, *, skills: list[str] | None = None, max_bytes: int | None = None,
+                     provider: str | None = None, progressive: bool = True) -> dict:
+    """Read-only preview of what a delegated worker would receive for this agent before spending model tokens."""
+    from . import delivery, runner, workers
+    p = P()
+    st = _agents.get_agent(p, agent, with_instructions=True)
+    profile = st.get("profile") or {}
+    role = st.get("instructions_text") or ""
+    pol = _config.policy(p)
+    limits = pol["delivery"]
+    eff_max = int(limits["max_bytes"]) if max_bytes is None else max(int(max_bytes), 0)
+    provs = _config.providers(p)
+    prov = provs.get(provider) if provider else None
+    executor = (prov or {}).get("executor", "pi")
+    demands = (profile.get("required") or {}).get("restrictions") or []
+    prog_cap = workers.progressive_support(executor, demands)
+    eff_prog = bool(progressive) and prog_cap["supported"] and limits.get("progressive", "auto") != "off"
+    report = runner.deliver(p, agent, profile, role, prov, provider, {**limits, "max_bytes": eff_max}, skills, None, progressive=eff_prog)
+    out = delivery.manifest(report)
+    out["agent"] = agent
+    out["provider"] = provider
+    out["progressive_support"] = prog_cap
+    out["progressive_enabled"] = eff_prog
+    out["markdown"] = delivery.render_manifest_md(report)
+    return out
+
+
+@operation
 def verify(profile_id: str, *, cwd: str, build_held: bool = False) -> dict:
     """Run a registered verification profile once (no worker)."""
     from . import verify_loop, vsandbox
@@ -688,13 +983,36 @@ def _heavy(profile: dict, caps: dict, held: bool = False):
         coordination.release(fh)
 
 
-@_wrap
+@operation
 def resources() -> list[dict]:
-    from . import coordination
-    return coordination.status()
+    """Shared resources of this Mac. A local model server known to this home also has `state` and `detail`."""
+    from . import config, coordination, local_models, runner
+    rows = {r["resource"]: r for r in coordination.status()}
+    for prov in config.providers(P()).values():
+        if prov.get("locality") == "local" and (name := coordination.local_resource(prov.get("endpoint"))):
+            row = rows.setdefault(name, {"resource": name, "hold": None, "in_use": [], "waiting": [], "slots_seen": 0})
+            row["state"], row["detail"] = local_models.state(prov, row)
+    return [rows[k] for k in sorted(rows)]
 
 
-@_wrap
+@operation
+def recover_resource(resource: str) -> dict:
+    """Finish an interrupted model switch: make sure the main server runs, then lift the leftover hold."""
+    from . import config, coordination, local_models, runner, worker_policy
+    worker_policy.check_not_worker()
+    if coordination.active_hold(resource) is None:
+        return {"resource": resource, "recovered": False, "detail": "nothing to recover"}
+    prov = next((p for p in config.providers(P()).values() if p.get("locality") == "local" and coordination.local_resource(p.get("endpoint")) == resource), None)
+    if prov is None:
+        raise AtlasError(f"'{resource}' is no local model server of this home", "not_found")
+    try:
+        done = local_models.recover(prov, resource)
+    except local_models.SwitchError as e:
+        raise AtlasError(f"not recovered: {e}", "resource_held") from e
+    return {"resource": resource, "recovered": done, "detail": "" if done else "a switch is still going on; nothing was changed"}
+
+
+@operation
 def hold_resource(resource: str, *, reason: str, hours: float | None = None, by: str = "owner") -> dict:
     from datetime import datetime, timedelta, timezone
     from . import coordination, worker_policy
@@ -703,10 +1021,16 @@ def hold_resource(resource: str, *, reason: str, hours: float | None = None, by:
     return coordination.hold(resource, reason=reason, until=until, by=by)
 
 
-@_wrap
+@operation
 def release_resource(resource: str) -> dict:
     from . import coordination, worker_policy
     worker_policy.check_not_worker()
+    if coordination.is_switch(coordination.active_hold(resource)):
+        slots = coordination.claim(resource)
+        if slots is None:
+            raise AtlasError("a model switch is going on; it lifts this hold itself. To end it, cancel its job", "resource_busy")
+        for fh in slots:
+            coordination.release(fh)
     return {"resource": resource, "released": coordination.unhold(resource)}
 
 
@@ -727,7 +1051,7 @@ def _verification(profile_id: str, cwd: str, *, need_write: bool) -> tuple[dict,
     return proj, prof, vsandbox.load_capabilities(P().sandbox), rec.get("digest")
 
 
-@_wrap
+@operation
 def stage_verification_grant(profile_id: str, *, cwd: str) -> dict:
     """Ask the owner to allow the capabilities a verify profile needs beyond the closed sandbox."""
     from . import vsandbox
@@ -749,7 +1073,7 @@ def stage_verification_grant(profile_id: str, *, cwd: str) -> dict:
                           meta={"project": proj["id"], "profile": profile_id}, risk="high")
 
 
-@_wrap
+@operation
 def stage_verification_revoke(profile_id: str, *, cwd: str) -> dict:
     proj, *_ = _verification(profile_id, cwd, need_write=False)
     f = _grant_file(proj["id"], profile_id)
@@ -759,10 +1083,12 @@ def stage_verification_revoke(profile_id: str, *, cwd: str) -> dict:
                           [Op("delete", str(f), base=digest_path(f))], meta={"project": proj["id"], "profile": profile_id})
 
 
-@_wrap
-def run_verified(agent: str, task: str, *, cwd: str, profile_id: str, max_repairs: int = 2, caller: str | None = None,
+@operation
+def run_verified(agent: str, task: str, *, cwd: str, profile_id: str, max_repairs: int = 0, caller: str | None = None,
                  provider: str | None = None, model: str | None = None, timeout: int | None = None,
-                 client_ref: str | None = None, build_held: bool = False) -> dict:
+                 client_ref: str | None = None, build_held: bool = False, skills: list[str] | None = None,
+                 queue: float | None = None, priority: str | None = None, assignment: str | None = None,
+                 resume: str | None = None, reconciled: bool = False) -> dict:
     """Opt-in author -> verify -> repair loop around run(). The chosen provider and model apply to every repair;
     the project stays locked for other writers until the loop ends. Jobs get the references <client_ref>.0, .1, ..."""
     from . import verify_loop, vsandbox
@@ -777,7 +1103,12 @@ def run_verified(agent: str, task: str, *, cwd: str, profile_id: str, max_repair
             return verify_loop.run_profile(profile, root, evidence, capabilities=caps, grant=grant, inside=_closed(proj))
 
     from . import coordination
-    numbers = _itertools.count()
+    numbers = _itertools.count(len(verify_loop.read_loop(P().state, resume)["attempts"]) if resume else 0)
+    options = {"provider": provider, "model": model, "timeout": timeout, "client_ref": client_ref, "skills": skills, "queue": queue, "priority": priority}
+
+    def _jobs(loop_id):
+        from . import runner
+        return [runner.liveness(P(), r) for f in P().jobs.glob("j_*.json") if (r := _read_json(f)) and r.get("contribution_parent") == loop_id]
     lock = coordination.lock_project(Path(proj["root"]), label=f"verified loop {profile_id}", owner=str(P().root))
     if lock is None:
         raise AtlasError(f"another run is writing in project '{proj['id']}'; retry later", "project_busy")
@@ -785,24 +1116,49 @@ def run_verified(agent: str, task: str, *, cwd: str, profile_id: str, max_repair
     def _run(agent_, brief, **kw):
         from . import runner
         return runner.start(P(), agent=agent_, task=brief, cwd=kw["cwd"], caller=kw.get("caller"), readonly=False, wait=True,
-                            provider=provider, model=model, timeout=timeout, project_lock=lock,
+                            provider=provider, model=model, timeout=timeout, project_lock=lock, skills=skills, contribution_parent=kw["loop_id"],
+                            queue_seconds=queue, priority=priority, assignment=assignment,
                             client_ref=f"{client_ref}.{next(numbers)}" if client_ref else None)
     try:
         return verify_loop.run_loop(P().state, agent=agent, task=task, cwd=cwd, project_id=proj["id"],
                                     project_root=proj["root"], profile_id=profile_id, profile=prof,
-                                    run_fn=_run, max_repairs=max_repairs, caller=caller, verify_fn=_verify)
+                                    run_fn=_run, max_repairs=max_repairs, caller=caller, verify_fn=_verify, assignment=assignment,
+                                    resume_loop_id=resume, jobs_fn=_jobs, reconciled=reconciled, options=options)
     finally:
         coordination.unlock_project(lock)
 
 
-@_wrap
+@operation
+def resume_verified(loop_id: str, *, reconciled: bool = False, caller: str | None = None, queue: float | None = None) -> dict:
+    """Go on with an interrupted verified run: the same task, folder, profile, worker and the rest of its budget. An attempt that was
+    running is settled from its job record. If that cannot tell what it did, nothing runs until `reconciled` says that somebody looked."""
+    from . import verify_loop
+    rec = verify_loop.read_loop(P().state, loop_id)
+    if not rec.get("task"):
+        raise AtlasError(f"loop {loop_id} was made by an older version and did not keep its task; start a new run", "invalid")
+    if rec.get("stop_reason") in verify_loop.TERMINAL_STOPS:
+        raise AtlasError(f"loop {loop_id} is finished ({rec['stop_reason']}); start a new run", "finished")
+    o = {**(rec.get("options") or {}), **({"queue": queue} if queue is not None else {})}
+    return run_verified(rec["agent"], rec["task"], cwd=rec["cwd"], profile_id=rec["profile"], caller=caller or rec.get("caller"),
+                        assignment=rec.get("assignment"), resume=loop_id, reconciled=reconciled, **o)
+
+
+@operation
+def verified_runs(limit: int = 20) -> list[dict]:
+    from . import verify_loop
+    return verify_loop.list_loops(P().state, limit)
+
+
+@operation
 def qa(scenario_id: str) -> dict:
     """Run one registered standalone-player QA scenario (host-side, real OS input)."""
     from . import qa_player
+    if reason := platforms.sandbox_refusal():
+        raise AtlasError(reason, "isolation_unavailable")
     return qa_player.run_scenario(P().state, P().config, scenario_id)
 
 
-@_wrap
+@operation
 def qa_review(scenario_id: str, builds: dict, criterion: str, review_cwd: str, agent: str,
               caller: str | None = None) -> dict:
     """Atlas runs the scenario per build; a fresh read-only QA agent adjudicates each packet."""

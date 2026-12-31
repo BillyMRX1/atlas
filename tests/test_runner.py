@@ -18,6 +18,9 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
+from atlas_core import coordination
+from atlas_core.workers import codex, pi
+
 FAKE = textwrap.dedent('''\
     #!{python}
     import json, os, signal, subprocess, sys, time
@@ -27,6 +30,26 @@ FAKE = textwrap.dedent('''\
         mode = json.load(open(os.path.join(here, "mode.json"))).get(name, "ok")
     except OSError:
         mode = "leak_key" if name == "pi" else "ok"
+    if name == "codex" and sys.argv[1:] == ["--version"]:
+        print(mode if mode.startswith("codex") else "codex-cli 0.179.0")
+        sys.exit(0)
+    if name == "codex" and sys.argv[-3:] == ["mcp", "list", "--json"]:      # answers like the real one: servers from a file, minus those switched off
+        if mode == "no_list":
+            sys.exit("unknown command")
+        try:
+            names = json.load(open(os.path.join(here, "codex-servers.json")))
+        except OSError:
+            names = []
+        print(json.dumps([{{"name": n, "enabled": f"mcp_servers.{{n}}.enabled=false" not in sys.argv or n == "stubborn"}} for n in names]))
+        sys.exit(0)
+    if name == "codex" and sys.argv[1:2] == ["sandbox"]:        # one command in Codex's own sandbox: `leaky` lets it read outside, `leaky-write` write, `unrelated-fail` exits nonzero without denial
+        if sys.argv[-1] == "/usr/bin/true" or mode == "leaky" or (mode == "leaky-write" and "/usr/bin/touch" in sys.argv):
+            sys.exit(0)
+        if mode == "unrelated-fail":
+            print("cat: No such file or directory", file=sys.stderr)
+            sys.exit(1)
+        print("Operation not permitted", file=sys.stderr)
+        sys.exit(1)
     data = "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.read()
     probe = {{}}
     if name == "pi":
@@ -138,7 +161,7 @@ def env(atlas_env, tmp_path, monkeypatch):
         d["providers"]["claude"]["delegation_authorized"] = True
         d["providers"]["pi-local"]["api_key_ref"] = f"file:{key}"   # dummy secret, disposable path
     set_yaml(atlas_env.config / "providers.yaml", prov)
-    monkeypatch.setattr(r, "KILL_GRACE", 0.5)
+    monkeypatch.setattr(r.owned, "GRACE", 0.5)
     monkeypatch.setattr(resolver, "probe_endpoint",
                         lambda e, path="/health": {"url": "http://stub/health", "reachable": True, "http_status": 200})
     return SimpleNamespace(paths=atlas_env, fb=fb, tmp=tmp_path, **dirs)
@@ -276,6 +299,48 @@ def test_unauthorized_provider_refused(env):
         api().run(None, "x", cwd=str(env.proj), provider="codex")
     assert code_of(ei) == "delegation_unauthorized"
     assert not (env.fb / "call-codex.json").exists()
+
+
+@pytest.mark.parametrize("allowed", [True, False])
+@pytest.mark.parametrize("pid", ["claude", "codex", "antigravity", "pi-local"])
+def test_what_doctor_and_resolve_say_is_what_a_run_does(env, pid, allowed, monkeypatch):
+    from atlas_core import config, resolver
+    from atlas_core import api as front
+    set_yaml(env.paths.config / "providers.yaml", lambda d: d["providers"][pid].update(delegation_authorized=allowed))
+    prov = config.providers(env.paths)[pid]
+    model = (prov.get("models") or [{}])[0].get("id")
+    said = front.resolve(provider=pid, model=model, cwd=str(env.proj))["delegation"]
+    row = next(m for m in front.list_models() if m["provider"] == pid)["delegation"]
+    doctor = {c["check"]: c for c in front.system_checks()}
+    listed = doctor["providers"]["detail"].partition("may run delegated work: ")[2].split(", ")
+    try:
+        code = front.run(None, "x", cwd=str(env.proj), provider=pid, model=model)["status"]
+    except front.AtlasError as e:
+        code = e.code
+    refusals = {"delegation_unauthorized", "isolation_unavailable", "provider_unavailable"}
+    assert said["eligible"] == row["eligible"] == (pid in listed) == (code not in refusals), (said, row, listed, code)
+    if not said["eligible"]:
+        assert code in {b["code"] for b in said["blockers"]} and all(b["reason"] for b in said["blockers"])
+    if allowed and not said["eligible"]:
+        assert "delegated runs are refused" in doctor[f"provider {pid}"]["detail"]
+
+
+def test_an_old_codex_is_not_called_ready(env, monkeypatch):
+    from atlas_core import api as front
+    old = env.tmp / "old"
+    old.mkdir()
+    (old / "codex").write_text("#!/bin/sh\necho codex-cli 0.168.2\n")
+    (old / "codex").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{old}:{os.environ['PATH']}")
+    said = front.resolve(provider="codex", cwd=str(env.proj))["delegation"]
+    assert said["blockers"][0]["code"] == "isolation_unavailable" and "0.168.2" in said["blockers"][0]["reason"]
+    assert "0.168.2" in {c["check"]: c["detail"] for c in front.system_checks()}["provider codex"]
+
+
+def test_resolve_names_an_error_as_the_reason_against_a_run(env):
+    r = api().resolve(provider="codex", model="no-such-model", cwd=str(env.proj))
+    assert r["ok"] is False and r["delegation"]["eligible"] is False and r["delegation"]["blockers"]
+    assert "delegation" not in api().resolve(provider="codex", cwd=str(env.proj), mode="load")
 
 
 def test_isolation_refusal_and_owner_override(env):
@@ -516,10 +581,10 @@ def test_load_event_records_caller_and_project_for_attribution(env, tmp_path):
 
 
 def test_codex_model_identity_and_omission_status(env):
-    from atlas_core import runner as _r
-    p1 = _r._parse_codex('{"type":"thread.started","model":"example-cloud"}\n{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}\n')
+    from atlas_core import workers
+    p1 = workers.adapter("codex").parse('{"type":"thread.started","model":"example-cloud"}\n{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}\n')
     assert p1["observed_model"] == "example-cloud" and p1["model_verification"] == "reported in codex JSONL"
-    p2 = _r._parse_codex('{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}\n')
+    p2 = workers.adapter("codex").parse('{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}\n')
     assert p2["observed_model"] is None and p2["model_verification"] is None
     res = api().run(None, "hello", cwd=str(env.proj), caller="codex")
     assert res["observed_model"] is None
@@ -564,8 +629,8 @@ def test_local_model_slot_is_shared_between_homes(env, tmp_path):
 
 
 def test_owner_hold_keeps_local_runs_away(env):
-    name = runner().local_resource("http://127.0.0.1:9/v1")
-    assert name == runner().local_resource("http://localhost:9/v1") == "local-llm:127.0.0.1:9"
+    name = coordination.local_resource("http://127.0.0.1:9/v1")
+    assert name == coordination.local_resource("http://localhost:9/v1") == "local-llm:127.0.0.1:9"
     api().hold_resource(name, reason="benchmark", hours=1)
     with pytest.raises(Exception) as ei:
         api().run(None, "x", cwd=str(env.proj), provider="pi-local", model="example-local")
@@ -594,7 +659,7 @@ def test_private_group_trace_retains_result_without_raw_stream(env):
 
 
 def test_pi_narrowing_isolated_agent_dir_and_no_tools(env, tmp_path):
-    from atlas_core import runner as _r
+    from atlas_core.workers import pi
     prov = {
         "endpoint": "http://127.0.0.1:18080/v1",
         "models": [
@@ -604,30 +669,30 @@ def test_pi_narrowing_isolated_agent_dir_and_no_tools(env, tmp_path):
              "thinking_levels": {"off": "none", "low": "low"}},
         ],
     }
-    narrowed = _r._pi_models(prov, target_model="example-second",
+    narrowed = pi.models_file(prov, target_model="example-second",
                              max_output_tokens=4096, reasoning_effort_override="25")
     ds = next(m for m in narrowed["providers"]["atlas-local"]["models"] if m["id"] == "example-second")
     qw = next(m for m in narrowed["providers"]["atlas-local"]["models"] if m["id"] == "example-local")
     assert ds["maxTokens"] == 4096 and ds["thinkingLevelMap"]["low"] == "25"
     assert qw["maxTokens"] == 16384 and qw["thinkingLevelMap"]["low"] == "low"
     # Never widen above configured effort or max_output_tokens.
-    assert _r._narrow_effort("25", "50") == "25"
-    assert _r._narrow_effort("none", "25") == "none"
-    widened = _r._pi_models(prov, target_model="example-second",
+    assert pi.narrow_effort("25", "50") == "25"
+    assert pi.narrow_effort("none", "25") == "none"
+    widened = pi.models_file(prov, target_model="example-second",
                             max_output_tokens=99999, reasoning_effort_override="50")
     ds2 = next(m for m in widened["providers"]["atlas-local"]["models"] if m["id"] == "example-second")
     assert ds2["maxTokens"] == 32768 and ds2["thinkingLevelMap"]["low"] == "50"
     # Writes narrowed models.json inside job_dir/agent without touching shared state/pi-agent.
     job_dir = tmp_path / "job"
     job_dir.mkdir()
-    ad = _r._pi_agent_dir(env.paths, prov, job_dir=job_dir, target_model="example-second",
+    ad = pi.agent_dir_for(env.paths, prov, job_dir=job_dir, target_model="example-second",
                           max_output_tokens=4096, reasoning_effort_override="25")
     assert ad == job_dir / "agent"
     assert not (env.paths.state / "pi-agent" / "models.json").exists()
     stored = json.loads((ad / "models.json").read_text())
     assert stored["providers"]["atlas-local"]["models"][0]["thinkingLevelMap"]["low"] == "25"
-    argv, _ = _r._build_pi("/usr/bin/true", model="example-second", write=False, fs="read",
-                           instructions="", job_dir=job_dir, cwd=env.proj, paths=env.paths,
+    argv = pi.build("/usr/bin/true", model="example-second", write=False, fs="read",
+                           job_dir=job_dir, cwd=env.proj, paths=env.paths,
                            agent_dir=ad, endpoint=prov["endpoint"], no_tools=True)
     assert "--no-tools" in argv and "--tools" not in argv
 
@@ -659,4 +724,65 @@ except OSError:
     ("/n/lib/node_modules/@scope/pi/dist/cli.js", "/n/lib/node_modules/@scope/pi"), ("/n/lib/node_modules/pi/cli.js", "/n/lib/node_modules/pi"),
     ("/p/agent/bin/pi", "/p/agent/install"), ("/n/node_modules/pi", "/n/install")])
 def test_pi_install_folder(program, folder):
-    assert runner()._pi_install(Path(program)) == Path(folder)
+    assert pi.install_folder(Path(program)) == Path(folder)
+
+
+def test_a_codex_worker_gets_none_of_the_users_mcp_servers(env):
+    """Codex hides the worker's environment from its MCP servers, so the Atlas gateway there would serve a worker as if it were the user."""
+    go = lambda: api().run(None, "x", cwd=str(env.proj), caller="codex")
+    given = lambda: (lambda argv: [argv[i + 1] for i, a in enumerate(argv) if a == "-c"])(last_call(env, "codex")["argv"])
+    extras = ["features.plugins=false", "features.apps=false"]
+    go()
+    assert given() == extras
+    (env.fb / "codex-servers.json").write_text('["atlas", "my-issues"]')
+    go()
+    assert given() == [*extras, "mcp_servers.atlas.enabled=false", "mcp_servers.my-issues.enabled=false"]
+    jobs = len(list(env.paths.jobs.glob("j_*")))
+    (env.fb / "call-codex.json").unlink()
+    (env.fb / "codex-servers.json").write_text('["atlas", "stubborn"]')
+    with pytest.raises(Exception) as e:
+        go()
+    assert code_of(e) == "isolation_unavailable" and "stubborn" in str(e.value)
+    set_mode(env, codex="no_list")
+    with pytest.raises(Exception) as e:
+        go()
+    assert code_of(e) == "isolation_unavailable" and "unknown command" in str(e.value)
+    assert not (env.fb / "call-codex.json").exists() and len(list(env.paths.jobs.glob("j_*"))) == jobs
+
+
+def test_a_codex_that_does_not_answer_is_stopped_with_its_children(env, monkeypatch):
+    monkeypatch.setattr(codex, "ANSWER_SECONDS", 2)
+    (env.fb / "codex").write_text(f"#!/bin/sh\nsleep 300 &\necho $! > '{env.fb}/child.pid'\nwait\n")
+    with pytest.raises(Exception) as e:
+        api().run(None, "x", cwd=str(env.proj), caller="codex")
+    assert code_of(e) == "provider_unavailable"          # a schedule waits and tries again
+    pid = int((env.fb / "child.pid").read_text())
+    for _ in range(50):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.1)
+    raise AssertionError("the child of the stopped program is still running")
+
+
+@pytest.mark.parametrize("answer,ok", [
+    ("codex-cli 0.179.0", True), ("codex-cli 0.169.0", True), ("codex-cli 0.169.1-alpha.2", True), ("codex-cli 1.0.0", True), ("codex 0.170.0+build", True),
+    ("codex-cli 0.168.0", False), ("codex-cli 0.169.0-alpha.9", False), ("codex-cli 0.99.0", False), ("codex-cli 0.0.0", False), ("codex-cli", False),
+    ("", False), ("codex-cli 0.179", False), ("codex-cli 0.179.0\nnotice", False)])
+def test_which_codex_versions_may_be_workers(answer, ok):
+    why = codex.version_refusal(answer + "\n")
+    assert why is None if ok else "0.169.0 or later" in why
+
+
+def test_an_old_codex_is_refused_as_a_worker_only(env):
+    set_mode(env, codex="codex-cli 0.168.0")
+    (env.fb / "call-codex.json").unlink(missing_ok=True)
+    for write in (False, True):
+        with pytest.raises(Exception) as e:
+            api().run(None, "x", cwd=str(env.proj), caller="codex", readonly=not write)
+        assert code_of(e) == "isolation_unavailable" and "0.168.0" in str(e.value) and "Update Codex" in str(e.value)
+    assert not (env.fb / "call-codex.json").exists() and not list(env.paths.jobs.glob("j_*"))
+    make_agent("fixture-load")
+    assert "instructions" in api().load_agent("fixture-load", caller="codex")
+    assert api().run(None, "x", cwd=str(env.proj), provider="pi-local", model="example-local", caller="codex")["status"] == "succeeded"

@@ -23,7 +23,7 @@ from typing import Any, Callable
 
 import yaml
 
-from .fsutil import parse_yaml
+from .fsutil import atomic_write, parse_yaml
 
 KEY_CODES = {"f9": 101}  # allowlisted function keys (macOS virtual key codes)
 ALLOWED_KEYS = {"a", "d", "j", "q", "w", "s", "e", "f", "g", "t"}  # letters a scenario may press
@@ -41,7 +41,7 @@ def load_config(config_dir: Path) -> dict:
     if not p.exists():
         raise QAError("no config/qa_scenarios.yaml", "config")
     try:
-        d = parse_yaml(p.read_text(), p) or {}
+        d = parse_yaml(p.read_text(encoding="utf-8"), p) or {}
     except ValueError as e:
         raise QAError(str(e), "config") from e
     if d.get("schema_version") != 1:
@@ -118,7 +118,7 @@ class Session:
 
     def log_text(self) -> str:
         try:
-            return self.log_path.read_text(errors="replace")
+            return self.log_path.read_text(errors="replace", encoding="utf-8")
         except OSError:
             return ""
 
@@ -152,7 +152,7 @@ class Session:
 
     def display_points(self) -> tuple[float, float] | None:
         r = self.run(["osascript", "-e", 'tell application "Finder" to get bounds of window of desktop'],
-                     capture_output=True, text=True, timeout=10)
+                     capture_output=True, text=True, timeout=10, encoding="utf-8")
         try:
             vals = [float(v) for v in (r.stdout or "").replace(" ", "").split(",")]
             return (vals[2] - vals[0], vals[3] - vals[1])
@@ -257,7 +257,7 @@ def run_mobile_scenario(
         rec["block_reason"] = pf.get("reason")
         rec["verdict"] = {"technical": "blocked", "player_behaviour": "blocked", "visual": "blocked", "owner_acceptance": "not_claimed"}
         rec["evidence_dir"] = str(evidence)
-        (evidence / "qa_run.json").write_text(json.dumps(rec, indent=2))
+        atomic_write(evidence / "qa_run.json", json.dumps(rec, indent=2))
         return rec
 
     technical_ok, behaviour_ok, stop_reason = True, True, "completed"
@@ -337,7 +337,7 @@ def run_mobile_scenario(
         "owner_acceptance": "not_claimed",
     }
     rec["finished_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
-    (evidence / "qa_run.json").write_text(json.dumps(rec, indent=2))
+    atomic_write(evidence / "qa_run.json", json.dumps(rec, indent=2))
     rec["evidence_dir"] = str(evidence)
     if cancelled_exc is not None:
         raise cancelled_exc
@@ -348,7 +348,7 @@ def run_scenario(state_dir: Path, config_dir: Path, scenario_id: str,
                  session_factory: Callable[..., Session] | None = None, build_id: str | None = None,
                  scenario_file: Path | None = None, driver_factory: Callable[..., Any] | None = None) -> dict:
     if scenario_file is not None:
-        cfg = yaml.safe_load(Path(scenario_file).read_text()) or {}
+        cfg = yaml.safe_load(Path(scenario_file).read_text(encoding="utf-8")) or {}
         if cfg.get("schema_version") != 1:
             raise QAError(f"{scenario_file}: unsupported schema_version", "config")
     else:
@@ -503,6 +503,6 @@ def run_scenario(state_dir: Path, config_dir: Path, scenario_id: str,
         "owner_acceptance": "not_claimed",
     }
     rec["finished_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
-    (evidence / "qa_run.json").write_text(json.dumps(rec, indent=2))
+    atomic_write(evidence / "qa_run.json", json.dumps(rec, indent=2))
     rec["evidence_dir"] = str(evidence)
     return rec

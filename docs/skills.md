@@ -30,7 +30,7 @@ An example to import: [`examples/skills/meeting-summary`](../examples/skills/mee
 
 After adding, disabling or deleting skills, run `atlas sync --apply` so that your connected tools see the change.
 
-To give a skill to an agent, add its id to `skills:` in the agent's `profile.yaml` and apply the agent. A worker started with `atlas run` cannot read skill folders, so put the parts it needs into the task.
+To give a skill to an agent, add its id to `skills:` in the agent's `profile.yaml` and apply the agent. `atlas run` then puts the skill's text into the worker's prompt, because a worker cannot read skill folders; scripts and pictures do not arrive. See [what a worker gets](agents.md#what-a-worker-gets). Replacing a shared skill does not change what workers get until you approve the new content: [approved skill content](agents.md#approved-skill-content).
 
 ## Skills from other people
 

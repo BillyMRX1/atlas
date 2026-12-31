@@ -10,8 +10,10 @@ from typing import Callable
 from .. import agents, config, coordination, redact, resolver
 from ..fsutil import write_json
 from ..paths import AtlasPaths, resolve_user_path
-from ..runner import list_jobs, local_resource
+from ..coordination import local_resource
+from ..runner import list_jobs
 from .quota import OpenUsage
+from ..platforms import is_link
 
 
 def _save(out: Path, name: str, data: dict) -> None:
@@ -88,7 +90,7 @@ def atlas_audit(paths: AtlasPaths, out: Path) -> dict:
     for base in (paths.config, paths.scheduler):
         if base.is_dir():
             for f in sorted(base.rglob("*")):
-                if f.is_file() and not f.is_symlink() and f.stat().st_mode & 0o077:
+                if f.is_file() and not is_link(f) and f.stat().st_mode & 0o077:
                     findings.append(f"{f.relative_to(paths.root)} can be read by other users")
     verification = {"check": "agents, projects, config files, policy, file modes", "findings": len(findings)}
     if findings:

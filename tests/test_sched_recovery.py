@@ -205,12 +205,12 @@ def test_work_is_not_repeated_when_the_system_cannot_tell_if_it_lives(sched):
     xid = due(sched, "job")
     p = host_with(sched, xid, """
 from atlas_core.sched import host as h
-old = runner._proc_start_time
+old = owned.process_started
 count = [0]
 def flaky(pid):
     count[0] += 1
     return None if count[0] % 2 else old(pid)
-runner._proc_start_time = flaky
+owned.process_started = flaky
 """.strip())
     assert p.returncode == 0, p.stderr
     e = sched.store.execution(xid)
@@ -220,7 +220,7 @@ runner._proc_start_time = flaky
 def test_a_child_that_cannot_be_identified_never_begins(sched):
     activate(sched, command())
     xid = due(sched, "job")
-    host_with(sched, xid, "me = os.getpid(); old = runner._proc_start_time; runner._proc_start_time = lambda pid: old(pid) if pid == me else None")
+    host_with(sched, xid, "me = os.getpid(); old = owned.process_started; owned.process_started = lambda pid: old(pid) if pid == me else None")
     assert sched.store.execution(xid)["state"] == "waiting_resources" and traces(sched, xid) == 0
 
 

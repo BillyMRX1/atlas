@@ -1,0 +1,243 @@
+"""Pi with a model on this machine: the one worker that Atlas's own kernel sandbox surrounds (sandbox/local-worker.sb)."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+from collections.abc import Mapping
+from pathlib import Path
+
+from .. import config, context_bundle, owned, platforms, vsandbox
+from ..errors import fail
+from ..fsutil import atomic_write
+from ..paths import AtlasPaths, canonical, program_root
+from ..platforms import is_link
+from . import HARNESSES
+from .contract import EFFORTS, Adapter, Launch, Run, answer
+
+PROVIDER_ID = "atlas-local"
+KEY_ENV = HARNESSES["pi"].key_env
+PROFILE = "local-worker.sb"
+READ, WRITE = "read,grep,find,ls", "read,grep,find,ls,edit,write"
+THINKING = frozenset({"off", "minimal", "low", "medium", "high"})
+
+
+def narrow_effort(configured: str, requested: str) -> str:
+    """Strictly narrow a configured reasoning effort; never widen above it."""
+    if requested not in EFFORTS:
+        return configured
+    if requested == "none":
+        return "none"
+    if configured == "none":
+        return "none"
+    if configured.isdigit() and requested.isdigit():
+        return requested if int(requested) <= int(configured) else configured
+    if requested == "low" and configured in {"medium", "high", "xhigh", "max"}:
+        return "low"
+    if requested == "minimal" and configured in {"low", "medium", "high", "xhigh", "max"}:
+        return "minimal"
+    return configured
+
+
+def models_file(prov: dict, *, target_model: str | None = None,
+               max_output_tokens: int | None = None,
+               reasoning_effort_override: str | None = None) -> dict:
+    """Pi's model file for one configured local provider. It names the key's variable, never the key."""
+    models = []
+    for m in prov.get("models") or []:
+        max_tok = m.get("max_output_tokens", 8192)
+        applies = target_model is None or m.get("id") == target_model
+        if applies and max_output_tokens is not None:
+            max_tok = min(max_tok, max_output_tokens)
+        entry = {"id": m["id"], "name": f"{m['id']} (local, via Atlas)", "reasoning": bool(m.get("thinking_levels")),
+                 "input": ["text", "image"] if "vision" in (m.get("capabilities") or []) else ["text"],
+                 "contextWindow": m.get("context_window", 32768), "maxTokens": max_tok}
+        if m.get("thinking_levels"):
+            levels = dict(m["thinking_levels"])
+            if applies and reasoning_effort_override is not None and isinstance(levels.get("low"), str):
+                levels["low"] = narrow_effort(levels["low"], reasoning_effort_override)
+            entry["thinkingLevelMap"] = levels
+        if m.get("pi_compat"):
+            entry["compat"] = m["pi_compat"]
+        models.append(entry)
+    return {"providers": {PROVIDER_ID: {"name": "Atlas local model", "baseUrl": prov.get("endpoint") or "", "api": "openai-completions",
+                                           "apiKey": f"${KEY_ENV}", "models": models}}}
+
+
+def agent_dir_for(paths: AtlasPaths, prov: dict, *, job_dir: Path | None = None,
+                  target_model: str | None = None, max_output_tokens: int | None = None,
+                  reasoning_effort_override: str | None = None) -> Path:
+    """Atlas-owned Pi agent dir (state/pi-agent, or isolated job_dir/agent when narrowed per job)."""
+    src = paths.providers / "pi-agent" / "settings.json"
+    if not src.is_file():
+        fail(f"missing Pi agent template {src}", "provider_unavailable")
+    if max_output_tokens is not None or reasoning_effort_override is not None:
+        if job_dir is None:
+            fail("job_dir required for narrowed Pi model settings", "invalid")
+        dst = job_dir / "agent"
+        dst.mkdir(parents=True, exist_ok=True)
+        os.chmod(dst, 0o700)
+        models_doc = models_file(prov, target_model=target_model,
+                                max_output_tokens=max_output_tokens,
+                                reasoning_effort_override=reasoning_effort_override)
+    else:
+        dst = paths.state / "pi-agent"
+        dst.mkdir(parents=True, exist_ok=True)
+        os.chmod(dst, 0o700)
+        models_doc = models_file(prov)
+    for name, data in (("settings.json", src.read_bytes()), ("models.json", (json.dumps(models_doc, indent=2) + "\n").encode())):
+        cur = (dst / name).read_bytes() if (dst / name).is_file() and not is_link(dst / name) else None
+        if cur != data:
+            atomic_write(dst / name, data, 0o600)
+    return dst
+
+
+def regex_escape(s: str) -> str:
+    return re.sub(r"([.^$*+?()\[\]{}|\\])", r"\\\1", s)
+
+
+def install_folder(program: Path) -> Path:
+    """The folder with Pi's own code, which the worker must be able to read. For an npm install that is exactly Pi's
+    package folder, never the other packages beside it; Pi's own installer uses <prefix>/install next to <prefix>/bin."""
+    parts = program.parts
+    if "node_modules" in parts:
+        i = len(parts) - 1 - parts[::-1].index("node_modules")
+        n = i + (3 if parts[i + 1].startswith("@") else 2)
+        if n < len(parts):
+            return Path(*parts[:n])
+    return program.parent.parent / "install"
+
+
+def build(program_file: str, *, model, write, fs, job_dir: Path, cwd, paths: AtlasPaths,
+          agent_dir: Path, endpoint: str | None = None, child_path: str | None = None,
+          no_tools: bool = False, thinking: str = "low", mark: str | None = None, inside: Mapping | None = None,
+          context_dir: Path | None = None) -> list[str]:
+    """The sandbox around Pi, and Pi's own options; the prompt follows as the last argument."""
+    if thinking not in THINKING:
+        fail(f"invalid thinking level: {thinking}", "invalid")
+    work = Path(cwd) if write else job_dir / "work"
+    prof = (paths.sandbox / PROFILE).resolve()
+    if not prof.is_file():
+        fail(f"sandbox profile missing: {prof}", "isolation_unavailable")
+    ad = agent_dir.resolve()
+    node_runtime = Path.home() / ".local" / "share" / "pi-node"
+    path_node = Path(shutil.which("node", path=child_path) or "/usr/bin/node").resolve()
+    project_read = Path(cwd).resolve() if fs != "none" else work.resolve()
+    at = config.local_endpoint(endpoint)
+    llm = f"localhost:{at[1]}" if at else "localhost:1"          # the worker reaches its model server and nothing else
+    # the owner's protected paths become kernel rules too, whatever project they are nested in
+    guarded = [canonical(p) for p in config.protected_paths(paths)]
+    rules = prof.read_text(encoding="utf-8") + "".join(f'\n(deny file-read* file-read-data file-write* (subpath (param "GUARD{i}")))' for i in range(len(guarded)))
+    closed, read_only = ((inside or {}).get(k, ()) for k in ("closed", "read_only"))
+    rules += "".join(f'\n(deny file-read* file-read-data file-write* (subpath (param "CLOSED{i}")))' for i in range(len(closed)))
+    rules += "".join(f'\n(deny file-write* (subpath (param "READONLY{i}")))' for i in range(len(read_only)))
+    mark = mark or owned.new_mark("run")
+    rules += '\n(deny mach-lookup (global-name (param "MARK")))'          # no such service exists: it only names this run's processes
+    program = program_root(paths)
+    held = vsandbox.folders_between(work, [*guarded, *closed, *read_only, paths.root, program])       # renaming one would move a closed folder out of its rule
+    rules += "".join(f'\n(deny file-write-unlink (literal (param "HELD{i}")))' for i in range(len(held)))
+    guard_params = [x for i, g in enumerate(guarded) for x in ("-D", f"GUARD{i}={g}")]
+    guard_params += [x for name, folders in (("HELD", held), ("CLOSED", closed), ("READONLY", read_only)) for i, h in enumerate(folders) for x in ("-D", f"{name}{i}={h}")]
+    guard_params += ["-D", f"MARK={mark}"]
+    if context_dir is not None:
+        # Seatbelt last-match-wins: appended AFTER local-worker.sb's JOB_DIR allow rule.
+        rules += (
+            '\n(allow file-read* file-read-data (subpath (param "CONTEXT_DIR")))'
+            '\n(deny file-write* (subpath (param "CONTEXT_DIR")))'
+            '\n(deny process-exec* (subpath (param "CONTEXT_DIR")))'
+        )
+        guard_params += ["-D", f"CONTEXT_DIR={Path(context_dir).resolve()}"]
+    argv = [platforms.SANDBOX_EXEC, "-p", rules,
+            "-D", f"HOME={Path.home().resolve()}", "-D", f"WORK_DIR={work.resolve()}",
+            "-D", f"PROJECT_READ={project_read}", "-D", f"PI_BIN={Path(program_file).resolve()}",
+            "-D", f"PI_INSTALL={install_folder(Path(program_file).resolve())}", "-D", f"PI_NODE={node_runtime.resolve()}",
+            "-D", f"PATH_NODE={path_node}",
+            "-D", f"JOB_DIR={job_dir.resolve()}", "-D", f"AGENT_DIR={ad}",
+            "-D", f"AGENT_DIR_RE={regex_escape(str(ad))}", "-D", f"ATLAS_ROOT={paths.root.resolve()}",
+            "-D", f"ATLAS_SOURCE={program}", "-D", f"WORK_DIR_RE={regex_escape(str(work.resolve()))}", "-D", f"LLM={llm}", *guard_params,
+            program_file, "-p", "--mode", "json", "--no-session", "--offline", "--no-extensions", "--no-skills",
+            "--no-prompt-templates", "--no-themes", "--no-mcp", "--no-approve",
+            "--provider", PROVIDER_ID, "--model", model, "--thinking", thinking]
+    argv += ["--no-tools"] if (fs == "none" or no_tools) else ["--tools", WRITE if write else READ]
+    return [*argv, "--"]
+
+
+def parse(stdout: str, *, context_dir: Path | None = None, worker_cwd: Path | None = None) -> dict:
+    """`ended`: Pi said that the run is over. `damaged`: the newest assistant message could not be read."""
+    text, model, err, parsed, stop, last, ended, damaged = None, None, None, False, None, None, False, False
+    image_reads, context_reads, read_calls = set(), set(), {}
+    for line in stdout.split("\n"):
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            damaged = damaged or line.startswith('{"type":"message_end","message":{"role":"assistant"')
+            continue
+        if not isinstance(ev, dict):
+            continue
+        parsed, kind = True, ev.get("type")
+        if kind == "tool_execution_start" and ev.get("toolName") == "read":
+            tool_id, args = ev.get("toolCallId"), ev.get("args")
+            if (isinstance(tool_id, str) and isinstance(args, dict) and isinstance(args.get("path"), str)
+                    and 0 < len(args["path"]) <= 4096 and "\0" not in args["path"]):
+                read_calls[tool_id] = args["path"]
+        elif kind == "tool_execution_end" and ev.get("toolName") == "read" and ev.get("isError") is False:
+            tool_id, result = ev.get("toolCallId"), ev.get("result")
+            if isinstance(tool_id, str) and tool_id in read_calls:
+                raw_path = read_calls[tool_id]
+                if context_dir is not None:
+                    if rel := context_bundle.resolve_context_read(context_dir, raw_path, cwd=worker_cwd):
+                        context_reads.add(rel)
+                if (isinstance(result, dict) and isinstance(result.get("content"), list)
+                        and any(isinstance(c, dict) and c.get("type") == "image" and c.get("data")
+                                for c in result["content"])):
+                    image_reads.add(raw_path)
+        if kind in ("agent_end", "agent_settled"):
+            ended = not ev.get("willRetry")
+        elif kind in ("agent_start", "turn_start", "message_start"):
+            ended = False
+        msgs = [ev.get("message") or {}] if kind == "message_end" else (ev.get("messages") or []) if kind == "agent_end" else []
+        for m in msgs:
+            if not isinstance(m, dict) or m.get("role") != "assistant":
+                continue
+            model, damaged = m.get("responseModel") or m.get("model") or model, False
+            if m.get("stopReason") == "error":
+                err = str(m.get("errorMessage") or "provider error")
+            t = "".join(c.get("text", "") for c in m.get("content") or [] if isinstance(c, dict) and c.get("type") == "text")
+            stop, last = m.get("stopReason"), t
+            if t.strip():
+                text = t
+    return {"text": text, "observed_model": model, "stop": stop, "ended": ended, "damaged": damaged, "empty": not (last or "").strip(),
+            "model_verification": "reported by Pi (assistant message model/responseModel)" if model else None,
+            "error": err, "parsed": parsed, "image_reads": sorted(image_reads), "context_reads": sorted(context_reads)}
+
+
+class Pi(Adapter):
+    def launch(self, run: Run) -> Launch:
+        # `--append-system-prompt` also accepts a file path, so agent text never goes there: it stands before the task
+        folder = agent_dir_for(run.paths, dict(run.provider), job_dir=run.job_dir, target_model=run.model,
+                               max_output_tokens=run.max_output_tokens, reasoning_effort_override=run.effort)
+        argv = build(run.program, model=run.model, write=run.write, fs=run.filesystem, job_dir=run.job_dir, cwd=run.cwd, paths=run.paths,
+                     agent_dir=folder, endpoint=run.provider.get("endpoint"), child_path=run.env.get("PATH"), no_tools=run.no_tools,
+                     mark=run.mark, inside=run.closed_inside, context_dir=run.context_dir)
+        return Launch(argv, run.prompt(), stdin=False,
+                      env={"PI_CODING_AGENT_DIR": str(folder.resolve()), "PI_OFFLINE": "1", "PI_SKIP_VERSION_CHECK": "1", "PI_TELEMETRY": "0",
+                           "TMPDIR": str((run.job_dir / "tmp").resolve())})
+
+    def parse(self, stdout: str, *, context_dir: Path | None = None, cwd: Path | None = None) -> dict:
+        return parse(stdout, context_dir=context_dir, worker_cwd=cwd)
+
+    def unfinished(self, parsed: dict, still_open: bool) -> str | None:
+        """Pi reports the end of a run, so an open pipe afterwards proves nothing against the answer."""
+        if parsed.get("damaged"):
+            return "the worker's last message arrived damaged"
+        if parsed.get("stop") in ("toolUse", "aborted"):
+            return f"the worker stopped before its final answer (its last message ended with '{parsed['stop']}')"
+        if parsed.get("stop") == "length":
+            return "the final answer was cut off by the model's output limit"
+        if not parsed.get("ended"):
+            return "the worker's output stopped before it reported the end of the run"
+        return None
+
+
+ADAPTER = Pi()

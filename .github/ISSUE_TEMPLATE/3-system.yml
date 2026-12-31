@@ -1,0 +1,41 @@
+name: "Windows, Linux or macOS compatibility"
+description: "Something behaves differently on your system"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This page is public.** Do not post keys, tokens, credential files, private project content, unread logs, or paths with your name.
+        `atlas setup --plan --report report.json` writes a report without them. Read it before you paste it.
+        Security problems: see SECURITY.md instead.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      placeholder: "the output of: atlas version"
+    validations: {required: true}
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options:
+        - "Windows"
+        - "macOS"
+        - "Linux"
+    validations: {required: true}
+  - type: input
+    id: detail
+    attributes:
+      label: System version, processor and file system
+      placeholder: "Windows 11 24H2, x64, NTFS"
+    validations: {required: true}
+  - type: textarea
+    id: got
+    attributes:
+      label: What works, what does not
+    validations: {required: true}
+  - type: textarea
+    id: report
+    attributes:
+      label: Report
+      description: "The content of `atlas setup --verify --report report.json`, or what `atlas doctor` says. Read it first."
+      render: json

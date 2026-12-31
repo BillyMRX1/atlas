@@ -9,7 +9,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from atlas_core import api, changes, cli, config, policy, projects, resolver, runner, vsandbox
+from atlas_core import api, changes, cli, config, policy, projects, resolver, vsandbox
+from atlas_core.workers import pi
 from test_runner import code_of, env, make_agent, set_yaml  # noqa: F401  (fixture)
 
 LOCAL = {"mode": "local_only"}
@@ -189,7 +190,7 @@ def test_pi_worker_cannot_write_tool_settings(env, tmp_path):
     """The shipped sandbox rules, applied to a plain shell."""
     job, agent_dir = tmp_path / "job", tmp_path / "agentdir"
     job.mkdir(); agent_dir.mkdir()
-    argv, _ = runner._build_pi("/bin/sh", model="m", write=True, fs="workspace_write", instructions="", job_dir=job, cwd=env.proj, paths=env.paths,
+    argv = pi.build("/bin/sh", model="m", write=True, fs="workspace_write", job_dir=job, cwd=env.proj, paths=env.paths,
                                agent_dir=agent_dir, endpoint="http://127.0.0.1:9/v1", child_path="/usr/bin:/bin")
     box = argv[:argv.index("/bin/sh")]
     write = lambda rel: subprocess.run([*box, "/bin/sh", "-c", f"mkdir -p \"$(dirname '{rel}')\" && echo x > '{rel}'"], cwd=env.proj, capture_output=True, timeout=20).returncode
@@ -309,10 +310,10 @@ def test_pi_worker_cannot_move_the_program_and_may_use_a_worktree(env, tmp_path,
     for d in (prog, tree_, tmp_path / "job", tmp_path / "ad"):
         d.mkdir(parents=True)
     (prog / "x.py").write_text("guard")
-    monkeypatch.setattr(runner, "program_root", lambda _p: policy.canonical(prog))
+    monkeypatch.setattr(pi, "program_root", lambda _p: policy.canonical(prog))
 
     def sh(cwd, script):
-        argv, _ = runner._build_pi("/bin/sh", model="m", write=True, fs="workspace_write", instructions="", job_dir=tmp_path / "job", cwd=cwd, paths=env.paths,
+        argv = pi.build("/bin/sh", model="m", write=True, fs="workspace_write", job_dir=tmp_path / "job", cwd=cwd, paths=env.paths,
                                    agent_dir=tmp_path / "ad", endpoint="http://127.0.0.1:9/v1", child_path="/usr/bin:/bin")
         return subprocess.run([*argv[:argv.index("/bin/sh")], "/bin/sh", "-c", script], cwd=cwd, capture_output=True, text=True, timeout=20)
     sh(env.proj, "mv tools t2; echo bad > t2/atlas/x.py; echo bad > tools/atlas/x.py")

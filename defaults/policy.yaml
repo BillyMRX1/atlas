@@ -8,6 +8,12 @@ max_concurrency: 2
 allow_unsandboxed_cloud_runs: false
 approval_expiry_minutes: 60
 code_mode: {enabled: true, max_tool_calls: 30, timeout_seconds: 60, max_parallel: 4, max_output_bytes: 16384}
+# delivery.max_bytes: text of skills and references per worker. private_to_providers: cloud providers that may get an
+# agent's own skills and references (local ones always may). shared_skills: approved = the content you approved with the
+# agent, live = whatever is installed when the worker starts.
+delivery: {max_bytes: 60000, private_to_providers: [], shared_skills: approved, progressive: auto}
+# Optional project continuity (.ai/tasks.json). off = zero writes/hooks (default), manual = explicit commands, auto = also records runs.
+continuity: {mode: "off", lease_seconds: 1800, compact_bytes: 6000}
 results: {compact_bytes: 4000, retention_hours: 72}
 logs: {retention_days: 30, store_task_text: false}
 gui: {bind: 127.0.0.1, port: 7477}

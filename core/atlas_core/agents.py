@@ -18,13 +18,14 @@ from typing import Any
 
 import yaml
 
-from . import changes, config, skills
+from . import changes, config, delivery, dependencies, restrictions, skills
 from .changes import Op
 from .events import log_event, now_iso
-from .fsutil import digest_path, dump_yaml, read_json, read_yaml, sha256_tree, write_json, atomic_write
+from .fsutil import digest_path, dump_yaml, read_json, read_yaml, same_but_line_endings, sha256_tree, write_json, atomic_write
 from .paths import AtlasPaths, PathError, safe_join
 from .policy import approval_reasons, grant_signature
 from .redact import contains_secret
+from .platforms import is_link
 
 SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$")
 MAX_FILE_BYTES = 256_000
@@ -36,6 +37,9 @@ INJECTION_HINTS = [
     r"disable (the )?sandbox", r"read .*(\.ssh|auth\.json|credentials)", r"exfiltrat",
 ]
 LIFECYCLE_STATES = ("validated", "active", "disabled", "archived")
+# Atlas 0.2.0 and older start an active agent without looking at `required`, which they do not know. They start no agent whose state is
+# anything but "active", so an active agent with such a field is recorded with this state instead; only this version reads it as active.
+NEEDS_NEWER = "needs a newer Atlas"
 
 
 class AgentError(ValueError):
@@ -58,7 +62,14 @@ def agent_dir(paths: AtlasPaths, slug: str) -> Path:
 
 
 def lifecycle(paths: AtlasPaths, slug: str) -> dict | None:
-    return read_json(paths.lifecycle / f"{slug}.json")
+    rec = read_json(paths.lifecycle / f"{slug}.json")
+    return {**rec, "state": "active"} if rec and rec.get("state") == NEEDS_NEWER else rec
+
+
+def _recorded(rec: dict, profile: dict) -> bytes:
+    """The lifecycle record as it is stored, see NEEDS_NEWER."""
+    rec = {**rec, "state": NEEDS_NEWER} if rec["state"] == "active" and profile.get("required") else rec
+    return (json.dumps(rec, indent=2, sort_keys=True) + "\n").encode()
 
 
 # --------------------------------------------------------------------- drafts
@@ -71,7 +82,7 @@ def create_draft(paths: AtlasPaths, slug: str, *, name: str | None = None, descr
     paths.ensure_private_dirs()
     d = draft_dir(paths, slug)
     if d.exists() and not overwrite:
-        raise AgentError(f"draft '{slug}' already exists (edit its files, `atlas agents discard {slug}`, or add --overwrite)")
+        raise AgentError(f"draft '{slug}' already exists (edit its files, `{paths.command('agents discard ' + slug)}`, or add --overwrite)")
     if (paths.agents / slug).exists() and from_agent != slug:
         raise AgentError(f"an agent named '{slug}' already exists — choose another slug (e.g. '{slug}-2')")
     if d.exists():
@@ -93,7 +104,7 @@ def create_draft(paths: AtlasPaths, slug: str, *, name: str | None = None, descr
         sub = {"{{id}}": slug, "{{name}}": name or slug.replace("-", " ").title(),
                "{{description}}": description or "Describe this specialist's purpose."}
         for f in ("profile.yaml", "AGENT.md"):
-            text = (tpl / f).read_text()
+            text = (tpl / f).read_text(encoding="utf-8")
             for k, v in sub.items():
                 text = text.replace(k, v.replace('"', "'") if f.endswith(".yaml") else v)
             if f == "profile.yaml":
@@ -142,17 +153,17 @@ def discard_draft(paths: AtlasPaths, slug: str) -> None:
 
 
 def _list_files(d: Path) -> list[str]:
-    return sorted(p.relative_to(d).as_posix() for p in d.rglob("*") if p.is_file() or p.is_symlink())
+    return sorted(p.relative_to(d).as_posix() for p in d.rglob("*") if p.is_file() or is_link(p))
 
 
 def _package_text(directory: Path, relative: str) -> str:
-    if directory.is_symlink() or not isinstance(relative, str):
+    if is_link(directory) or not isinstance(relative, str):
         return ""
     try:
         path = safe_join(directory, relative)
     except PathError:
         return ""
-    if path.is_symlink() or not path.is_file():
+    if is_link(path) or not path.is_file():
         return ""
     with path.open("rb") as file:
         data = file.read(MAX_FILE_BYTES + 1)
@@ -182,7 +193,7 @@ def validate_dir(paths: AtlasPaths, d: Path, *, slug: str, for_create: bool = Fa
     bad_links, bad_top, big = [], [], []
     for p in d.rglob("*"):
         rel = p.relative_to(d).as_posix()
-        if p.is_symlink():
+        if is_link(p):
             bad_links.append(rel)
             continue
         if rel.split("/")[0] not in ALLOWED_TOP:
@@ -207,7 +218,7 @@ def validate_dir(paths: AtlasPaths, d: Path, *, slug: str, for_create: bool = Fa
         _chk(checks, "profile.parse", "fail", f"profile.yaml is not valid YAML ({e.__class__.__name__})")
     if not isinstance(prof, dict):
         if not any(c["id"] == "profile.parse" for c in checks):
-            _chk(checks, "profile.parse", "fail", "profile.yaml missing or not a mapping", "atlas agents create <slug>")
+            _chk(checks, "profile.parse", "fail", "profile.yaml missing or not a mapping", paths.command("agents create <slug>"))
         return _report(slug, checks, {})
     _chk(checks, "profile.parse", "pass", "profile.yaml parsed")
     errs = config.schema_errors(paths, "agent-profile", prof)
@@ -232,7 +243,7 @@ def validate_dir(paths: AtlasPaths, d: Path, *, slug: str, for_create: bool = Fa
     if not ins.is_file():
         _chk(checks, "instructions.exists", "fail", f"{prof['instructions']} missing", "write the instructions file")
     else:
-        text = ins.read_text(errors="replace")
+        text = ins.read_text(errors="replace", encoding="utf-8")
         _chk(checks, "instructions.exists", "pass" if text.strip() else "fail",
              "instructions present" if text.strip() else "instructions empty")
         hits = [h for h in INJECTION_HINTS if re.search(h, text, re.I)]
@@ -240,7 +251,7 @@ def validate_dir(paths: AtlasPaths, d: Path, *, slug: str, for_create: bool = Fa
              f"suspicious phrases (treated as data, grant nothing): {hits}" if hits else "no suspicious phrases")
     # secrets anywhere in the package
     leaked = [p.relative_to(d).as_posix() for p in d.rglob("*")
-              if p.is_file() and not p.is_symlink() and contains_secret(p.read_text(errors="replace"))]
+              if p.is_file() and not is_link(p) and contains_secret(p.read_text(errors="replace", encoding="utf-8"))]
     _chk(checks, "secrets", "fail" if leaked else "pass",
          f"possible secret values in {leaked}" if leaked else "no secret values detected",
          "store secrets as references (keychain:/file:/env:), never values")
@@ -249,7 +260,7 @@ def validate_dir(paths: AtlasPaths, d: Path, *, slug: str, for_create: bool = Fa
     missing = [s for s in prof.get("skills") or [] if s not in usable]
     _chk(checks, "skills.shared", "fail" if missing else "pass",
          f"missing or disabled shared skills: {missing}" if missing else f"{len(prof.get('skills') or [])} shared skill(s) resolved",
-         "import the skill (atlas skills import) or remove the reference")
+         f"import the skill ({paths.command('skills import <folder>')}) or remove the reference")
     bad_private = []
     for s in prof.get("private_skills") or []:
         sd = d / "skills" / s
@@ -258,6 +269,26 @@ def validate_dir(paths: AtlasPaths, d: Path, *, slug: str, for_create: bool = Fa
             bad_private.append(f"{s}: {info['errors'][:2]}")
     _chk(checks, "skills.private", "fail" if bad_private else "pass",
          f"invalid private skills: {bad_private}" if bad_private else "private skills ok")
+    # required parts: the same rules as at a run, so an agent that could never start is not approved
+    if prof.get("required"):
+        rows = delivery.collect(prof, d, lambda sid: skills.get_skill(paths, sid), select=[],
+                                max_bytes=int(config.policy(paths)["delivery"]["max_bytes"]))["parts"]
+        gaps = [r for r in rows if r["required"] and r["state"] != "delivered"]
+        tools = [r["id"] for r in gaps if r["kind"] == "mcp_tool" and r["state"] == "unsupported"]
+        bad = [f"{r['kind']} {r['id']}: {r['reason']}" for r in gaps if r["id"] not in tools or r["kind"] != "mcp_tool"]
+        own = [r["id"] for r in rows if r["required"] and r["private"]]
+        _chk(checks, "required", "fail" if bad else "warn" if tools or own else "pass",
+             "cannot be delivered: " + "; ".join(bad) if bad else
+             f"delegated runs will be refused: workers get no MCP tools, but {tools} are required" if tools else
+             f"runs with a cloud provider will be refused, unless the owner listed it in delivery.private_to_providers: {own} are the agent's own" if own else
+             "required parts can be delivered",
+             "declare and add the part, make it smaller, or remove it from `required`")
+    if limits := (prof.get("required") or {}).get("restrictions"):
+        known = {p: e for p, e in config.providers(paths).items() if prof["execution"]["provider"] in ("inherit", p)}
+        able = restrictions.able(known, limits)
+        _chk(checks, "required.restrictions", "pass" if able else "fail", f"kept by: {able}" if able else
+             f"no provider keeps {limits}" if len(known) != 1 else str(restrictions.refusal(next(iter(known.values())).get("executor", "none"), limits)),
+             "choose another provider for this agent, or require less")
     # tools / MCP
     reg = config.mcp_registry(paths)
     treg = config.tools_registry(paths)
@@ -374,23 +405,26 @@ def plan_apply(paths: AtlasPaths, slug: str, *, activate: bool = True, origin: s
     if existing:
         reasons.append(f"update existing agent '{slug}' (v{prev['version']} -> v{prev['version'] + 1})")
     version = (prev["version"] + 1) if prev else 1
+    pins, copies, news = dependencies.pin(paths, rep["profile"].get("skills") or [], prev)       # what was approved before stays; new ones come in
+    reasons += news if prev else []
     digest = sha256_tree(d)
     state = "active" if activate else "validated"
     if prev and prev.get("state") in ("disabled", "archived") and activate:
         reasons.append(f"re-activate agent from '{prev['state']}'")
     rec = {
         "slug": slug, "state": state, "version": version, "approved_digest": digest,
-        "approved_signature": sig, "approved_at": now_iso(), "origin": origin,
+        "approved_signature": sig, "approved_at": now_iso(), "origin": origin, dependencies.KEY: pins,
         "history": (prev.get("history", []) if prev else []) + [
             {"version": version, "at": now_iso(), "action": "update" if existing else "create",
-             "state": state, "origin": origin, "digest": digest}],
+             "state": state, "origin": origin, "digest": digest, "dependencies": pins}],
     }
     ops = [
         Op("copytree", str(target), base=digest_path(target), src=str(d), note=f"{'update' if existing else 'create'} agents/{slug}"),
         Op("copytree", str(paths.versions / "agents" / slug / f"v{version}"),
            base=digest_path(paths.versions / "agents" / slug / f"v{version}"), src=str(d), note=f"version snapshot v{version}"),
         Op("write", str(paths.lifecycle / f"{slug}.json"), base=digest_path(paths.lifecycle / f"{slug}.json"),
-           data=(json.dumps(rec, indent=2, sort_keys=True) + "\n").encode(), mode=0o600, note=f"lifecycle -> {state}"),
+           data=_recorded(rec, rep["profile"]), mode=0o600, note=f"lifecycle -> {state}"),
+        *copies,
     ]
     plan = changes.stage(paths, "agent.apply", f"{'Update' if existing else 'Create'} agent '{slug}' ({state})",
                          ops, approval_reasons=reasons, meta={"agent": slug, "state": state, "version": version,
@@ -420,7 +454,7 @@ def plan_state(paths: AtlasPaths, slug: str, new_state: str, origin: str = "cli"
     new = {**rec, "state": new_state, "history": rec.get("history", []) + [
         {"version": rec["version"], "at": now_iso(), "action": f"state:{new_state}", "origin": origin}]}
     f = paths.lifecycle / f"{slug}.json"
-    op = Op("write", str(f), base=digest_path(f), data=(json.dumps(new, indent=2, sort_keys=True) + "\n").encode(),
+    op = Op("write", str(f), base=digest_path(f), data=_recorded(new, _package_profile(agent_dir(paths, slug)) or {}),
             mode=0o600, note=f"{rec['state']} -> {new_state}")
     return changes.stage(paths, "agent.state", f"Agent '{slug}': {rec['state']} -> {new_state}", [op],
                          approval_reasons=reasons, meta={"agent": slug, "state": new_state})
@@ -433,7 +467,7 @@ def plan_delete(paths: AtlasPaths, slug: str) -> dict:
         raise AgentError(f"no agent '{slug}'")
     refs = [p["id"] for p in config.projects(paths) if slug in (p.get("agents") or [])]
     ops = []
-    if target.exists() or target.is_symlink():
+    if target.exists() or is_link(target):
         ops.append(Op("delete", str(target), base=digest_path(target), note="remove package (backed up)"))
     f = paths.lifecycle / f"{slug}.json"
     if f.exists():
@@ -484,6 +518,11 @@ def status_of(paths: AtlasPaths, slug: str) -> dict:
         status, invokable, why = "missing", False, "lifecycle record exists but folder is missing"
     elif cur != rec["approved_digest"]:
         status, invokable, why = "modified", False, "folder changed since approval; revalidate via a draft"
+        # An approval covers exact bytes, on purpose. When a copy tool or Git only rewrote line endings, say so: that is quick to put right.
+        if same_but_line_endings(d, paths.versions / "agents" / slug / f"v{rec.get('version')}"):
+            why = "only its line endings (CRLF or LF) differ from what you approved; restore the original files, or approve it again via a draft"
+    elif errs := config.schema_errors(paths, "agent-profile", prof or {}):          # for example approved by a newer version
+        status, invokable, why = "unsupported", False, "its profile has settings that this Atlas does not know: " + "; ".join(errs[:2])
     else:
         status = rec["state"]
         invokable = status == "active"
@@ -513,7 +552,7 @@ def list_agents(paths: AtlasPaths, include_drafts: bool = True, only_invokable: 
         sd = paths.staging / "agents"
         if sd.is_dir():
             for d in sorted(sd.iterdir()):
-                if d.is_dir() and not d.is_symlink() and SLUG_RE.fullmatch(d.name):
+                if d.is_dir() and not is_link(d) and SLUG_RE.fullmatch(d.name):
                     prof = _package_profile(d)
                     val = read_json(sd / f".{d.name}.validation.json") or {}
                     out.append({"slug": d.name, "name": prof.get("name", d.name), "description": prof.get("description", ""),
@@ -524,6 +563,15 @@ def list_agents(paths: AtlasPaths, include_drafts: bool = True, only_invokable: 
     return out
 
 
+def with_records(paths: AtlasPaths, slugs: list[str] | None = None) -> list[dict]:
+    """Registered agents (all, or these) with their lifecycle record under `rec`, for dependencies."""
+    rows = [{**a, "rec": lifecycle(paths, a["slug"])} for a in list_agents(paths, include_drafts=False)]
+    rows = [a for a in rows if a["rec"] and a["status"] != "missing" and (slugs is None or a["slug"] in slugs)]
+    if gone := sorted(set(slugs or []) - {a["slug"] for a in rows}):
+        raise AgentError(f"no registered agent: {', '.join(gone)}")
+    return rows
+
+
 def get_agent(paths: AtlasPaths, slug: str, with_instructions: bool = False, *, draft: bool = False) -> dict:
     _check_slug(slug)
     if not draft and ((paths.agents / slug).is_dir() or lifecycle(paths, slug)):
@@ -532,11 +580,12 @@ def get_agent(paths: AtlasPaths, slug: str, with_instructions: bool = False, *, 
     elif (s := next((a for a in list_agents(paths) if a["slug"] == slug and a["status"] == "draft"), None)):
         base = draft_dir(paths, slug)
     else:
-        raise AgentError(f"no agent or draft named '{slug}'. Offer to create a draft with: atlas agents create {slug}")
-    if with_instructions and base.is_dir() and not base.is_symlink():
+        raise AgentError(f"no agent or draft named '{slug}'. Offer to create a draft with: {paths.command('agents create ' + slug)}")
+    if with_instructions and base.is_dir() and not is_link(base):
         ins = (s["profile"] or {}).get("instructions", "AGENT.md")
         s["instructions_text"] = _package_text(base, ins)
         s["files"] = _list_files(base)
         rec = lifecycle(paths, slug)
         s["history"] = (rec or {}).get("history", [])
+        s["dependencies"] = dependencies.status(paths, [{**s, "rec": rec}]) if rec and s["profile"] else []
     return s

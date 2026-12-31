@@ -12,6 +12,11 @@ instructions: AGENT.md
 skills: []            # shared skill ids from skills/global (referenced, never copied)
 private_skills: []    # optional agent-local skills under ./skills/<id>/SKILL.md
 requirements: []      # e.g. vision, tool_calling, long_context, structured_output
+# required:            # without these no worker starts; everything else that is missing is only reported
+#   skills: []         # ids from the two lists above
+#   references: []     # file.md, or skill-id/references/file.md
+#   mcp_tools: []      # workers get none, so this limits the agent to `load`
+#   restrictions: []   # read_project_only, write_project_only, no_shell, no_network, no_mcp
 execution:
   provider: inherit   # inherit the calling harness; no global default model exists
   model: inherit

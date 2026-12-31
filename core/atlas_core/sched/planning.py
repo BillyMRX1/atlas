@@ -3,16 +3,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .. import job_states
 from .triggers import Due
 
 ON_TIME = 120
 MAX_RETRY_DELAY = 21600  # 6 hours; a retry is never scheduled later than this
-_GOOD = {"succeeded", "completed_unverified"}
 
 NEVER_RETRY = frozenset({"auth", "model_unavailable", "model_mismatch", "configuration_changed",
                          "workspace_unauthorized", "agent_scope_denied", "not_invokable",
                          "worker_policy_denied", "delegation_unauthorized", "isolation_unavailable",
-                         "depth_exceeded", "approval_required", "invalid", "check_failed_setup", "cancelled"})
+                         "depth_exceeded", "approval_required", "invalid", "check_failed_setup", "cancelled", "input_refused"})
 
 NOT_STARTED = {"concurrency_limit": "waiting_resources", "resource_held": "waiting_resources",
                "resource_busy": "waiting_resources", "project_busy": "waiting_resources",
@@ -139,7 +139,7 @@ def step_order(work: list[dict], outcomes: dict[str, str]) -> tuple[dict | None,
         if step["id"] in known:
             continue
         needs = step.get("needs") or ([work[i - 1]["id"]] if i else [])
-        if any(known.get(n, "missing") not in _GOOD for n in needs):      # steps only need earlier ones, so each is decided
+        if any(known.get(n, "missing") not in job_states.STEP_DONE for n in needs):      # steps only need earlier ones, so each is decided
             known[step["id"]] = "skipped"
             skipped.append(step["id"])
             continue

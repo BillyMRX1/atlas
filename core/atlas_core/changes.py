@@ -22,17 +22,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import config
+from . import config, platforms
 from .events import log_event, now_iso
 from .fsutil import atomic_write, digest_path, file_lock, read_json, write_json
 from .paths import AtlasPaths, is_within
 from .redact import redact, redact_lines, visible
+from .errors import Refused
+from .platforms import is_link, read_link
 
 OWNER_CHANNELS = {"cli-tty", "gui"}
 ALL_CHANNELS = OWNER_CHANNELS | {"cli", "mcp", "test"}
 
 
-class ChangeError(RuntimeError):
+class ChangeError(Refused):
     code = "change_error"
 
 
@@ -61,6 +63,7 @@ class Op:
     mode: int = 0o644
     target: str | None = None   # symlink target
     src: str | None = None      # copytree source
+    compare: str | None = None  # copytree: folder to show the difference to, if not the target itself
     argv: list[str] | None = None  # exec (native harness CLI); never a shell
     affects: list[str] | None = None
     note: str = ""
@@ -84,7 +87,7 @@ def _op_digest(o: Op) -> dict:
     d: dict[str, Any] = {"op": o.op, "path": o.path, "base": o.base, "mode": o.mode}
     if o.data is not None:
         d["data_sha256"] = hashlib.sha256(o.data).hexdigest()
-    for k in ("target", "src", "argv", "affects"):
+    for k in ("target", "src", "compare", "argv", "affects"):
         v = getattr(o, k)
         if v is not None:
             d[k] = v
@@ -190,12 +193,12 @@ def _as_text(b: bytes) -> str:
 
 
 def _tree(p: Path) -> list[str]:
-    return sorted(x.relative_to(p).as_posix() for x in p.rglob("*") if x.is_symlink() or x.is_file()) if p.is_dir() and not p.is_symlink() else []
+    return sorted(x.relative_to(p).as_posix() for x in p.rglob("*") if is_link(x) or x.is_file()) if p.is_dir() and not is_link(p) else []
 
 
 def _read_text_or_none(p: Path) -> str | None:
-    if p.is_symlink():
-        return f"<symlink -> {os.readlink(p)}>\n"
+    if is_link(p):
+        return f"<symlink -> {read_link(p)}>\n"
     if p.is_file():
         return _as_text(p.read_bytes())
     if p.is_dir():
@@ -227,15 +230,15 @@ def preview(paths: AtlasPaths, change_id: str, max_lines: int | None = 400) -> d
             after = f"<symlink -> {o['target']}>\n"
         elif o["op"] == "copytree":
             src = Path(o["src"])
-            files = _tree(src)
+            files, old = _tree(src), Path(o.get("compare") or p)
             after = "<directory>\n" + "".join(f"  {f}\n" for f in files)
-            for f in sorted({*files, *_tree(p)}):
+            for f in sorted({*files, *_tree(old)}):
                 new = src / f
-                if f in files and not new.is_symlink() and os.access(new, os.X_OK):
+                if f in files and not is_link(new) and os.access(new, os.X_OK):
                     lines.append(f"# executable file: {p / f}\n")
                 if f not in files:
                     lines.append(f"# removed file: {p / f}\n")
-                diff(_read_text_or_none(p / f) or "", (_read_text_or_none(new) or "") if f in files else "", p / f)
+                diff(_read_text_or_none(old / f) or "", (_read_text_or_none(new) or "") if f in files else "", p / f)
         elif o["op"] == "mkdir":
             after = "<directory>\n"
         elif o["op"] == "exec":
@@ -260,9 +263,9 @@ def _backup(paths: AtlasPaths, plan: dict) -> Path:
         targets += o.get("affects") or []
     for i, t in enumerate(dict.fromkeys(targets)):
         p = Path(t)
-        entry = {"path": t, "existed": p.exists() or p.is_symlink(), "digest": digest_path(p), "mode": _mode(p)}
-        if p.is_symlink():
-            entry["symlink"] = os.readlink(p)
+        entry = {"path": t, "existed": p.exists() or is_link(p), "digest": digest_path(p), "mode": _mode(p)}
+        if is_link(p):
+            entry["symlink"] = read_link(p)
         elif p.is_dir():
             shutil.copytree(p, bdir / "files" / str(i), symlinks=True)
             entry["stored"] = str(i)
@@ -280,7 +283,7 @@ def _backup(paths: AtlasPaths, plan: dict) -> Path:
 
 
 def _remove(p: Path) -> None:
-    if p.is_symlink() or p.is_file():
+    if is_link(p) or p.is_file():
         p.unlink()
     elif p.is_dir():
         shutil.rmtree(p)
@@ -288,7 +291,7 @@ def _remove(p: Path) -> None:
 
 def _run_exec(o: dict) -> None:
     proc = subprocess.run(o["argv"], stdin=subprocess.DEVNULL, capture_output=True,
-                          text=True, timeout=60, shell=False)
+                          text=True, timeout=60, shell=False, encoding="utf-8")
     if proc.returncode != 0:
         raise ChangeError(f"{o['argv'][0]} exited {proc.returncode}: {redact(proc.stderr.strip())[-400:]}")
 
@@ -327,12 +330,12 @@ def _fingerprint(path: Path) -> tuple[str | None, int | None]:
 
 def _replace_target(target: Path, replacement: Path | None, saved: Path) -> None:
     """Use same-directory renames. Retain a displaced directory for restart recovery."""
-    if target.is_dir() and not target.is_symlink():
+    if target.is_dir() and not is_link(target):
         os.replace(target, saved)
-    elif replacement is None:
+    elif replacement is None or (platforms.WINDOWS and is_link(target)):       # Windows does not rename over a junction
         target.unlink(missing_ok=True)
     if replacement is not None:
-        os.replace(replacement, target)
+        platforms.replace(replacement, target)
 
 
 def _prepare_target(op: dict, payloads: Path, scratch: Path, *, rollback: bool) -> Path | None:
@@ -347,7 +350,7 @@ def _prepare_target(op: dict, payloads: Path, scratch: Path, *, rollback: bool) 
             raise StaleChange("staged payload changed")
         atomic_write(new, contents, op["mode"])
     elif kind == "symlink":
-        new.symlink_to(op["target"])
+        platforms.make_link(new, op["target"])
     elif kind == "copytree":
         shutil.copytree(op["src"], new, symlinks=rollback)
         if digest_path(new) != op["src_digest"]:
@@ -369,7 +372,7 @@ def _restore_entry(entry: dict, bdir: Path, scratch: Path, current: tuple) -> No
     new = scratch / "restore"
     _remove(new)
     if "symlink" in entry:
-        new.symlink_to(entry["symlink"])
+        platforms.make_link(new, entry["symlink"])
     elif entry.get("type") == "file":
         atomic_write(new, (bdir / "files" / entry["stored"]).read_bytes(), entry["mode"])
     elif entry.get("type") == "dir":
@@ -487,7 +490,7 @@ def _apply_steps(paths: AtlasPaths, plan: dict, journal: dict, expected: dict, m
             _persist_journal(paths, journal)
             scratch = _scratch(p, journal)
             replacement = _prepare_target(op, payloads, scratch, rollback=plan["kind"] == "rollback")
-            if op["op"] == "mkdir" and p.is_dir() and not p.is_symlink():
+            if op["op"] == "mkdir" and p.is_dir() and not is_link(p):
                 continue
             scratch.mkdir(mode=0o700, exist_ok=True)
             after, mode = _fingerprint(replacement) if replacement is not None else (None, None)
@@ -516,7 +519,7 @@ def apply(paths: AtlasPaths, change_id: str, *, channel: str, reviewed_id: str |
         raise Forbidden("a delegated worker cannot act as the owner")
     with file_lock(paths.state / "apply.lock"):
         if _journal_path(paths).exists():
-            raise RecoveryRequired("run atlas changes recover before applying another change")
+            raise RecoveryRequired(f"run {paths.command('changes recover')} before applying another change")
         plan = load(paths, change_id)
         if plan["status"] != "pending":
             raise ChangeError(f"change {change_id} is {plan['status']}")
@@ -531,7 +534,7 @@ def apply(paths: AtlasPaths, change_id: str, *, channel: str, reviewed_id: str |
         if plan["approval_reasons"] and channel not in OWNER_CHANNELS:
             raise ApprovalRequired(
                 "owner approval required (" + "; ".join(plan["approval_reasons"]) +
-                f"). Review and apply in a terminal: atlas changes apply {change_id}  — or in the GUI.")
+                f"). Review and apply in a terminal: {paths.command('changes apply ' + change_id)}  — or in the GUI.")
         extra = [Path(r) for r in plan.get("extra_roots", [])]
         d = paths.changes / change_id
         # re-validate targets and staleness against the reviewed digests
@@ -600,7 +603,7 @@ def _post_apply(paths: AtlasPaths, plan: dict) -> None:
             p = p["path"]
         t = Path(p).resolve()
         if is_within(t, paths.staging.resolve()) and t != paths.staging.resolve():
-            _remove(t) if (t.exists() or t.is_symlink()) else None
+            _remove(t) if (t.exists() or is_link(t)) else None
 
 
 def discard(paths: AtlasPaths, change_id: str) -> None:
@@ -634,7 +637,7 @@ def plan_restore(paths: AtlasPaths, backup_id: str) -> dict:
     if not man:
         raise ChangeError(f"unknown backup {backup_id}")
     if "after" not in man:
-        raise RecoveryRequired("backup has no committed change; use atlas changes recover for an interrupted apply")
+        raise RecoveryRequired(f"backup has no committed change; use {paths.command('changes recover')} for an interrupted apply")
     after = man.get("after", {})
     after_modes = man.get("after_modes", {})
     ops: list[Op] = []
@@ -648,7 +651,7 @@ def plan_restore(paths: AtlasPaths, backup_id: str) -> dict:
             conflicts.append(e["path"])
             continue
         if not e["existed"]:
-            if p.exists() or p.is_symlink():
+            if p.exists() or is_link(p):
                 ops.append(Op("delete", str(p), base=cur, note="created by change; remove"))
         elif "symlink" in e:
             ops.append(Op("symlink", str(p), base=cur, target=e["symlink"], note="restore symlink"))

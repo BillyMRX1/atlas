@@ -9,6 +9,7 @@ import yaml
 from .fsutil import read_yaml, sha256_tree
 from .paths import AtlasPaths
 from .redact import contains_secret
+from .platforms import is_link
 
 NAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$")
 
@@ -37,12 +38,12 @@ def check_skill_dir(d: Path, expected_name: str | None = None) -> dict:
     warnings: list[str] = []
     skill_md = d / "SKILL.md"
     fm: dict = {}
-    if d.is_symlink():
+    if is_link(d):
         warnings.append("skill directory is a symlink")
     if not skill_md.is_file():
         errors.append("SKILL.md missing")
     else:
-        text = skill_md.read_text(errors="replace")
+        text = skill_md.read_text(errors="replace", encoding="utf-8")
         fm_, _body, err = parse_frontmatter(text)
         if err:
             errors.append(err)
@@ -63,7 +64,7 @@ def check_skill_dir(d: Path, expected_name: str | None = None) -> dict:
         if len(text) > 200_000:
             warnings.append("SKILL.md is very large; prefer progressive references/")
     for p in d.rglob("*") if d.is_dir() else []:
-        if p.is_symlink():
+        if is_link(p):
             errors.append(f"symlink inside skill not allowed: {p.relative_to(d)}")
     return {"name": fm.get("name") or d.name, "description": fm.get("description", ""),
             "errors": errors, "warnings": warnings, "valid": not errors}
@@ -108,7 +109,7 @@ def get_skill(paths: AtlasPaths, skill_id: str, full: bool = False) -> dict | No
     for s in list_skills(paths):
         if s["id"] == skill_id:
             if full:
-                s["content"] = (Path(s["path"]) / "SKILL.md").read_text(errors="replace")
+                s["content"] = (Path(s["path"]) / "SKILL.md").read_text(errors="replace", encoding="utf-8")
                 s["files"] = sorted(p.relative_to(s["path"]).as_posix() for p in Path(s["path"]).rglob("*") if p.is_file())
             return s
     return None

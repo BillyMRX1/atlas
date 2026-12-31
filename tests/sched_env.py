@@ -40,7 +40,7 @@ class Room:
 
 @pytest.fixture
 def sched(env, tmp_path):  # noqa: F811
-    from atlas_core import runner
+    from atlas_core import owned, runner
     from atlas_core.sched import daemon, host
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Health)
     srv.answer = 200
@@ -75,7 +75,7 @@ def sched(env, tmp_path):  # noqa: F811
     for e in s.store.executions(limit=500):                 # children outlive their hosts on purpose
         for a in s.store.attempts(e["id"]):
             if a["child_pgid"] and alive(a["child_pgid"]):
-                runner._kill_group(a["child_pgid"], grace=25)
+                owned.kill_group(a["child_pgid"], grace=25)
     for f in env.paths.jobs.glob("j_*.json"):
         pg = json.loads(f.read_text()).get("pgid")
         if pg and alive(pg):
@@ -131,7 +131,7 @@ def host_with(s, xid, patch, fence=None, timeout=60):
     """Run one host in its own process after applying a patch, usually one that kills it at a chosen point."""
     code = textwrap.dedent('''\
         import os, signal, sys
-        from atlas_core import runner
+        from atlas_core import owned, runner
         from atlas_core.paths import AtlasPaths
         from atlas_core.sched import host
         from atlas_core.sched.store import Store

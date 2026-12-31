@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import hashlib
 import json
 import os
@@ -11,6 +10,8 @@ from pathlib import Path
 from typing import Any, Iterator
 
 import yaml
+from . import platforms
+from .platforms import is_link, read_link
 
 
 def sha256_bytes(b: bytes) -> str:
@@ -18,8 +19,8 @@ def sha256_bytes(b: bytes) -> str:
 
 
 def sha256_file(p: Path) -> str | None:
-    if p.is_symlink():
-        return "symlink:" + os.readlink(p)
+    if is_link(p):
+        return "symlink:" + read_link(p)
     if not p.is_file():
         return None
     h = hashlib.sha256()
@@ -29,17 +30,19 @@ def sha256_file(p: Path) -> str | None:
     return h.hexdigest()
 
 
-def sha256_tree(d: Path) -> str | None:
-    """Deterministic digest of a directory tree (paths + contents + symlink targets)."""
-    if d.is_symlink():
-        return "symlink:" + os.readlink(d)
+def sha256_tree(d: Path, skip: tuple[str, ...] = ()) -> str | None:
+    """Deterministic digest of a directory tree (paths + contents + symlink targets). `skip`: file names that do not count."""
+    if is_link(d):
+        return "symlink:" + read_link(d)
     if not d.is_dir():
         return sha256_file(d)
     h = hashlib.sha256()
-    for p in sorted(d.rglob("*")):
+    for p in sorted(d.rglob("*"), key=lambda p: p.relative_to(d).parts):     # Windows would sort paths without regard to case
+        if p.name in skip:
+            continue
         rel = p.relative_to(d).as_posix()
-        if p.is_symlink():
-            h.update(f"L {rel} {os.readlink(p)}\n".encode())
+        if is_link(p):
+            h.update(f"L {rel} {read_link(p)}\n".encode())
         elif p.is_file():
             h.update(f"F {rel} {sha256_file(p)}\n".encode())
         elif p.is_dir():
@@ -47,9 +50,20 @@ def sha256_tree(d: Path) -> str | None:
     return h.hexdigest()
 
 
+def same_but_line_endings(a: Path, b: Path) -> bool:
+    """Whether two folders differ in nothing but CRLF against LF in text files."""
+    def content(d: Path) -> dict[str, bytes | str]:
+        return {p.relative_to(d).as_posix(): read_link(p) if is_link(p) else p.read_bytes().replace(b"\r\n", b"\n")
+                for p in d.rglob("*") if is_link(p) or p.is_file()}
+    try:
+        return a.is_dir() and b.is_dir() and content(a) == content(b)
+    except OSError:
+        return False
+
+
 def digest_path(p: Path) -> str | None:
-    if p.is_symlink():
-        return "symlink:" + os.readlink(p)
+    if is_link(p):
+        return "symlink:" + read_link(p)
     if p.is_dir():
         return "tree:" + (sha256_tree(p) or "")
     return sha256_file(p)
@@ -66,7 +80,7 @@ def atomic_write(path: Path, data: bytes | str, mode: int = 0o644) -> None:
             fh.flush()
             os.fsync(fh.fileno())
         os.chmod(tmp, mode)
-        os.replace(tmp, path)
+        platforms.replace(tmp, path)
     except BaseException:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(tmp)
@@ -79,14 +93,14 @@ def write_json(path: Path, obj: Any, mode: int = 0o600) -> None:
 
 def read_json(path: Path, default: Any = None) -> Any:
     try:
-        return json.loads(path.read_text())
+        return json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return default
 
 
 def read_yaml(path: Path, default: Any = None) -> Any:
     try:
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return default
     data = parse_yaml(text, path)
@@ -108,13 +122,11 @@ def dump_yaml(obj: Any) -> str:
 
 @contextlib.contextmanager
 def file_lock(path: Path, blocking: bool = True) -> Iterator[None]:
-    """Advisory exclusive lock (fcntl) — serialises writers across CLI/MCP/GUI."""
+    """Advisory exclusive lock — serialises writers across CLI/MCP/GUI."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    fh = open(path, "a+")
+    fh = open(path, "a+", encoding="utf-8", newline="\n")
     try:
-        flags = fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB)
-        fcntl.flock(fh, flags)
-        yield
+        with platforms.locked(fh, blocking=blocking):
+            yield
     finally:
-        fcntl.flock(fh, fcntl.LOCK_UN)
         fh.close()

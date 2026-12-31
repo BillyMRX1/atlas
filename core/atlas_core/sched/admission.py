@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .. import config, coordination, resolver, runner
+from .. import config, coordination, resolver, workers
 from ..paths import AtlasPaths
 from . import approvals, planning, quota, records, resources, routing
 from .store import Store
@@ -61,6 +61,9 @@ def step_class(definition: dict, step: dict, route: dict | None, providers: dict
     return cls, wants
 
 
+QUEUE_AFTER = 60          # seconds
+
+
 class Admission:
     """Live facts behind the pure rules. Sources can be replaced in tests."""
 
@@ -72,22 +75,23 @@ class Admission:
         self.clock = clock or store._clock
         self._quota: tuple[int, list] | None = None
 
-    def available(self, pid: str, prov: dict) -> dict:
-        """{"state": ready | busy | down | refused, "detail"} for one provider, without starting anything."""
+    def available(self, pid: str, prov: dict, waited: int = 0) -> dict:
+        """{"state": ready | busy | down | refused, "detail"} for one provider, without starting anything.
+        A run that has waited a while may start although the model is in use: it then takes its place in the model's own queue."""
         if why := unattended_refusal(self.settings, pid, prov):
             return {"state": "refused", "detail": why}
         if not prov.get("delegation_authorized"):
             return {"state": "refused", "detail": f"provider '{pid}' is not authorized for delegated runs"}
-        if prov.get("isolation") not in resolver.SANDBOXED_ISOLATION and not config.policy(self.paths)["allow_unsandboxed_cloud_runs"]:
+        if prov.get("isolation") not in workers.SANDBOXED and not config.policy(self.paths)["allow_unsandboxed_cloud_runs"]:
             return {"state": "refused", "detail": f"provider '{pid}' has no sandbox and the owner's policy requires one"}
         if not resolver.binary_path(prov.get("executor")):
             return {"state": "down", "detail": f"the program for '{pid}' is not installed"}
         if prov.get("locality") != "local":
             return {"state": "ready", "detail": ""}
-        name = runner.local_resource(prov.get("endpoint"))
+        name = coordination.local_resource(prov.get("endpoint"))
         if name and (hold := coordination.active_hold(name)):
             return {"state": "busy", "detail": f"the local model is reserved: {hold.get('reason')}"}
-        if name and any(r["resource"] == name and r["in_use"] for r in coordination.status()):
+        if name and waited < QUEUE_AFTER and any(r["resource"] == name and (r["in_use"] or r["waiting"]) for r in coordination.status()):
             return {"state": "busy", "detail": "the local model is in use"}
         if prov.get("endpoint"):
             if not resolver.probe_provider(prov)["healthy"]:
@@ -109,12 +113,13 @@ class Admission:
         accounts = (self.settings.get("quota") or {}).get("accounts") or {}
         for i, r in enumerate(ex["routes"]):
             if r.get("quota"):
-                m = resolver.find_model(providers.get(r["provider"]) or {}, r["model"])
+                m = config.find_model(providers.get(r["provider"]) or {}, r["model"])
                 quotas[i] = quota.evaluate(self.readings(now), provider=r["provider"], model=m["id"] if m else r["model"],
                                            min_remaining=r["quota"]["min_remaining"], accounts=accounts)
             if r.get("requires_approval") and approvals.approved(self.paths, self.store, execution, step, i, now):
                 approved.add(i)
-        live = {p: self.available(p, providers[p]) for p in {r["provider"] for r in ex["routes"]} if p in providers}
+        waited = now - int(execution.get("created_at") or now)
+        live = {p: self.available(p, providers[p], waited) for p in {r["provider"] for r in ex["routes"]} if p in providers}
         return routing.choose(ex, providers, availability=live, quota=quotas, approved=frozenset(approved))
 
     def decide(self, execution: dict, *, steady: bool = True) -> Decision:
@@ -136,7 +141,7 @@ class Admission:
                 return Decision("wait", step, WAIT_STATE[choice.action], choice.reason, route=choice.route, considered=choice.considered, retry_at=choice.retry_at)
         providers = config.providers(self.paths)
         cls, wants = step_class(definition, step, choice.route if choice else None, providers)
-        llm = next((runner.local_resource(p.get("endpoint")) for p in providers.values() if p.get("locality") == "local" and p.get("endpoint")), None)
+        llm = next((coordination.local_resource(p.get("endpoint")) for p in providers.values() if p.get("locality") == "local" and p.get("endpoint")), None)
         why = resources.held(cls, llm if cls in ("local_llm", "gpu_exclusive") else None)
         if why is None:
             if steady:

@@ -17,7 +17,8 @@ import os
 from pathlib import Path
 from typing import Any
 
-from . import config
+from . import config, workers
+from .errors import fail as _fail
 from .events import log_event, now_iso
 from .fsutil import file_lock, read_json, write_json
 from .paths import AtlasPaths, canonical, is_within, resolve_user_path
@@ -29,11 +30,6 @@ NATIVE_SUBAGENTS_NOTE = (
     "Native harness-internal subagents run inside the host harness outside Atlas's "
     "process boundary and follow SKILL.md guidance on a best-effort basis only."
 )
-
-
-def _fail(message: str, code: str = "invalid", **details: Any):
-    from .api import AtlasError
-    raise AtlasError(message, code, **details)
 
 
 def check_not_worker() -> None:
@@ -81,7 +77,6 @@ def _normalize_worker_entry(item: Any) -> dict:
 
 def validate_policy(paths: AtlasPaths, raw: dict, *, scope: str = "session") -> tuple[dict, list[str]]:
     """Validate a worker policy against the live config/providers.yaml registry."""
-    from . import resolver
 
     if not isinstance(raw, dict):
         _fail("worker_policy must be an object", "invalid")
@@ -113,7 +108,7 @@ def validate_policy(paths: AtlasPaths, raw: dict, *, scope: str = "session") -> 
             _fail(f"provider '{pid}' is '{prov.get('locality')}', not local (required by local_only)", "worker_policy_invalid")
         resolved_m = None
         if mid is not None:
-            m = resolver.find_model(prov, mid)
+            m = config.find_model(prov, mid)
             allow = prov.get("model_allowlist")
             if m is None:
                 _fail(f"model '{mid}' is not registered for provider '{pid}'; choose from {[x['id'] for x in prov.get('models') or []]}", "unknown_model")
@@ -122,12 +117,12 @@ def validate_policy(paths: AtlasPaths, raw: dict, *, scope: str = "session") -> 
             if m.get("status") == "unavailable":
                 _fail(f"model '{m['id']}' is marked unavailable for '{pid}'", "model_unavailable")
             resolved_m = m["id"]
-        elif prov.get("executor") in resolver.MODEL_REQUIRED:
+        elif workers.facts(prov.get("executor")).needs_model:
             allow = prov.get("model_allowlist") or []
             _fail(f"provider '{pid}' requires an explicit model (allowlist: {allow}); pass model explicitly", "model_required")
         if not prov.get("delegation_authorized", False):
             warnings.append(f"provider '{pid}' is not delegation_authorized in config/providers.yaml: delegated runs will be refused")
-        if prov.get("isolation", "none") not in resolver.SANDBOXED_ISOLATION and not config.policy(paths)["allow_unsandboxed_cloud_runs"]:
+        if prov.get("isolation", "none") not in workers.SANDBOXED and not config.policy(paths)["allow_unsandboxed_cloud_runs"]:
             warnings.append(f"provider '{pid}' isolation is '{prov.get('isolation')}' (unsandboxed cloud runs disabled): delegated runs will be refused")
         return pid, resolved_m
 

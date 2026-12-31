@@ -1,4 +1,4 @@
-# AUTHORIZES A CLOUD PROVIDER as well as a local one. Atlas never moves work from one to the other by itself.
+# AUTHORIZES A CLOUD PROVIDER as well as a local one. A run uses the one you name. Only a schedule that lists both may choose.
 schema_version: 1
 providers:
   codex:

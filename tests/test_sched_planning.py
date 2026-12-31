@@ -104,7 +104,8 @@ def test_never_retry_membership():
     expected = {"auth", "model_unavailable", "model_mismatch", "configuration_changed",
                 "workspace_unauthorized", "agent_scope_denied", "not_invokable",
                 "worker_policy_denied", "delegation_unauthorized", "isolation_unavailable",
-                "depth_exceeded", "approval_required", "invalid", "check_failed_setup", "cancelled"}
+                "depth_exceeded", "approval_required", "invalid", "check_failed_setup", "cancelled",
+                "input_refused"}
     assert isinstance(NEVER_RETRY, frozenset)
     assert set(NEVER_RETRY) == expected
     assert "timeout" not in NEVER_RETRY

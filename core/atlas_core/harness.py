@@ -26,7 +26,6 @@ from __future__ import annotations
 import copy
 import json
 import os
-import pwd
 import re
 import shlex
 import shutil
@@ -37,13 +36,14 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from . import changes, config
+from . import changes, config, platforms
 from . import skills as _skills
 from .changes import Forbidden, Op
 from .events import now_iso
 from .fsutil import digest_path, read_json, read_yaml, sha256_bytes
 from .paths import AtlasPaths, is_within, resolve_user_path
 from .redact import redact, redact_obj
+from .platforms import is_link, read_link
 
 COMPONENTS = ("skills", "mcp", "instructions")
 SERVER_NAME = "atlas"
@@ -101,10 +101,6 @@ def _adapters(paths: AtlasPaths) -> tuple[dict[str, dict], dict[str, list[str]]]
     return good, bad
 
 
-def load_adapters(paths: AtlasPaths) -> dict[str, dict]:
-    return _adapters(paths)[0]
-
-
 def _adapter(paths: AtlasPaths, hid: str) -> dict:
     good, bad = _adapters(paths)
     if hid in bad:
@@ -128,7 +124,7 @@ def _p(paths: AtlasPaths, s: str) -> Path:
 
 
 def _real_home() -> Path:
-    return Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
+    return platforms.user_home()
 
 
 # -------------------------------------------------------------- detection
@@ -138,7 +134,7 @@ def _version(paths: AtlasPaths, binary: str, args: list[str]) -> tuple[str | Non
     try:
         proc = subprocess.run([binary, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True,
                               timeout=VERSION_TIMEOUT_S, shell=False,
-                              env={**os.environ, "HOME": str(paths.home)})
+                              env={**os.environ, "HOME": str(paths.home)}, encoding="utf-8")
     except (OSError, subprocess.TimeoutExpired) as e:
         return None, f"version check failed ({e.__class__.__name__})"
     lines = (proc.stdout or proc.stderr or "").strip().splitlines()
@@ -165,8 +161,12 @@ def detect(paths: AtlasPaths, harness_id: str) -> dict:
         out["detected"] = cli.exists()
     for s in det.get("paths") or []:
         q = _p(paths, s)
-        out["config_paths"][s] = q.exists() or q.is_symlink()
+        out["config_paths"][s] = q.exists() or is_link(q)
     return out
+
+
+def known(paths: AtlasPaths) -> list[str]:
+    return sorted(_adapters(paths)[0])
 
 
 def summary(paths: AtlasPaths) -> dict:
@@ -200,20 +200,24 @@ def _mcp_command(paths: AtlasPaths) -> str:
     return str(paths.program("atlas-mcp"))
 
 
-def _mcp_args(hid: str) -> list[str]:
-    return ["--caller", hid]
+def _mcp_args(paths: AtlasPaths, hid: str) -> list[str]:
+    """Always names the home: a harness that starts later does not have the ATLAS_HOME of the terminal that
+    registered it, and would open the standard home instead."""
+    return ["--caller", hid, "--home", str(paths.root)]
 
 
 def _json_entry(paths: AtlasPaths, hid: str) -> dict:
     if hid in _OPENCODE_STYLE:
-        return {"type": "local", "command": [_mcp_command(paths), *_mcp_args(hid)], "enabled": True}
-    return {"command": _mcp_command(paths), "args": _mcp_args(hid)}
+        return {"type": "local", "command": [_mcp_command(paths), *_mcp_args(paths, hid)], "enabled": True}
+    return {"command": _mcp_command(paths), "args": _mcp_args(paths, hid)}
 
 
 def _render_block(paths: AtlasPaths, hid: str) -> str:
     f = paths.adapters.parent / "bootstrap.md"
-    body = f.read_text() if f.is_file() else "## Atlas\nUse the `atlas` skill or MCP server."
-    body = body.replace("{{atlas_root}}", str(paths.launch_root)).replace("{{atlas_cli}}", shlex.quote(str(paths.program("atlas")))).replace("{{harness}}", hid).strip("\n")
+    body = f.read_text(encoding="utf-8") if f.is_file() else "## Atlas\nUse the `atlas` skill or MCP server."
+    values = {"atlas_root": str(paths.launch_root), "harness": hid,
+              "atlas_cli": f"{shlex.quote(str(paths.program('atlas')))} --home {shlex.quote(str(paths.root))}"}
+    body = re.sub(r"\{\{(\w+)\}\}", lambda m: values.get(m[1], m[0]), body).strip("\n")      # one pass: a value is never read as a placeholder
     return f"{BEGIN}\n{body}\n{END}"
 
 
@@ -255,7 +259,7 @@ def _desired(paths: AtlasPaths, adapters: dict, selection: dict[str, set[str]],
             key = f"{m.get('json_key', 'mcpServers')}.{SERVER_NAME}"
             if m["method"] == "cli":
                 add(Entry("mcp", "cli_entry", cfg, key,
-                          {"command": _mcp_command(paths), "args": _mcp_args(hid)}, [hid], a))
+                          {"command": _mcp_command(paths), "args": _mcp_args(paths, hid)}, [hid], a))
             elif m["method"] == "json_merge":
                 add(Entry("mcp", "json_entry", cfg, key, _json_entry(paths, hid), [hid], a))
         if "instructions" in comps and _supported(a, "instructions"):
@@ -319,7 +323,7 @@ def _read_config_any(p: Path) -> tuple[dict | None, str | None]:
         if not p.exists():
             return {}, None
         try:
-            return tomllib.loads(p.read_text()), None
+            return tomllib.loads(p.read_text(encoding="utf-8")), None
         except (tomllib.TOMLDecodeError, UnicodeDecodeError):
             return None, "not valid TOML"
     return _read_json_config(p)
@@ -351,8 +355,8 @@ def _read_text(p: Path) -> str:
 def _observe(kind: str, path: Path, key: str) -> tuple[bool, str | None, str | None]:
     """(present, digest of the current value, error). Reads only the Atlas entry."""
     if kind == "symlink":
-        if path.is_symlink():
-            return True, "symlink:" + os.readlink(path), None
+        if is_link(path):
+            return True, "symlink:" + read_link(path), None
         if path.exists():
             return True, "unmanaged:" + ("dir" if path.is_dir() else "file"), None
         return False, None, None
@@ -542,7 +546,7 @@ def _resolve_exec_bin(paths: AtlasPaths, a: dict) -> str | None:
 def _argv(paths: AtlasPaths, tpl: list[str], binary: str, cmd: str, args: list[str]) -> list[str]:
     js = json.dumps({"type": "stdio", "command": cmd, "args": args}, separators=(",", ":"))
     m = {"{bin}": binary, "{name}": SERVER_NAME, "{command}": cmd, "{json}": js}
-    out = [ENV_BIN, f"HOME={paths.home}"]
+    out = [] if platforms.WINDOWS else [ENV_BIN, f"HOME={paths.home}"]      # Windows tools use USERPROFILE, which they inherit
     for t in tpl:
         if t == "{args}":
             out += args
@@ -558,18 +562,18 @@ def _verification(paths: AtlasPaths) -> dict:
     return v if isinstance(v, dict) else {}
 
 
-def _fix(status: str, why: str | None, comp: str, path: Path, key: str, hid: str) -> str:
+def _fix(paths: AtlasPaths, status: str, why: str | None, comp: str, path: Path, key: str, hid: str) -> str:
     if status == "conflict":
         if why and "protected" in why:
             return f"{path} is a protected path; Atlas will not write there"
         if why and why.startswith("not valid"):
-            return f"fix or convert {path} to plain JSON, then re-run `atlas install {hid}`"
+            return f"fix or convert {path} to plain JSON, then re-run `{paths.command('install ' + hid)}`"
         return (f"rename or remove the existing '{key}' entry in {path} yourself (Atlas does not own it), "
-                f"then re-run `atlas install {hid}`")
+                f"then re-run `{paths.command('install ' + hid)}`")
     if why and "removed" in why:
-        return f"re-run `atlas install {hid}` to restore it"
+        return f"re-run `{paths.command('install ' + hid)}` to restore it"
     return (f"inspect {path}: revert the manual edit to the Atlas '{key}' entry and re-run "
-            f"`atlas sync`, or `atlas uninstall {hid}` (changed entries are left alone)")
+            f"`{paths.command('sync')}`, or `{paths.command('uninstall ' + hid)}` (changed entries are left alone)")
 
 
 def doctor(paths: AtlasPaths) -> list[dict]:
@@ -586,6 +590,7 @@ def doctor(paths: AtlasPaths) -> list[dict]:
         desired = _desired(paths, good, {hid: set(COMPONENTS)}, warnings)
         comps: dict[str, dict] = {}
         last_change = None
+        connected = any(hid in r["harnesses"] for r in own.values())
         for comp in COMPONENTS:
             if not _supported(a, comp):
                 comps[comp] = {"status": "unsupported"}
@@ -605,27 +610,27 @@ def doctor(paths: AtlasPaths) -> list[dict]:
                         any_owned_ok = True
                         if cur != ddig:
                             issues.append({"component": comp, "path": str(e.path), "message":
-                                           f"'{e.key}' is out of date", "fix": "run `atlas sync`"})
-                    elif st == "not_installed" and comp == "skills" and e.key != "atlas":
+                                           f"'{e.key}' is out of date", "fix": f"run `{paths.command('sync')}`"})
+                    elif st == "not_installed" and comp == "skills" and e.key != "atlas" and connected:
                         issues.append({"component": comp, "path": str(e.path), "message":
-                                       f"skill '{e.key}' not linked yet", "fix": "run `atlas sync`"})
+                                       f"skill '{e.key}' not linked yet", "fix": f"run `{paths.command('sync')}`"})
                 if rec:
                     last_change = max(filter(None, [last_change, rec.get("installed_at")]), default=None)
                 items.append({"path": str(e.path), "key": e.key, "status": st, **({"reason": why} if why else {})})
                 if st in ("conflict", "drift"):
                     issues.append({"component": comp, "path": str(e.path), "status": st,
-                                   "message": f"{e.key}: {why}", "fix": _fix(st, why, comp, e.path, e.key, hid)})
+                                   "message": f"{e.key}: {why}", "fix": _fix(paths, st, why, comp, e.path, e.key, hid)})
                     if worst is None or _STATUS_RANK[st] > _STATUS_RANK[worst]:
                         worst = st
             for eid, rec in own.items():  # owned entries no longer desired (e.g. skill disabled)
                 if rec["component"] == comp and hid in rec["harnesses"] and eid not in desired:
                     issues.append({"component": comp, "path": rec["path"], "message":
                                    f"'{rec['key']}' is no longer enabled in Atlas but still linked",
-                                   "fix": "run `atlas sync`"})
+                                   "fix": f"run `{paths.command('sync')}`"})
             if worst is None:
                 worst = "installed" if any_owned_ok else "not_installed"
             comps[comp] = {"status": worst, "items": items}
-        configured = any(hid in r["harnesses"] for r in own.values())
+        configured = connected
         v = ver.get(hid) if isinstance(ver.get(hid), dict) else None
         verified = v is not None
         reload_required = None
@@ -710,7 +715,7 @@ def _plan_install(paths: AtlasPaths, selection: dict[str, set[str]], kind: str, 
 
     def conflict(e: Entry, why: str, status: str = "conflict"):
         c = {"harnesses": list(e.harnesses), "component": e.component, "path": str(e.path), "key": e.key,
-             "status": status, "reason": why, "fix": _fix(status, why, e.component, e.path, e.key, e.harnesses[0])}
+             "status": status, "reason": why, "fix": _fix(paths, status, why, e.component, e.path, e.key, e.harnesses[0])}
         conflicts.append(c)
         preview(e.harnesses, {"component": e.component, "path": str(e.path), "key": e.key, "action": "skip",
                               "status": status, "reason": why})
@@ -720,7 +725,7 @@ def _plan_install(paths: AtlasPaths, selection: dict[str, set[str]], kind: str, 
         if config.is_protected(paths, e.path):
             conflict(e, "protected path")
             continue
-        if e.kind in ("json_entry", "block") and e.path.is_symlink():
+        if e.kind in ("json_entry", "block") and is_link(e.path):
             conflict(e, "file is a symlink; Atlas will not replace it with a regular file")
             continue
         observed_base = digest_path(e.path)
@@ -958,14 +963,14 @@ def plan_uninstall(paths: AtlasPaths, harness_ids: list[str] | None = None) -> d
                                                           exp.get("args", [])),
                                affects=[str(p)], note="remove Atlas MCP server"))
         elif k == "json_entry":
-            if p.is_symlink():
+            if is_link(p):
                 conflicts.append({"harnesses": sorted(hs), "component": "mcp", "path": str(p), "key": key,
                                   "status": "conflict", "reason": "file is a symlink", "fix": "remove by hand"})
                 continue
             _json_del(files.json(p, observed_base), key, rec)
             file_recs.setdefault(p, []).append(eid)
         elif k == "block":
-            if p.is_symlink():
+            if is_link(p):
                 conflicts.append({"harnesses": sorted(hs), "component": "instructions", "path": str(p), "key": key,
                                   "status": "conflict", "reason": "file is a symlink", "fix": "remove by hand"})
                 continue
@@ -1022,7 +1027,7 @@ def import_inventory(paths: AtlasPaths, harness_id: str) -> dict:
         out["skills"].append({"name": c.name, "path": str(c), "dir": d, "group": group,
                               "valid": info["valid"], "errors": info["errors"][:5],
                               "description": redact(str(info.get("description") or ""))[:200],
-                              "symlink": c.is_symlink(), "managed_by_atlas": managed,
+                              "symlink": is_link(c), "managed_by_atlas": managed,
                               "protected": config.is_protected(paths, c),
                               "importable": info["valid"] and not managed})
 
@@ -1033,7 +1038,7 @@ def import_inventory(paths: AtlasPaths, harness_id: str) -> dict:
         for c in sorted(d.iterdir()):
             if c.name.startswith(".") or not c.is_dir():
                 continue
-            if not (c / "SKILL.md").is_file() and not c.is_symlink():
+            if not (c / "SKILL.md").is_file() and not is_link(c):
                 for cc in sorted(c.iterdir()):  # one nested level (e.g. another installer's group dir)
                     if cc.is_dir() and not cc.name.startswith(".") and (cc / "SKILL.md").is_file():
                         add_skill(cc, ds, group=c.name)
@@ -1058,5 +1063,5 @@ def import_inventory(paths: AtlasPaths, harness_id: str) -> dict:
                     out["mcp_servers"].append(s)
         if harness_id == "claude":
             out["notes"].append("only user-scope servers (top-level mcpServers) are listed; project/local scopes are not")
-    out["notes"].append("skills are imported with `atlas skills import <path>` (staged, copied, provenance recorded)")
+    out["notes"].append(f"skills are imported with `{paths.command('skills import <path>')}` (staged, copied, provenance recorded)")
     return out

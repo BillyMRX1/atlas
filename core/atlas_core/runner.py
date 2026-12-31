@@ -14,12 +14,10 @@ Secrets are passed to a worker only in its environment, never on argv or disk.
 """
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import re
 import secrets
-import shutil
 import signal
 import subprocess
 import sys
@@ -27,19 +25,25 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from . import agents as _agents
-from . import coordination, local_models, vsandbox
+from . import contribution, coordination, local_models, owned
+from .errors import AtlasError, fail as _fail
 from .capture import GAP, Capture
 from . import config
 from . import policy as _policy
 from . import resolver
+from . import delivery, dependencies, restrictions, context_bundle, workers
+from .workers import contract as _contract
 from . import skills as _skills
 from .events import log_event, now_iso
 from .fsutil import atomic_write, digest_path, file_lock, read_json, write_json
-from .paths import AtlasPaths, canonical, is_within, resolve_user_path, program_root
-from .redact import redact, redact_obj
+from .paths import AtlasPaths, canonical, is_within, resolve_user_path
+from .redact import redact_log, redact_values
+from . import job_states, platforms
+from .job_states import ACTIVE
+from .platforms import is_link
 
 list_models = resolver.list_models
 
@@ -47,18 +51,9 @@ JOB_RE = re.compile(r"^j_[0-9a-f]{16}$")
 CLIENT_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")
 HANDLE_RE = re.compile(r"^r_[0-9a-f]{32}$")
 PROVIDER_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
-KILL_GRACE = 5.0
 MAX_TASK_BYTES = 200_000
 MAX_RESULT_READ = 200_000
-PI_PROVIDER_ID = "atlas-local"
-PI_KEY_ENV = "ATLAS_LOCAL_LLM_KEY"
-SANDBOX_PROFILE = "local-worker.sb"
 ENV_KEEP = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "USER", "LOGNAME", "SHELL", "TMPDIR", "TZ")
-EXECUTOR_ENV_KEEP = {"claude": ("CLAUDE_CONFIG_DIR",), "codex": ("CODEX_HOME",), "antigravity": (), "pi": ()}
-CLAUDE_TOOLS_RO = "Read,Grep,Glob"
-CLAUDE_TOOLS_RW = "Read,Grep,Glob,Edit,Write"
-PI_TOOLS_RO = "read,grep,find,ls"
-PI_TOOLS_RW = "read,grep,find,ls,edit,write"
 READONLY_NOTE = ("READ-ONLY TASK: do not create, edit or delete files and do not run commands that change "
                  "state. Inspect and report only.")
 LOAD_NOTE = ("loaded into the current session: no isolation beyond the host's own permissions; "
@@ -71,14 +66,9 @@ ADHOC_PROFILE = {
                   "max_delegation_depth": 1, "max_concurrency": 1},
     "permissions": {"filesystem": "none", "network": "none", "mcp_tools": [], "tools": []},
 }
-ACTIVE = ("starting", "running")
 
 
 # ------------------------------------------------------------------ helpers
-
-def _fail(message: str, code: str, **details: Any):
-    from .api import AtlasError
-    raise AtlasError(message, code, **details)
 
 
 def resolve(paths: AtlasPaths, agent: str | None = None, provider: str | None = None, model: str | None = None,
@@ -92,11 +82,6 @@ def _job_file(paths: AtlasPaths, job_id: str) -> Path:
     if not isinstance(job_id, str) or not JOB_RE.match(job_id):
         _fail("invalid job id", "invalid_job_id")
     return paths.jobs / f"{job_id}.json"
-
-
-def _job_dir(paths: AtlasPaths, job_id: str) -> Path:
-    _job_file(paths, job_id)
-    return paths.jobs / job_id
 
 
 def _update_job(paths: AtlasPaths, job_id: str, **fields: Any) -> dict:
@@ -113,7 +98,7 @@ def _claim_ref(paths: AtlasPaths, ref: str, job_id: str) -> None:
     d = paths.jobs / "refs"
     d.mkdir(mode=0o700, exist_ok=True)
     try:
-        fd = os.open(d / ref, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        fd = platforms.open_nofollow(d / ref, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
     except FileExistsError:
         _fail(f"client reference '{ref}' was already used", "duplicate_ref")
     with os.fdopen(fd, "w") as fh:
@@ -128,78 +113,12 @@ def find_job(paths: AtlasPaths, client_ref: str) -> dict | None:
     if not isinstance(client_ref, str) or not CLIENT_REF_RE.match(client_ref):
         _fail("invalid client reference", "invalid")
     try:
-        job_id = (paths.jobs / "refs" / client_ref).read_text().strip()
+        job_id = (paths.jobs / "refs" / client_ref).read_text(encoding="utf-8").strip()
     except FileNotFoundError:
         return None
     if not JOB_RE.match(job_id) or not _job_file(paths, job_id).is_file():
         return None
     return job(paths, job_id)
-
-
-def _proc_start_time(pid: int | None) -> str | None:
-    """Start time of a live process, as text that every Atlas process writes the same way (UTC, C locale)."""
-    if not pid:
-        return None
-    try:
-        r = subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(int(pid))], capture_output=True, text=True, timeout=5,
-                           env={"TZ": "UTC", "LC_ALL": "C"})
-    except (OSError, subprocess.SubprocessError):
-        return None
-    s = " ".join(r.stdout.split())
-    return s or None
-
-
-def same_process(pid: int | None, start: str | None) -> bool:
-    """That very process still runs: a pid alone may have been reused. If the system cannot tell right now, the
-    answer is yes: taking living work for dead would start it a second time."""
-    if not pid or not start:
-        return False
-    now = _proc_start_time(pid)
-    if now is not None:
-        return now == start
-    try:
-        os.kill(int(pid), 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        pass
-    return True
-
-
-def _group_alive(pgid: int) -> bool:
-    try:
-        os.killpg(pgid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        # only unsignalable members remain (e.g. zombies already re-parented to launchd)
-        return False
-
-
-def _kill_group(pgid: int, grace: float | None = None, reap=None) -> dict:
-    """SIGTERM the process group, SIGKILL after the grace period. `reap` (e.g.
-    Popen.poll) lets the parent reap its own child so a zombie leader does not
-    look alive."""
-    grace = KILL_GRACE if grace is None else grace
-    try:
-        os.killpg(pgid, signal.SIGTERM)
-    except (ProcessLookupError, PermissionError):
-        return {"pgid": pgid, "result": "already_gone"}
-    deadline = time.monotonic() + grace
-    while time.monotonic() < deadline:
-        if reap:
-            reap()
-        if not _group_alive(pgid):
-            return {"pgid": pgid, "result": "terminated", "signal": "SIGTERM"}
-        time.sleep(0.05)
-    try:
-        os.killpg(pgid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
-        return {"pgid": pgid, "result": "terminated", "signal": "SIGTERM"}
-    if reap:
-        reap()
-    return {"pgid": pgid, "result": "killed", "signal": "SIGKILL"}
 
 
 def _acquire_slot(paths: AtlasPaths, provider: str, cap: int):
@@ -209,36 +128,66 @@ def _acquire_slot(paths: AtlasPaths, provider: str, cap: int):
     d.mkdir(parents=True, exist_ok=True)
     os.chmod(d, 0o700)
     for n in range(max(cap, 0)):
-        fh = open(d / f"{provider}.{n}", "a+")
+        fh = open(d / f"{provider}.{n}", "a+", encoding="utf-8", newline="\n")
         try:
-            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            platforms.lock(fh, blocking=False)
             return fh, n
         except BlockingIOError:
             fh.close()
     return None, None
 
 
-def local_resource(endpoint: str | None) -> str | None:
-    """Machine-wide name of the model server behind a local endpoint, the same for every Atlas home."""
-    at = config.local_endpoint(endpoint)
-    return f"local-llm:{at[0]}:{at[1]}" if at else None
+def _finish_switch(prov: dict, resource: str, patient: bool = True) -> None:
+    """An on-demand model whose job died may have left its hold. Finish that switch if it is safe; otherwise nothing changes.
+    A restoration that already failed is not repeated by itself: that is for `atlas resources recover`. Starting the
+    main server can take minutes, so only a caller that is `patient` does it."""
+    hold = coordination.active_hold(resource)
+    try:
+        local_models.recover(prov, resource, start=patient and (hold or {}).get("phase") != "failed")
+    except (local_models.SwitchError, coordination.CoordinationError, OSError):
+        pass
 
 
-def _acquire_worker(paths: AtlasPaths, pid: str, prov: dict, cap: int):
+def queue_rule(paths: AtlasPaths, caller: str | None) -> dict:
+    """How long this caller waits for a local model, and how urgent it is, from the home's policy."""
+    rules = config.policy(paths).get("queue") or {}
+    return {"wait_seconds": 0, "priority": "normal", **(rules.get("default") or {}), **((rules.get("callers") or {}).get(caller or "") or {})}
+
+
+def _acquire_worker(paths: AtlasPaths, pid: str, prov: dict, cap: int, *, seconds: float = 0, priority: str = "normal",
+                    project: str = "", cancelled=lambda: False):
     """A slot for this run. A model server is shared by all homes of this user, so its slot lives in the
     machine-wide coordination folder; everything else is limited per home. Raises coordination.Held."""
-    resource = local_resource(prov.get("endpoint")) if prov.get("locality") == "local" else None
+    resource = coordination.local_resource(prov.get("endpoint")) if prov.get("locality") == "local" else None
     if resource is None:
         return _acquire_slot(paths, pid, cap)
-    fh = coordination.acquire(resource, slots=max(cap, 0) or 1, label=f"run via {pid}", owner=str(paths.root)) if cap > 0 else None
+    fh = coordination.wait(resource, seconds=seconds, slots=cap, priority=priority, label=f"run via {pid}", owner=str(paths.root),
+                           project=project, cancelled=cancelled, on_switch=lambda: _finish_switch(prov, resource, patient=seconds >= 60)) if cap > 0 else None
     return fh, (0 if fh else None)
+
+
+def _hold_note(paths: AtlasPaths, hold: dict | None) -> str:
+    """What to do about a hold whose own job has ended. Only a hint: a hold is never released on a guess."""
+    by, resource = str((hold or {}).get("by") or ""), (hold or {}).get("resource")
+    if not JOB_RE.match(by) or not _job_file(paths, by).is_file():
+        return ""
+    status = job(paths, by).get("status")
+    if status in ACTIVE:
+        return ""
+    if any(r["resource"] == resource and r["in_use"] for r in coordination.status()):
+        return f"; job {by} has ended ({status}) and the main model is being restored, try again shortly"
+    if (hold or {}).get("phase") == "failed":
+        return (f"; job {by} has ended ({status}) and the main model could not be started again: look for the cause, "
+                f"then run `{paths.command(f'resources recover {resource}')}`")
+    return (f"; job {by} has ended ({status}) in the middle of a model switch. A run with `--queue 60` or more repairs it, "
+            f"or `{paths.command(f'resources recover {resource}')}`")
 
 
 def _release_slot(fh) -> None:
     if fh is None:
         return
     try:
-        fcntl.flock(fh, fcntl.LOCK_UN)
+        platforms.unlock(fh)
     finally:
         fh.close()
 
@@ -249,7 +198,7 @@ def _read_secret(paths: AtlasPaths, ref: str) -> str:
     if kind == "file":
         p = resolve_user_path(rest, paths.home)
         try:
-            val = p.read_text().strip()
+            val = p.read_text(encoding="utf-8").strip()
         except OSError as e:
             _fail(f"secret reference unreadable ({kind}:{rest}): {e.__class__.__name__}", "secret_unavailable")
     elif kind == "env":
@@ -257,7 +206,7 @@ def _read_secret(paths: AtlasPaths, ref: str) -> str:
     elif kind == "keychain":
         try:
             r = subprocess.run(["/usr/bin/security", "find-generic-password", "-s", rest, "-w"],
-                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15, encoding="utf-8")
         except (OSError, subprocess.SubprocessError) as e:
             _fail(f"secret reference unreadable ({kind}:{rest}): {e.__class__.__name__}", "secret_unavailable")
         val = r.stdout.strip() if r.returncode == 0 else ""
@@ -269,7 +218,7 @@ def _read_secret(paths: AtlasPaths, ref: str) -> str:
 
 
 def _child_env(executor: str, depth: int, job_id: str, extra: dict | None = None) -> dict:
-    env = {k: os.environ[k] for k in ENV_KEEP + EXECUTOR_ENV_KEEP.get(executor, ()) if k in os.environ}
+    env = {k: os.environ[k] for k in ENV_KEEP + workers.facts(executor).env_keep if k in os.environ}
     env.setdefault("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
     env["ATLAS_DELEGATION_DEPTH"] = str(depth)
     env["ATLAS_JOB_ID"] = job_id
@@ -277,292 +226,12 @@ def _child_env(executor: str, depth: int, job_id: str, extra: dict | None = None
     return env
 
 
-_ALLOWED_EFFORT_OVERRIDES = frozenset({"none", "minimal", "low", "25", "50"})
-_ALLOWED_THINKING_FLAGS = frozenset({"off", "minimal", "low", "medium", "high"})
-
-
-def _narrow_effort(configured: str, requested: str) -> str:
-    """Strictly narrow a configured reasoning effort; never widen above it."""
-    if requested not in _ALLOWED_EFFORT_OVERRIDES:
-        return configured
-    if requested == "none":
-        return "none"
-    if configured == "none":
-        return "none"
-    if configured.isdigit() and requested.isdigit():
-        return requested if int(requested) <= int(configured) else configured
-    if requested == "low" and configured in {"medium", "high", "xhigh", "max"}:
-        return "low"
-    if requested == "minimal" and configured in {"low", "medium", "high", "xhigh", "max"}:
-        return "minimal"
-    return configured
-
-
-def _pi_models(prov: dict, *, target_model: str | None = None,
-               max_output_tokens: int | None = None,
-               reasoning_effort_override: str | None = None) -> dict:
-    """Pi's model file for one configured local provider. It names the key's variable, never the key."""
-    models = []
-    for m in prov.get("models") or []:
-        max_tok = m.get("max_output_tokens", 8192)
-        applies = target_model is None or m.get("id") == target_model
-        if applies and max_output_tokens is not None:
-            max_tok = min(max_tok, max_output_tokens)
-        entry = {"id": m["id"], "name": f"{m['id']} (local, via Atlas)", "reasoning": bool(m.get("thinking_levels")),
-                 "input": ["text", "image"] if "vision" in (m.get("capabilities") or []) else ["text"],
-                 "contextWindow": m.get("context_window", 32768), "maxTokens": max_tok}
-        if m.get("thinking_levels"):
-            levels = dict(m["thinking_levels"])
-            if applies and reasoning_effort_override is not None and isinstance(levels.get("low"), str):
-                levels["low"] = _narrow_effort(levels["low"], reasoning_effort_override)
-            entry["thinkingLevelMap"] = levels
-        if m.get("pi_compat"):
-            entry["compat"] = m["pi_compat"]
-        models.append(entry)
-    return {"providers": {PI_PROVIDER_ID: {"name": "Atlas local model", "baseUrl": prov.get("endpoint") or "", "api": "openai-completions",
-                                           "apiKey": f"${PI_KEY_ENV}", "models": models}}}
-
-
-def _pi_agent_dir(paths: AtlasPaths, prov: dict, *, job_dir: Path | None = None,
-                  target_model: str | None = None, max_output_tokens: int | None = None,
-                  reasoning_effort_override: str | None = None) -> Path:
-    """Atlas-owned Pi agent dir (state/pi-agent, or isolated job_dir/agent when narrowed per job)."""
-    src = paths.providers / "pi-agent" / "settings.json"
-    if not src.is_file():
-        _fail(f"missing Pi agent template {src}", "provider_unavailable")
-    if max_output_tokens is not None or reasoning_effort_override is not None:
-        if job_dir is None:
-            _fail("job_dir required for narrowed Pi model settings", "invalid")
-        dst = job_dir / "agent"
-        dst.mkdir(parents=True, exist_ok=True)
-        os.chmod(dst, 0o700)
-        models_doc = _pi_models(prov, target_model=target_model,
-                                max_output_tokens=max_output_tokens,
-                                reasoning_effort_override=reasoning_effort_override)
-    else:
-        dst = paths.state / "pi-agent"
-        dst.mkdir(parents=True, exist_ok=True)
-        os.chmod(dst, 0o700)
-        models_doc = _pi_models(prov)
-    for name, data in (("settings.json", src.read_bytes()), ("models.json", (json.dumps(models_doc, indent=2) + "\n").encode())):
-        cur = (dst / name).read_bytes() if (dst / name).is_file() and not (dst / name).is_symlink() else None
-        if cur != data:
-            atomic_write(dst / name, data, 0o600)
-    return dst
-
-
-def _sbpl_regex_escape(s: str) -> str:
-    return re.sub(r"([.^$*+?()\[\]{}|\\])", r"\\\1", s)
-
-
 # ------------------------------------------------------------- argv builders
-
-def _build_claude(bin_: str, *, model, write, fs, instructions, job_dir: Path, cwd) -> tuple[list, bool]:
-    mcp = job_dir / "mcp.json"
-    write_json(mcp, {"mcpServers": {}}, 0o600)
-    tools = "" if fs == "none" else (CLAUDE_TOOLS_RW if write else CLAUDE_TOOLS_RO)
-    argv = [bin_, "-p", "--output-format", "json", "--no-session-persistence", "--restricted",
-            "--strict-mcp-config", "--mcp-config", str(mcp),
-            "--tools", tools]
-    if tools:
-        argv += ["--allowedTools", tools]
-    argv += ["--permission-mode", "dontAsk", "--permission-prompts", "none"]
-    if model:
-        argv += ["--model", model]
-    if instructions:
-        argv += ["--append-system-prompt", instructions]
-    return argv, True        # prompt on stdin
-
-
-def _build_codex(bin_: str, *, model, write, fs, instructions, job_dir: Path, cwd) -> tuple[list, bool]:
-    argv = [bin_, "exec", "--json", "--color", "never", "-s", "workspace-write" if write else "read-only",
-            "-C", str(cwd), "--skip-git-repo-check", "--ephemeral"]
-    if model:
-        argv += ["-m", model]
-    argv.append("-")         # read the prompt from stdin
-    return argv, True
-
-
-def _build_agy(bin_: str, *, model, write, fs, instructions, job_dir: Path, cwd) -> tuple[list, bool]:
-    argv = [bin_, "--output-format", "json", "--mode", "accept-edits" if write else "plan"]
-    if model:
-        argv += ["--model", model]
-    argv.append("-p")        # prompt appended by caller as the last argument
-    return argv, False
-
-
-def _pi_install(program: Path) -> Path:
-    """The folder with Pi's own code, which the worker must be able to read. For an npm install that is exactly Pi's
-    package folder, never the other packages beside it; Pi's own installer uses <prefix>/install next to <prefix>/bin."""
-    parts = program.parts
-    if "node_modules" in parts:
-        i = len(parts) - 1 - parts[::-1].index("node_modules")
-        n = i + (3 if parts[i + 1].startswith("@") else 2)
-        if n < len(parts):
-            return Path(*parts[:n])
-    return program.parent.parent / "install"
-
-
-def _build_pi(bin_: str, *, model, write, fs, instructions, job_dir: Path, cwd, paths: AtlasPaths,
-              agent_dir: Path, endpoint: str | None = None, child_path: str | None = None,
-              no_tools: bool = False, thinking: str = "low") -> tuple[list, bool]:
-    if thinking not in _ALLOWED_THINKING_FLAGS:
-        _fail(f"invalid thinking level: {thinking}", "invalid")
-    work = Path(cwd) if write else job_dir / "work"
-    prof = (paths.sandbox / SANDBOX_PROFILE).resolve()
-    if not prof.is_file():
-        _fail(f"sandbox profile missing: {prof}", "isolation_unavailable")
-    ad = agent_dir.resolve()
-    node_runtime = Path.home() / ".local" / "share" / "pi-node"
-    path_node = Path(shutil.which("node", path=child_path) or "/usr/bin/node").resolve()
-    project_read = Path(cwd).resolve() if fs != "none" else work.resolve()
-    at = config.local_endpoint(endpoint)
-    llm = f"localhost:{at[1]}" if at else "localhost:1"          # the worker reaches its model server and nothing else
-    # the owner's protected paths become kernel rules too, whatever project they are nested in
-    guarded = [canonical(p) for p in config.protected_paths(paths)]
-    rules = prof.read_text() + "".join(f'\n(deny file-read* file-write* (subpath (param "GUARD{i}")))' for i in range(len(guarded)))
-    program = program_root(paths)
-    held = vsandbox.folders_between(work, [*guarded, paths.root, program])       # renaming one would move a closed folder out of its rule
-    rules += "".join(f'\n(deny file-write-unlink (literal (param "HELD{i}")))' for i in range(len(held)))
-    guard_params = [x for i, g in enumerate(guarded) for x in ("-D", f"GUARD{i}={g}")]
-    guard_params += [x for i, h in enumerate(held) for x in ("-D", f"HELD{i}={h}")]
-    argv = [resolver.SANDBOX_EXEC, "-p", rules,
-            "-D", f"HOME={Path.home().resolve()}", "-D", f"WORK_DIR={work.resolve()}",
-            "-D", f"PROJECT_READ={project_read}", "-D", f"PI_BIN={Path(bin_).resolve()}",
-            "-D", f"PI_INSTALL={_pi_install(Path(bin_).resolve())}", "-D", f"PI_NODE={node_runtime.resolve()}",
-            "-D", f"PATH_NODE={path_node}",
-            "-D", f"JOB_DIR={job_dir.resolve()}", "-D", f"AGENT_DIR={ad}",
-            "-D", f"AGENT_DIR_RE={_sbpl_regex_escape(str(ad))}", "-D", f"ATLAS_ROOT={paths.root.resolve()}",
-            "-D", f"ATLAS_SOURCE={program}", "-D", f"WORK_DIR_RE={_sbpl_regex_escape(str(work.resolve()))}", "-D", f"LLM={llm}", *guard_params,
-            bin_, "-p", "--mode", "json", "--no-session", "--offline", "--no-extensions", "--no-skills",
-            "--no-prompt-templates", "--no-themes", "--no-mcp", "--no-approve",
-            "--provider", PI_PROVIDER_ID, "--model", model, "--thinking", thinking]
-    argv += ["--no-tools"] if (fs == "none" or no_tools) else ["--tools", PI_TOOLS_RW if write else PI_TOOLS_RO]
-    if instructions:
-        argv += ["--append-system-prompt", instructions]
-    argv.append("--")        # prompt appended by caller as the last argument
-    return argv, False
 
 
 # ------------------------------------------------------------- output parsing
 
-def _jsonl(stdout: str):
-    for line in stdout.split("\n"):          # not splitlines(): a JSON text may contain other line separators
-        line = line.strip()
-        if line.startswith("{"):
-            try:
-                yield json.loads(line)
-            except ValueError:
-                continue
 
-
-def _parse_claude(stdout: str) -> dict:
-    obj = None
-    try:
-        obj = json.loads(stdout.strip())
-    except ValueError:
-        for ev in _jsonl(stdout):
-            if ev.get("type") == "result":
-                obj = ev
-    if not isinstance(obj, dict):
-        return {"text": None, "observed_model": None, "error": None, "parsed": False}
-    mu = obj.get("modelUsage") or {}
-    observed = ",".join(sorted(mu)) if isinstance(mu, dict) and mu else None
-    err = None
-    if obj.get("is_error") or (obj.get("subtype") not in (None, "success")):
-        err = str(obj.get("result") or obj.get("subtype") or "error")
-    return {"text": obj.get("result") if isinstance(obj.get("result"), str) else None,
-            "observed_model": observed, "model_verification": "observed (modelUsage)" if observed else None,
-            "error": err, "parsed": True}
-
-
-def _parse_codex(stdout: str) -> dict:
-    text, model, err, parsed = None, None, None, False
-    for ev in _jsonl(stdout):
-        parsed = True
-        t = ev.get("type")
-        item = ev.get("item") or {}
-        msg = ev.get("msg") or {}
-        resp = ev.get("response") or {}
-        for cand in (ev.get("model"), item.get("model"), msg.get("model"), resp.get("model")):
-            if isinstance(cand, str) and cand.strip():
-                model = cand.strip()
-        if t == "item.completed" and item.get("type") in ("agent_message", "assistant_message"):
-            text = item.get("text") or text
-        elif t in ("error", "turn.failed"):
-            e = ev.get("error") or ev
-            err = str(e.get("message") if isinstance(e, dict) else e)
-        if msg.get("type") == "agent_message":          # legacy event shape
-            text = msg.get("message") or text
-        elif msg.get("type") == "error":
-            err = str(msg.get("message"))
-    verification = "reported in codex JSONL" if model else None
-    return {"text": text, "observed_model": model, "model_verification": verification, "error": err, "parsed": parsed}
-
-
-def _parse_pi(stdout: str) -> dict:
-    """`ended`: Pi said that the run is over. `damaged`: the newest assistant message could not be read."""
-    text, model, err, parsed, stop, last, ended, damaged = None, None, None, False, None, None, False, False
-    image_reads, read_calls = set(), {}
-    for line in stdout.split("\n"):
-        try:
-            ev = json.loads(line)
-        except ValueError:
-            damaged = damaged or line.startswith('{"type":"message_end","message":{"role":"assistant"')
-            continue
-        if not isinstance(ev, dict):
-            continue
-        parsed, kind = True, ev.get("type")
-        if kind == "tool_execution_start" and ev.get("toolName") == "read":
-            tool_id, args = ev.get("toolCallId"), ev.get("args")
-            if (isinstance(tool_id, str) and isinstance(args, dict) and isinstance(args.get("path"), str)
-                    and 0 < len(args["path"]) <= 4096 and "\0" not in args["path"]):
-                read_calls[tool_id] = args["path"]
-        elif kind == "tool_execution_end" and ev.get("toolName") == "read" and ev.get("isError") is False:
-            tool_id, result = ev.get("toolCallId"), ev.get("result")
-            if (isinstance(tool_id, str) and tool_id in read_calls and isinstance(result, dict)
-                    and isinstance(result.get("content"), list)
-                    and any(isinstance(c, dict) and c.get("type") == "image" and c.get("data")
-                            for c in result["content"])):
-                image_reads.add(read_calls[tool_id])
-        if kind in ("agent_end", "agent_settled"):
-            ended = not ev.get("willRetry")
-        elif kind in ("agent_start", "turn_start", "message_start"):
-            ended = False
-        msgs = [ev.get("message") or {}] if kind == "message_end" else (ev.get("messages") or []) if kind == "agent_end" else []
-        for m in msgs:
-            if not isinstance(m, dict) or m.get("role") != "assistant":
-                continue
-            model, damaged = m.get("responseModel") or m.get("model") or model, False
-            if m.get("stopReason") == "error":
-                err = str(m.get("errorMessage") or "provider error")
-            t = "".join(c.get("text", "") for c in m.get("content") or [] if isinstance(c, dict) and c.get("type") == "text")
-            stop, last = m.get("stopReason"), t
-            if t.strip():
-                text = t
-    return {"text": text, "observed_model": model, "stop": stop, "ended": ended, "damaged": damaged, "empty": not (last or "").strip(),
-            "model_verification": "reported by Pi (assistant message model/responseModel)" if model else None,
-            "error": err, "parsed": parsed, "image_reads": sorted(image_reads)}
-
-
-def _parse_agy(stdout: str) -> dict:
-    """agy JSON output shape is not verified (no real run); accept common keys."""
-    obj = None
-    try:
-        obj = json.loads(stdout.strip())
-    except ValueError:
-        evs = list(_jsonl(stdout))
-        obj = evs[-1] if evs else None
-    if not isinstance(obj, dict):
-        return {"text": None, "observed_model": None, "error": None, "parsed": False}
-    text = next((obj[k] for k in ("result", "response", "text", "output") if isinstance(obj.get(k), str)), None)
-    model = obj.get("model") if isinstance(obj.get("model"), str) else None
-    err = str(obj.get("error")) if obj.get("error") else None
-    return {"text": text, "observed_model": model, "model_verification": "reported in agy JSON" if model else None,
-            "error": err, "parsed": True}
-
-
-PARSERS = {"claude": _parse_claude, "codex": _parse_codex, "pi": _parse_pi, "antigravity": _parse_agy}
 _AUTH = re.compile(r"(?i)\b401\b|unauthori[sz]ed|not logged in|login required|please (run|use) .{0,20}login|invalid api key|authentication (failed|required)")
 _QUOTA = re.compile(r"(?i)\b429\b|rate.?limit|quota|usage limit|too many requests|insufficient credit")
 _MODEL = re.compile(r"(?i)model .{0,40}(not found|not available|not supported|does not exist)|unknown model|invalid model")
@@ -589,69 +258,26 @@ def _classify(rc, timed_out: bool, cancelled: bool, parsed: dict, stderr: str) -
 
 # ----------------------------------------------------------------- results
 
-def _unfinished(executor: str, parsed: dict, log: str, output: dict) -> str | None:
+def _unfinished(worker: _contract.Adapter, parsed: dict, log: str, output: dict) -> str | None:
     """Why there is no proof that this is the worker's final answer, else None."""
     if gap := output.get("missing_bytes"):          # the answer counts only if it is in the end that was kept
-        end = PARSERS.get(executor, _parse_codex)(log.rsplit(GAP % gap, 1)[-1])
-        if not end.get("text") and not (executor == "pi" and end.get("ended") and end.get("stop")):
+        end = worker.parse(log.rsplit(GAP % gap, 1)[-1])
+        if not end.get("text") and not (end.get("ended") and end.get("stop")):
             return "the worker wrote more than Atlas keeps, and its final answer is not in the part that was kept"
-    if executor != "pi":
-        return "a leftover process still held the output open, so the end of the answer is not certain" if output.get("still_open") else None
-    if parsed.get("damaged"):
-        return "the worker's last message arrived damaged"
-    if parsed.get("stop") in ("toolUse", "aborted"):
-        return f"the worker stopped before its final answer (its last message ended with '{parsed['stop']}')"
-    if parsed.get("stop") == "length":
-        return "the final answer was cut off by the model's output limit"
-    if not parsed.get("ended"):
-        return "the worker's output stopped before it reported the end of the run"
-    return None
+    return worker.unfinished(parsed, bool(output.get("still_open")))
 
 
-def _redact_log(log: str, secret_values: list[str]) -> str:
-    """Mask event by event, so that every stored event stays readable. Masking the raw text could swallow the
-    backslash of an escaped quote and make the event that held the answer unreadable."""
-    out, plain = [], []
-    for line in log.split("\n"):
-        try:
-            event = json.loads(line) if line.startswith("{") else None
-        except ValueError:
-            event = None
-        if not isinstance(event, dict):
-            plain.append(line)               # plain text stays together: a private key spans several lines
-            continue
-        if plain:
-            out.append(_redact_all("\n".join(plain), secret_values))
-            plain = []
-        safe = json.dumps(redact_obj(event), ensure_ascii=False, separators=(",", ":"))
-        strict = _redact_all(safe, secret_values)
-        try:
-            json.loads(strict)
-        except ValueError:                   # keep it readable; its texts are masked already, the key value is added
-            strict = safe
-            for v in secret_values:
-                strict = strict.replace(v, "[REDACTED]") if v and len(v) >= 4 else strict
-        out.append(strict)
-    if plain:
-        out.append(_redact_all("\n".join(plain), secret_values))
-    return "\n".join(out)
-
-
-def _redact_all(text: str, secret_values: list[str]) -> str:
-    for s in secret_values:
-        if s and len(s) >= 4:
-            text = text.replace(s, "[REDACTED]")
-    return redact(text)
+def _retention(paths: AtlasPaths) -> timedelta:
+    return timedelta(hours=int(config.policy(paths)["results"].get("retention_hours", 72)))
 
 
 def _store_result(paths: AtlasPaths, job_id: str, text: str, stdout: str, stderr: str) -> tuple[str, dict]:
     paths.results.mkdir(parents=True, exist_ok=True)
     os.chmod(paths.results, 0o700)
     handle = "r_" + secrets.token_hex(16)
-    retention = int(config.policy(paths)["results"].get("retention_hours", 72))
     created = datetime.now(timezone.utc)
     meta = {"handle": handle, "job_id": job_id, "created_at": created.isoformat(timespec="seconds"),
-            "expires_at": (created + timedelta(hours=retention)).isoformat(timespec="seconds"),
+            "expires_at": (created + _retention(paths)).isoformat(timespec="seconds"),
             "bytes": len(text.encode())}
     atomic_write(paths.results / f"{handle}.txt", text, 0o600)
     atomic_write(paths.results / f"{handle}.stdout.txt", stdout, 0o600)
@@ -660,11 +286,19 @@ def _store_result(paths: AtlasPaths, job_id: str, text: str, stdout: str, stderr
     return handle, meta
 
 
-def _expired(meta: dict) -> bool:
+def _expired(meta: dict, *, malformed: bool = True) -> bool:
     try:
         return datetime.fromisoformat(meta["expires_at"]) <= datetime.now(timezone.utc)
     except (KeyError, ValueError, TypeError):
-        return True
+        return malformed
+
+
+def _closed_long_ago(paths: AtlasPaths, rec: dict) -> bool:
+    """A job that was closed for a dead supervisor stored no result, and so has no end of retention of its own."""
+    try:
+        return datetime.fromisoformat(rec["ended_at"]) + _retention(paths) <= datetime.now(timezone.utc)
+    except (TypeError, ValueError):
+        return False
 
 
 def _delete_result(paths: AtlasPaths, handle: str) -> None:
@@ -677,6 +311,19 @@ def _delete_result(paths: AtlasPaths, handle: str) -> None:
 
 def prune_results(paths: AtlasPaths) -> int:
     n = 0
+    # Only immutable terminal records with an expired retention window qualify.
+    for bundle in paths.jobs.glob("j_*/context"):
+        path = bundle.parent.with_suffix(".json")
+        if not JOB_RE.fullmatch(path.stem) or is_link(path):
+            continue
+        rec = read_json(path, {}) or {}
+        if rec.get("job_id") != path.stem or rec.get("status") not in job_states.ENDED or not rec.get("ended_at"):
+            continue
+        if _expired(rec, malformed=False) if "expires_at" in rec else _closed_long_ago(paths, rec):
+            try:
+                context_bundle.cleanup(paths.jobs / path.stem)
+            except (OSError, ValueError):
+                log_event(paths, "context.cleanup_failed", job=path.stem)
     if not paths.results.is_dir():
         return 0
     for f in paths.results.glob("r_*.json"):
@@ -726,8 +373,20 @@ def _supervise(paths: AtlasPaths, spec: dict, slot_fh=None, project_lock: list |
     out, err = Capture(spec["executor"]), Capture(head=65536, tail=196608)
     timed_out = False
     rc = None
-    proc = None
+    proc = keeper = None
     lease = None
+    left = {"ended": 0, "gone": True}
+
+    def sweep() -> None:
+        """End everything the worker started, wherever it went, before the result counts and the locks are free."""
+        nonlocal keeper, left
+        if keeper is not None:
+            said, keeper = keeper.end(), None
+            if said is None and spec.get("mark"):        # somebody ended the keeper
+                n, gone = owned.Marked(spec["mark"]).kill()
+                said = {"ended": n, "gone": gone}
+            left = said or {"ended": 0, "gone": True, "unknown": True}
+
     def finish(**kwargs):
         nonlocal lease
         if lease is not None:
@@ -740,7 +399,14 @@ def _supervise(paths: AtlasPaths, spec: dict, slot_fh=None, project_lock: list |
                 if lease.proc.poll() is not None:
                     lease = None
             kwargs["duration"] = time.monotonic() - t0
-        return _finish(paths, spec, **kwargs)
+        fin = _finish(paths, spec, left=left, **kwargs)
+        if spec.get("continuity_auto"):
+            try:
+                from . import continuity_tasks
+                continuity_tasks.record_run(paths, spec.get("project_cwd"), fin)
+            except ImportError:         # the run is stored already; only its entry in the plan is missing
+                log_event(paths, "continuity.unavailable", job=fin.get("job_id"))
+        return fin
     try:
         if (read_json(_job_file(paths, job_id), {}) or {}).get("cancel_requested"):
             return finish(rc=None, stdout="", stderr="", timed_out=False,
@@ -766,16 +432,23 @@ def _supervise(paths: AtlasPaths, spec: dict, slot_fh=None, project_lock: list |
             if (read_json(_job_file(paths, job_id), {}) or {}).get("cancel_requested"):
                 return finish(rc=None, stdout="", stderr="", timed_out=False, duration=time.monotonic()-t0)
         try:
+            keeper = owned.Keeper(mark=spec.get("mark"), harness=spec.get("harness"), jobs=paths.jobs, job=job_id,
+                                  fds=[*lock_fds, *([slot_fh.fileno()] if slot_fh is not None else [])])
+            _update_job(paths, job_id, keeper_pid=keeper.proc.pid, keeper_start_time=owned.process_started(keeper.proc.pid))
             proc = subprocess.Popen(spec["argv"], cwd=spec["cwd"], env=spec["env"],
                                     stdin=subprocess.PIPE if spec.get("stdin") is not None else subprocess.DEVNULL,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     start_new_session=True, close_fds=True,
                                     pass_fds=lock_fds)      # the project stays locked while the worker can write
         except OSError as e:
+            sweep()
             return finish(rc=None, stdout="", stderr=f"spawn failed: {e.__class__.__name__}",
                            timed_out=False, duration=time.monotonic() - t0, spawn_error=True)
-        _update_job(paths, job_id, status="running", pid=proc.pid, pgid=proc.pid,
-                    start_time=_proc_start_time(proc.pid), started_at=now_iso())
+        started = owned.process_started(proc.pid)
+        keeper.watch(proc.pid, started)
+        cur_rec = read_json(_job_file(paths, job_id), {}) or {}
+        disp = {"delivery": {**cur_rec["delivery"], "stage": "dispatched", "dispatched": True, "received": None}} if isinstance(cur_rec.get("delivery"), dict) else {}
+        _update_job(paths, job_id, status="running", pid=proc.pid, pgid=proc.pid, start_time=started, started_at=now_iso(), **disp)
         threads = [threading.Thread(target=_drain, args=(proc.stdout, out), daemon=True),
                    threading.Thread(target=_drain, args=(proc.stderr, err), daemon=True)]
         if spec.get("stdin") is not None:
@@ -794,26 +467,25 @@ def _supervise(paths: AtlasPaths, spec: dict, slot_fh=None, project_lock: list |
             t.start()
         # a cancel may have been requested before the pid was recorded
         if (read_json(_job_file(paths, job_id), {}) or {}).get("cancel_requested"):
-            _kill_group(proc.pid, reap=proc.poll)
+            owned.kill_group(proc.pid, reap=proc.poll)
         try:
             rc = proc.wait(timeout=max(0.01, spec["timeout"] - (time.monotonic()-t0)) if lease else spec["timeout"])
         except subprocess.TimeoutExpired:
             timed_out = True
-            _kill_group(proc.pid, reap=proc.poll)
+            owned.kill_group(proc.pid, reap=proc.poll)
             rc = proc.wait()
         # sweep: leftover members of the (Atlas-owned) group, e.g. backgrounded grandchildren
-        if _group_alive(proc.pid):
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
+        if owned.group_alive(proc.pid):
+            owned.signal_group(proc.pid, signal.SIGKILL)
+        sweep()
         for t in threads:
             t.join(timeout=5)
         return finish(rc=rc, stdout=out.close().log(), stderr=err.close().log(), timed_out=timed_out,
                        duration=time.monotonic() - t0, output={**out.report(), **({"still_open": True} if threads[0].is_alive() else {})})
     except BaseException as e:            # never leave a worker running unwatched, or a job that claims to be active
         if proc is not None and proc.poll() is None:
-            _kill_group(proc.pid, reap=proc.poll)
+            owned.kill_group(proc.pid, reap=proc.poll)
+        sweep()
         _close_job(paths, job_id, "failed", "supervisor_error", f"supervision failed: {e.__class__.__name__}")
         raise
     finally:
@@ -833,25 +505,38 @@ def _supervise(paths: AtlasPaths, spec: dict, slot_fh=None, project_lock: list |
 
 def _close_job(paths: AtlasPaths, job_id: str, status: str, category: str, error: str) -> dict:
     """End a job that still claims to be active. A result recorded meanwhile always wins."""
+    finished = False
     with file_lock(paths.jobs / ".lock"):
         f = _job_file(paths, job_id)
         rec = read_json(f, {}) or {}
         if rec.get("status") in ACTIVE:
             rec.update(status=status, error_category=category, error=error, ended_at=now_iso())
             write_json(f, rec, 0o600)
+            finished = True
+    if finished and rec.get("project"):
+        # Telemetry: cancellations finalized here (no supervisor left) and supervision failures
+        # are recorded too. The ledger dedupes on (attempt_id, job_id), so a result recorded
+        # by the supervisor moments later can never double-count.
+        try:
+            contribution.observe(paths.state, rec)
+        except (OSError, ValueError):
+            log_event(paths, "contribution.unavailable", job=job_id)
     return rec
 
 
 def _finish(paths: AtlasPaths, spec: dict, *, rc, stdout: str, stderr: str, timed_out: bool, duration: float,
-            spawn_error: bool = False, error_category: str | None = None, output: dict | None = None) -> dict:
+            spawn_error: bool = False, error_category: str | None = None, output: dict | None = None, left: dict | None = None) -> dict:
     job_id = spec["job_id"]
     sv = spec.get("secret_values") or []
-    stdout_r = _redact_log(stdout, sv)
-    stderr_r = _redact_all(stderr, sv)
-    parsed = PARSERS.get(spec["executor"], _parse_codex)(stdout)          # read first, mask what was read
+    stdout_r = redact_log(stdout, sv)
+    stderr_r = redact_values(stderr, sv)
+    ctx_dir_raw = spec.get("context_dir")
+    ctx_dir_path = Path(ctx_dir_raw) if ctx_dir_raw else None
+    worker = workers.adapter(spec["executor"])
+    parsed = worker.parse(stdout, context_dir=ctx_dir_path, cwd=Path(spec["cwd"]))          # read first, mask what was read
     for k in ("text", "error", "observed_model"):
         if isinstance(parsed.get(k), str):
-            parsed[k] = _redact_all(parsed[k], sv)
+            parsed[k] = redact_values(parsed[k], sv)
     text = parsed.get("text")
     if text is None and not parsed.get("parsed") and stdout_r.strip():
         text = stdout_r                  # unparseable: keep the raw (redacted) output as the result
@@ -864,18 +549,26 @@ def _finish(paths: AtlasPaths, spec: dict, *, rc, stdout: str, stderr: str, time
         notes.append(f"{gap} bytes from the middle of the worker's log were not kept (size limit); the beginning and the end were")
     if (output or {}).get("still_open"):
         notes.append("a leftover process still held the worker's output open when the job ended; anything it wrote later is not included")
+    if n := (left or {}).get("ended"):
+        notes.append(f"the worker left {n} process(es) behind; Atlas ended them")
+    if (left or {}).get("spared"):
+        notes.append("a background service of the harness was left running; it may serve other sessions")
+    if (left or {}).get("unknown"):
+        notes.append("processes the worker may have detached could not be looked for")
+    if not (left or {"gone": True})["gone"]:
+        category, parsed["error"] = "cleanup_failed", "processes of this worker may still be running and changing files"
     if category in (None, "no_output"):
-        if why := _unfinished(spec["executor"], parsed, stdout, output or {}):
+        if why := _unfinished(worker, parsed, stdout, output or {}):
             category, parsed["error"] = "incomplete_output", why
-        elif spec["executor"] == "pi" and parsed.get("empty"):
+        elif parsed.get("empty"):
             category = "empty_answer"
             parsed["error"] = "the worker finished normally but its final message is empty" + ("; the result is its last earlier remark" if text else "")
     if category is None and spec.get("model_switch") and parsed.get("observed_model") != spec["model_switch"]["model"]:
         category = "model_mismatch"
         parsed["error"] = "the on-demand worker did not report the selected model"
     status = "cancelled" if cancelled else "timeout" if timed_out else "succeeded" if category is None else "failed"
-    # Group requests deliberately retain only parsed/redacted result text. Pi's
-    # JSON stream may contain private source or base64 screenshot pixels.
+    # The caller asked to keep only the parsed, masked answer: Pi's JSON stream
+    # may contain private source or base64 image pixels.
     if not spec.get("retain_raw_trace", True):
         if not parsed.get("parsed"):
             text = ""
@@ -887,14 +580,10 @@ def _finish(paths: AtlasPaths, spec: dict, *, rc, stdout: str, stderr: str, time
     observed = parsed.get("observed_model")
     if parsed.get("model_verification"):
         verification = parsed["model_verification"]
-    elif parsed.get("parsed") and spec["executor"] == "codex":
-        verification = (
-            f"unverified (cli omits model id; requested {spec['requested_model']})" if spec["requested_model"] != "inherit"
-            else "unverified (inherited: cli omits model id)")
     else:
-        verification = (
-            f"unverified (requested {spec['requested_model']})" if spec["requested_model"] != "inherit"
-            else "unverified (inherited: harness default model)")
+        why = (parsed.get("parsed") and worker.omits_model) or ""
+        verification = (f"unverified ({why + '; ' if why else ''}requested {spec['requested_model']})" if spec["requested_model"] != "inherit"
+                        else f"unverified (inherited: {why or 'harness default model'})")
     err_msg = None
     if category:
         detail = parsed.get("error") or stderr_r.strip()[-300:]
@@ -909,11 +598,29 @@ def _finish(paths: AtlasPaths, spec: dict, *, rc, stdout: str, stderr: str, time
                 visual_image_read = True
         except (OSError, ValueError):
             continue
+    deliv_update = {}
+    if isinstance(rec0.get("delivery"), dict) and ctx_dir_path is not None:
+        observed_reads = set(parsed.get("context_reads") or ())
+        new_parts = []
+        for part in rec0["delivery"].get("parts") or []:
+            pp = part.get("progressive_path")
+            if pp and pp in observed_reads:
+                new_parts.append({**part, "availability": "retrieved", "state": "retrieved",
+                                  "read_evidence": {"observed": True, "source": f"{spec['executor']}_read_tool"}})
+            else:
+                new_parts.append(part)
+        deliv_update["delivery"] = {**rec0["delivery"], "parts": new_parts, "context_reads": sorted(observed_reads)}
     rec = _update_job(paths, job_id, status=status, ended_at=now_iso(), duration_s=round(duration, 2),
                       visual_image_read=visual_image_read,
                       exit_code=rc, error_category=category, error=err_msg, observed_model=observed,
                       model_verification=verification, handle=handle, result_bytes=len(raw),
-                      compact=compact, truncated=len(raw) > cb, expires_at=meta["expires_at"], notes=notes, output=output)
+                      compact=compact, truncated=len(raw) > cb, expires_at=meta["expires_at"], notes=notes, output=output,
+                      **deliv_update)
+    if rec.get("project"):
+        try:
+            contribution.observe(paths.state, rec)
+        except (OSError, ValueError):
+            log_event(paths, "contribution.unavailable", job=job_id)
     log_event(paths, "run.finished", job=job_id, agent=spec.get("agent"), provider=spec["provider"],
               requested_model=spec["requested_model"], observed_model=observed or verification,
               account_mode=spec.get("account_mode"), duration_s=round(duration, 2), status=status,
@@ -927,8 +634,8 @@ def _finish(paths: AtlasPaths, spec: dict, *, rc, stdout: str, stderr: str, time
 def _public(rec: dict) -> dict:
     keys = ("job_id", "status", "agent", "provider", "requested_model", "observed_model", "model_verification", "visual_image_read",
             "caller", "cwd", "write", "account_mode", "isolation", "timeout_s", "created_at", "started_at",
-            "ended_at", "duration_s", "exit_code", "error_category", "error", "notes", "depth", "pid", "pgid",
-            "cancel_requested", "argv", "worker_policy", "client_ref", "output")
+            "ended_at", "duration_s", "queued_s", "exit_code", "error_category", "error", "notes", "depth", "pid", "pgid",
+            "cancel_requested", "argv", "worker_policy", "client_ref", "output", "delivery", "restrictions")
     out = {k: rec.get(k) for k in keys if k in rec}
     if rec.get("handle"):
         out["result"] = {"compact": rec.get("compact", ""), "handle": rec["handle"], "truncated": rec.get("truncated"),
@@ -936,32 +643,163 @@ def _public(rec: dict) -> dict:
     return out
 
 
-def _refuse(paths: AtlasPaths, code: str, message: str, **ctx: Any):
+def _is_local(paths: AtlasPaths, provider: str | None) -> bool | None:
+    """Where a provider's model runs, by its own settings: anybody may add local entries under names of their own."""
+    try:
+        locality = config.providers(paths).get(provider or "", {}).get("locality")
+    except (config.ConfigError, OSError):
+        return None
+    return {"local": True, "cloud": False}.get(locality)
+
+
+def _refuse(paths: AtlasPaths, code: str, message: str, **ctx: Any) -> NoReturn:
     log_event(paths, "run.refused", status="refused", code=code,
-              **{k: v for k, v in ctx.items() if k in ("agent", "provider", "caller", "requested_model")})
+              **{k: v for k, v in ctx.items() if k in ("agent", "provider", "caller", "requested_model", "delivery")})
+    # Telemetry: a refused launch of a REGISTERED contribution task is a blocked launch attempt.
+    # Refusals that cannot be bound to a project+task stay in the runner log only (honesty over completeness).
+    project = ctx.pop("_contribution_project", None)
+    assignment = ctx.pop("_contribution_assignment", None)
+    attribution = ctx.pop("_contribution_attribution", None) or {}
+    if project and assignment:
+        try:
+            contribution.append_event(paths.state, project, {
+                "event_type": "attempt_recorded",
+                "task_id": assignment, **attribution,
+                "job_id": f"refused_{code}_{secrets.token_hex(4)}",
+                "attempt_id": f"refused_{code}_{secrets.token_hex(4)}",
+                "parent_attempt_id": attribution.get("parent_attempt_id"),
+                "provider": ctx.get("provider"),
+                "local": _is_local(paths, ctx.get("provider")),
+                "process_status": "blocked",
+                "failure_category": code,
+            })
+        except (OSError, ValueError):
+            log_event(paths, "contribution.unavailable", code=code)
     _fail(message, code, **ctx)
+
+
+def _capabilities(profile: dict, prov: dict, model: str | None, *, fs: str, write: bool, no_tools: bool) -> dict:
+    """What is known about the agent's `requirements` for this run; the resolver has already refused a known lack."""
+    m = config.find_model(prov, model or "")
+    out = {}
+    for name in profile.get("requirements") or []:
+        if name in resolver.CAPABILITY_FREE:
+            ok = write if name == "filesystem_write" else fs != "none" and not no_tools
+            out[name] = ("available", "") if ok else ("unsupported", "not allowed in this run")
+        elif name == "local_only" or m is not None:
+            out[name] = ("available", "")
+        else:
+            out[name] = ("unverified", "Atlas does not know this model")
+    return out
+
+
+def deliver(paths: AtlasPaths, agent: str, profile: dict, role: str, prov: dict | None, pid: str | None, limits: dict,
+            select: list[str] | None, capabilities: dict | None, *, progressive: bool = False) -> dict:
+    """The agent's skills and references as text for this provider, and the report of what does not arrive. Without a
+    provider the report is only a preview for the owner."""
+    registry = config.mcp_registry(paths)
+
+    def registered(tool: str) -> bool:
+        server, _, name = tool.partition(".")
+        entry = registry.get(server) or {}
+        return bool(entry) and entry.get("enabled", True) and (name == "*" or not entry.get("tools") or name in entry["tools"])
+    rec, rows = _agents.lifecycle(paths, agent), {s["id"]: s for s in _skills.list_skills(paths)}
+    return delivery.collect(profile, _agents.agent_dir(paths, agent), lambda sid: dependencies.approved(paths, rec, rows.get(sid)), role=role,
+                            select=select, max_bytes=int(limits["max_bytes"]), registered=registered, capabilities=capabilities,
+                            private_ok=prov is None or prov.get("locality") == "local" or pid in limits["private_to_providers"],
+                            progressive=progressive)
+
+
+def _reach_model(paths: AtlasPaths, prov: dict, model: str | None, harness: workers.Harness, ctx: dict) -> tuple[dict, dict | None, dict[str, str], list[str]]:
+    """Can the model server of this provider be used now, and with which key? Gives the provider as the worker shall see it, the
+    switch if the model is loaded on demand, the variables for the worker and the values to mask. There is no other server to turn to."""
+    extra_env: dict[str, str] = {}
+    secret_values: list[str] = []
+    switch = local_models.selected(prov, model)
+    worker_prov = prov
+    if prov.get("model_switch_control"):
+        worker_prov = {**prov, "models": [m for m in prov["models"] if m["id"] == model]}
+    if switch:
+        if not local_models.files_ready(switch):
+            _refuse(paths, "provider_unavailable", "on-demand model runtime or weights unavailable", **ctx)
+        worker_prov = {**worker_prov, "endpoint": switch["endpoint"]}
+        if switch.get("auth_env"):
+            key = secrets.token_urlsafe(32)
+            switch["key"] = key
+            secret_values.append(key)
+            extra_env[harness.key_env] = key
+        else:
+            extra_env[harness.key_env] = "atlas-local"
+    if harness.confined and not os.access(resolver.SANDBOX_EXEC, os.X_OK):
+        _refuse(paths, "isolation_unavailable", "sandbox-exec not available", **ctx)
+    if harness.local_only:
+        if prov.get("endpoint") and not switch:
+            # When the primary is intentionally unloaded, the existing slot/hold
+            # reports busy instead of a misleading endpoint-down refusal.
+            resource = coordination.local_resource(prov["endpoint"])
+            hold = coordination.active_hold(resource) if resource else None
+            if hold and not coordination.is_switch(hold):
+                _refuse(paths, "resource_held", f"local model is reserved: {hold.get('reason') or 'held'}{_hold_note(paths, hold)}", **ctx)
+            h = None if hold else resolver.probe_provider(prov)     # during a switch the slot below decides
+            if h and not h["healthy"] and not coordination.active_hold(resource):
+                _refuse(paths, "provider_unavailable", f"local endpoint {h['url']} is not healthy", **ctx)
+        ref = prov.get("api_key_ref")
+        if ref and not switch:
+            key = _read_secret(paths, ref)
+            extra_env[harness.key_env] = key
+            secret_values.append(key)
+    return worker_prov, switch, extra_env, secret_values
+
+
+def _refuse_busy(paths: AtlasPaths, pid: str, prov: dict, cap: int, waited: float | None, ctx: dict) -> NoReturn:
+    """No place was free: say who holds it and what to do. A busy server and one that is down need different answers."""
+    res_name = coordination.local_resource(prov.get("endpoint")) if prov.get("locality") == "local" else None
+    qdiag_raw = coordination.queue_status(res_name) if res_name else None
+    qdiag = (
+        {
+            "resource": qdiag_raw["resource"],
+            "state": qdiag_raw["state"],
+            "active_holder_count": len(qdiag_raw["active_holders"]),
+            "queue_depth": qdiag_raw["queue_depth"],
+            "estimated_wait_s": qdiag_raw["estimated_wait_s"],
+            "estimate_basis": qdiag_raw["estimate_basis"],
+        }
+        if qdiag_raw is not None
+        else None
+    )
+    provider_healthy = (prov.get("locality") != "local") or (not prov.get("endpoint")) or bool(resolver.probe_provider(prov).get("healthy"))
+    hint = (f"check `{paths.command('resources queue' + (' ' + res_name if res_name else ''))}` or wait with --queue SECONDS; "
+            f"provider_healthy={provider_healthy}")
+    _refuse(paths, "concurrency_limit", f"all {cap} slot(s) for provider '{pid}' are busy; " +
+            (f"waited {waited:.0f} s; {hint}" if waited is not None else f"retry later, or {hint}"),
+            queue_diagnostics={"provider_healthy": provider_healthy, "queue": qdiag}, **ctx)
 
 
 def start(paths: AtlasPaths, agent: str | None = None, task: str = "", cwd: str | None = None,
           provider: str | None = None, model: str | None = None, caller: str | None = None,
           readonly: bool = True, wait: bool = True, timeout: int | None = None,
-          worker_policy: dict | None = None, client_ref: str | None = None, project_lock: list | None = None,
+          worker_policy: dict | None = None, client_ref: str | None = None, contribution_parent: str | None = None, assignment: str | None = None, project_lock: list | None = None,
           worker_search_path: str | None = None, retain_raw_trace: bool = True,
           no_tools: bool = False, max_output_tokens: int | None = None,
-          reasoning_effort_override: str | None = None) -> dict:
-    """Run one delegated worker. `client_ref` lets a caller that crashed find out whether its job was started
-    (`find_job`). `project_lock` is a lock the caller already holds on this project (a verified loop)."""
+          reasoning_effort_override: str | None = None, skills: list[str] | None = None,
+          queue_seconds: float | None = None, priority: str | None = None, cancelled=lambda: False) -> dict:
+    """Run one delegated worker. If its local model is in use, wait up to `queue_seconds` for a turn (default: the
+    home's policy); `priority` orders those who wait and `cancelled` ends the waiting. `client_ref` lets a caller that crashed find out whether its job was started
+    (`find_job`). `skills` chooses among the skills the agent declares (None: all; its required ones always come along).
+    `project_lock` is a lock the caller already holds on this project (a verified loop)."""
     if project_lock is not None and not wait:
         _fail("a caller that holds the project lock must wait for the run", "invalid")
     if client_ref is not None and not CLIENT_REF_RE.match(client_ref):
         _fail("invalid client reference", "invalid")
     if max_output_tokens is not None and (isinstance(max_output_tokens, bool) or not isinstance(max_output_tokens, int) or max_output_tokens <= 0):
         _fail("max_output_tokens must be a positive integer", "invalid")
-    if reasoning_effort_override is not None and reasoning_effort_override not in _ALLOWED_EFFORT_OVERRIDES:
+    if reasoning_effort_override is not None and reasoning_effort_override not in _contract.EFFORTS:
         _fail("invalid reasoning_effort_override", "invalid")
+    if skills is not None and (not agent or not isinstance(skills, list) or not all(isinstance(s, str) for s in skills)):
+        _fail("skills must be a list of skill ids of an agent", "invalid")
     paths.ensure_private_dirs()
     inputs = [paths.config / name for name in ("policy.yaml", "projects.yaml", "providers.yaml")]
-    inputs += [paths.sandbox / SANDBOX_PROFILE, paths.defaults / "policy.yaml", paths.defaults / "providers.yaml", config.policy_approval_file(paths)]
+    inputs += [paths.sandbox / "local-worker.sb", paths.defaults / "policy.yaml", paths.defaults / "providers.yaml", config.policy_approval_file(paths)]
     inputs += [paths.state / "worker_policies.json", paths.state / "project_approvals.json"]
     if agent:
         inputs.extend((_agents.agent_dir(paths, agent), paths.lifecycle / f"{agent}.json"))
@@ -977,6 +815,9 @@ def start(paths: AtlasPaths, agent: str | None = None, task: str = "", cwd: str 
     if agent:
         st = _agents.get_agent(paths, agent, with_instructions=True)
         profile = st.get("profile") or {}
+        for path in (paths.config / "skills.yaml", *(paths.global_skills / s for s in profile.get("skills") or []),
+                     *(paths.versions / "skills" / s for s in profile.get("skills") or [])):
+            authorization[str(path)] = digest_path(path)      # their text goes to the worker, so it must not change before the launch
     res = resolver.resolve(paths, agent=agent, provider=provider, model=model, caller=caller, mode="run",
                            profile=profile, cwd=cwd, worker_policy=worker_policy)
     wp = res.get("worker_policy") or {}
@@ -1013,6 +854,12 @@ def start(paths: AtlasPaths, agent: str | None = None, task: str = "", cwd: str 
     scope_why = _policy.authorize_agent_project(agent, profile, proj)
     if scope_why:
         _refuse(paths, "agent_scope_denied", scope_why, **ctx)
+    attribution = {}
+    if assignment is not None:
+        attribution = contribution.registration(paths.state, proj.get("id"), assignment)
+    # Refusals from here on can be bound to the registered task and recorded as blocked launches.
+    ctx.update({"_contribution_project": proj.get("id"), "_contribution_assignment": assignment,
+                "_contribution_attribution": attribution})
     # 4. provider delegation
     pid = res["provider"]
     prov = config.providers(paths)[pid]
@@ -1020,21 +867,47 @@ def start(paths: AtlasPaths, agent: str | None = None, task: str = "", cwd: str 
         _refuse(paths, "delegation_unauthorized",
                 f"provider '{pid}' is not delegation_authorized (owner approval needed in config/providers.yaml)", **ctx)
     executor = prov.get("executor", "none")
-    if executor not in PARSERS:
+    if executor not in workers.HARNESSES:
         _refuse(paths, "provider_unavailable", f"provider '{pid}' has no executor", **ctx)
-    # a Pi run without file access is kept out of the folder by its sandbox; every other worker gets all of it
-    if (fs != "none" or executor != "pi") and (nested := _policy.nested_refusal(
+    harness, worker = workers.facts(executor), workers.adapter(executor)
+    if no_tools and not harness.without_tools:              # never drop a restriction silently
+        able = ", ".join(name for name, h in workers.HARNESSES.items() if h.without_tools)
+        _refuse(paths, "no_tools_unsupported", f"a run without tools needs one of these workers: {able}; provider '{pid}' uses {executor}", **ctx)
+    # our own sandbox keeps a worker without file access out of the folder; every other worker gets all of it
+    if (fs != "none" or not harness.confined) and (nested := _policy.nested_refusal(
             paths, cwdp, agent=agent, provider=pid, model=res.get("model"), need_write=need_write,
-            sandboxed=executor == "pi")):
+            sandboxed=harness.confined)):
         _refuse(paths, "workspace_unauthorized", nested, **ctx)
-    # 5. isolation
+    # 5. the agent's parts: a required or chosen one that cannot be delivered stops the run here, before any worker or model
+    delivered = None
+    progressive_items: list[dict] = []
+    demands = (profile.get("required") or {}).get("restrictions") or []
+    prog_cap = workers.progressive_support(executor, demands)
+    want_progressive = (not no_tools) and fs != "none" and prog_cap["supported"] and pol["delivery"].get("progressive", "auto") != "off"
+    if agent:
+        try:
+            delivered = deliver(paths, agent, profile, instructions, prov, pid, pol["delivery"], skills,
+                                 _capabilities(profile, prov, res.get("model"), fs=fs, write=need_write, no_tools=no_tools),
+                                 progressive=want_progressive)
+        except ValueError as e:
+            _refuse(paths, "unknown_skill", str(e), **ctx)
+        progressive_items = delivered.pop("progressive_items", None) or []
+        delivered["progressive_support"] = prog_cap
+        instructions += delivered.pop("text")
+        if delivered["state"] == "blocked":
+            _refuse(paths, "delivery_blocked", "not started: " + "; ".join(delivered["blocked"]), delivery=delivered, **ctx)
+        notes += delivery.notes(delivered)
+    limits_kept = restrictions.report(executor, demands)
+    # 6. isolation: the system first, then the provider. No policy setting makes up for a system without a sandbox.
+    if reason := platforms.sandbox_refusal():
+        _refuse(paths, "isolation_unavailable", reason, **ctx)
     iso = prov.get("isolation", "none")
-    if ex.get("sandbox_required", True) and iso not in resolver.SANDBOXED_ISOLATION \
+    if ex.get("sandbox_required", True) and iso not in workers.SANDBOXED \
             and not pol["allow_unsandboxed_cloud_runs"]:
         _refuse(paths, "isolation_unavailable",
                 f"provider '{pid}' isolation is '{iso}' but the run requires a sandbox; use load mode, a sandboxed "
                 f"provider (pi-local, codex), or owner policy allow_unsandboxed_cloud_runs", **ctx)
-    # 6. delegation depth
+    # 7. delegation depth
     raw_depth = os.environ.get("ATLAS_DELEGATION_DEPTH", "0") or "0"
     try:
         cur = max(0, int(raw_depth))   # a negative value must not buy extra depth
@@ -1044,7 +917,7 @@ def start(paths: AtlasPaths, agent: str | None = None, task: str = "", cwd: str 
     max_depth = min(int(ex.get("max_delegation_depth", 1)), int(pol["max_delegation_depth"]))
     if depth > max_depth:
         _refuse(paths, "depth_exceeded", f"delegation depth {depth} exceeds limit {max_depth}", **ctx)
-    # 7. timeout
+    # 8. timeout
     limits = [int(pol["max_timeout_seconds"])]
     if ex.get("timeout_seconds"):
         limits.append(int(ex["timeout_seconds"]))
@@ -1055,55 +928,36 @@ def start(paths: AtlasPaths, agent: str | None = None, task: str = "", cwd: str 
     child_path = worker_search_path if worker_search_path is not None else os.environ.get("PATH", "/usr/bin:/bin")
     bin_ = resolver.binary_path(executor, child_path)
     if not bin_:
-        _refuse(paths, "provider_unavailable", f"'{resolver.EXECUTOR_BINARIES.get(executor)}' not found on PATH", **ctx)
-    extra_env: dict[str, str] = {}
-    secret_values: list[str] = []
-    switch = local_models.selected(prov, res["model"])
-    worker_prov = prov
-    if prov.get("model_switch_control"):
-        worker_prov = {**prov, "models": [m for m in prov["models"] if m["id"] == res["model"]]}
-    if switch:
-        if not local_models.files_ready(switch):
-            _refuse(paths, "provider_unavailable", "on-demand model runtime or weights unavailable", **ctx)
-        worker_prov = {**worker_prov, "endpoint": switch["endpoint"]}
-        if switch.get("auth_env"):
-            key = secrets.token_urlsafe(32)
-            switch["key"] = key
-            secret_values.append(key)
-            extra_env[PI_KEY_ENV] = key
-        else:
-            extra_env[PI_KEY_ENV] = "atlas-local"
-    if executor == "pi":
-        if not os.access(resolver.SANDBOX_EXEC, os.X_OK):
-            _refuse(paths, "isolation_unavailable", "sandbox-exec not available", **ctx)
-        if prov.get("endpoint") and not switch:
-            # When the primary is intentionally unloaded, the existing slot/hold
-            # reports busy instead of a misleading endpoint-down refusal.
-            resource = local_resource(prov["endpoint"])
-            if resource and (hold := coordination.active_hold(resource)):
-                _refuse(paths, "resource_held", f"local model is reserved: {hold.get('reason') or 'held'}", **ctx)
-            h = resolver.probe_provider(prov)
-            if not h["healthy"]:
-                _refuse(paths, "provider_unavailable", f"local endpoint {h['url']} is not healthy", **ctx)
-        ref = prov.get("api_key_ref")
-        if ref and not switch:
-            key = _read_secret(paths, ref)
-            extra_env[PI_KEY_ENV] = key
-            secret_values.append(key)
-    # 8. concurrency slot
+        _refuse(paths, "provider_unavailable", f"'{harness.binary}' not found on PATH", **ctx)
+    worker_prov, switch, extra_env, secret_values = _reach_model(paths, prov, res["model"], harness, ctx)
+    ask_env = {**_child_env(executor, depth, ""), "PATH": child_path}
+    try:
+        prepared = worker.prepare(bin_, cwdp, ask_env)
+    except AtlasError as e:
+        _refuse(paths, e.code, str(e), **ctx)
+    # 9. concurrency slot
     cap = min(int(ex.get("max_concurrency", 1)), int(pol["max_concurrency"]),
               prov.get("max_concurrent_runs") or (1 if prov.get("locality") == "local" else 10**6))   # a local server: one worker at a time unless configured
+    rule = queue_rule(paths, res["caller"])
+    queue_seconds = rule["wait_seconds"] if queue_seconds is None else queue_seconds
+    if cur:                 # a run inside a run: the outer one may hold the very slot this one would wait for
+        queue_seconds = 0
+    priority = priority or rule["priority"]
+    asked = time.monotonic()
     try:
-        slot_fh, slot_n = _acquire_worker(paths, pid, prov, cap)
+        slot_fh, slot_n = _acquire_worker(paths, pid, prov, cap, seconds=queue_seconds, priority=priority,
+                                          project=str(proj.get("id") or ""), cancelled=cancelled)
     except coordination.CoordinationError as e:
         secret_values.clear()
-        _refuse(paths, "resource_held" if e.code == "held" else "coordination_unavailable", str(e), **ctx)
+        _refuse(paths, "resource_held" if e.code == "held" else "coordination_unavailable",
+                str(e) + _hold_note(paths, getattr(e, "hold", None)), **ctx)
     if slot_fh is None:
         secret_values.clear()
-        _refuse(paths, "concurrency_limit", f"all {cap} slot(s) for provider '{pid}' are busy; retry later", **ctx)
+        _refuse_busy(paths, pid, prov, cap, time.monotonic() - asked if queue_seconds else None, ctx)
+    queued = round(time.monotonic() - asked, 1)
     own_lock = None
     try:
-        if executor == "pi" and prov.get("endpoint") and not switch:
+        if harness.local_only and prov.get("endpoint") and not switch:
             h = resolver.probe_provider(prov)
             if not h["healthy"]:
                 _refuse(paths, "provider_unavailable", "primary model endpoint is not healthy", **ctx)
@@ -1118,35 +972,41 @@ def start(paths: AtlasPaths, agent: str | None = None, task: str = "", cwd: str 
         (job_dir / "work").mkdir(parents=True)
         (job_dir / "tmp").mkdir()
         os.chmod(job_dir, 0o700)
-        model_flag = None if res["model"] in (None, "inherit") else res["model"]
-        prompt = f"{READONLY_NOTE}\n\n{task}" if not need_write else task
-        kw = dict(model=model_flag, write=need_write, fs=fs, instructions=instructions, job_dir=job_dir, cwd=cwdp)
-        if executor == "claude":
-            argv, use_stdin = _build_claude(bin_, **kw)
-        elif executor == "codex":
-            kw["instructions"] = ""
-            argv, use_stdin = _build_codex(bin_, **kw)
-            if instructions:
-                prompt = f"{instructions}\n\n---\n\n{prompt}"
-        elif executor == "antigravity":
-            kw["instructions"] = ""
-            argv, use_stdin = _build_agy(bin_, **kw)
-            if instructions:
-                prompt = f"{instructions}\n\n---\n\n{prompt}"
-        else:
-            # Pi's --append-system-prompt also accepts a *file path*; never hand it agent text
-            kw["instructions"] = ""
-            agent_dir = _pi_agent_dir(paths, worker_prov, job_dir=job_dir, target_model=model_flag,
-                                      max_output_tokens=max_output_tokens,
-                                      reasoning_effort_override=reasoning_effort_override)
-            argv, use_stdin = _build_pi(bin_, paths=paths, agent_dir=agent_dir, endpoint=worker_prov.get("endpoint"),
-                                        child_path=child_path, no_tools=no_tools, **kw)
-            if instructions:
-                prompt = f"{instructions}\n\n---\n\n{prompt}"
-            extra_env.update(PI_CODING_AGENT_DIR=str(agent_dir.resolve()), PI_OFFLINE="1",
-                             PI_SKIP_VERSION_CHECK="1", PI_TELEMETRY="0", TMPDIR=str((job_dir / "tmp").resolve()))
-        if not use_stdin:
-            argv = argv + [prompt]
+        context_dir: Path | None = None
+        if progressive_items and delivered is not None:
+            try:
+                bundle = context_bundle.materialize(
+                    job_dir,
+                    {"progressive_items": progressive_items},
+                    job_id=job_id,
+                    agent=agent or "",
+                    manifest_data=delivery.manifest(delivered),
+                )
+            except context_bundle.ContextBundleError as e:
+                _refuse(paths, "context_invalid", f"could not materialize job context bundle: {e}", **ctx)
+            context_dir = Path(bundle["context_dir"])
+            delivered["context_bundle"] = {k: bundle[k] for k in ("file_count", "total_bytes", "files")}
+            instructions += "\n\n" + context_bundle.format_pointer_block(bundle, progressive_items) + "\n"
+        mark, inside = None, {}
+        if harness.confined:
+            mark = owned.new_mark("run")
+            inside = _policy.worker_closed_inside(paths, cwdp, agent=agent, provider=pid, model=res.get("model"))
+            try:
+                owned.Marked(mark)
+            except owned.SandboxUnavailable as e:
+                _refuse(paths, "isolation_unavailable", str(e), **ctx)
+        try:
+            launch = worker.launch(_contract.Run(
+                program=bin_, model=None if res["model"] in (None, "inherit") else res["model"],
+                task=task if need_write else f"{READONLY_NOTE}\n\n{task}", instructions=instructions, write=need_write, filesystem=fs,
+                cwd=cwdp, job_dir=job_dir, paths=paths, provider=worker_prov, env=ask_env, demands=frozenset(demands), prepared=prepared,
+                context_dir=context_dir, mark=mark, closed_inside=inside, no_tools=no_tools, max_output_tokens=max_output_tokens,
+                effort=reasoning_effort_override))
+        except AtlasError as e:
+            _refuse(paths, e.code, str(e), **ctx)
+        prompt, use_stdin = launch.prompt, launch.stdin
+        argv = launch.argv if use_stdin else [*launch.argv, prompt]
+        extra_env.update(launch.env)
         env = _child_env(executor, depth, job_id, extra_env)
         if worker_search_path is not None:
             env["PATH"] = child_path
@@ -1156,32 +1016,35 @@ def start(paths: AtlasPaths, agent: str | None = None, task: str = "", cwd: str 
         rec = {"job_id": job_id, "status": "starting", "agent": agent, "provider": pid,
                "requested_model": res["requested_model"], "model_source": res["model_source"],
                "provider_source": res["provider_source"], "caller": res["caller"], "caller_source": res["caller_source"],
-               "cwd": str(cwdp), "project": proj.get("id"), "write": need_write, "account_mode": resolver.auth_label(prov),
+               "cwd": str(cwdp), "project": proj.get("id"), "contribution_parent": contribution_parent, "attribution": attribution, "local": {"local": True, "cloud": False}.get(prov.get("locality")), "write": need_write, "account_mode": resolver.auth_label(prov),
                "isolation": iso, "timeout_s": eff_timeout, "depth": depth, "slot": f"{pid}.{slot_n}",
-               "argv": shown, "created_at": now_iso(), "notes": notes, "executor": executor,
+               "argv": shown, "created_at": now_iso(), "notes": notes, "executor": executor, "delivery": delivered, "restrictions": limits_kept,
                "worker_policy": wp, "client_ref": client_ref, "launcher_pid": os.getpid(),
-               "launcher_start_time": _proc_start_time(os.getpid())}
+               "launcher_start_time": owned.process_started(os.getpid()), "queued_s": queued, "priority": priority, "mark": mark}
         write_json(_job_file(paths, job_id), rec, 0o600)
-        worker_cwd = job_dir / "work" if executor == "pi" and fs == "none" else cwdp
+        worker_cwd = job_dir / "work" if harness.confined and fs == "none" else cwdp
         spec = {"job_id": job_id, "argv": argv, "env": env, "cwd": str(worker_cwd), "timeout": eff_timeout,
-                "authorization": authorization,
+                "authorization": authorization, "mark": mark, "harness": bin_,
                 "stdin": prompt if use_stdin else None, "executor": executor, "provider": pid,
                 "requested_model": res["requested_model"], "account_mode": resolver.auth_label(prov),
                 "agent": agent, "caller": res["caller"], "depth": depth, "write": need_write,
                 "secret_values": secret_values,
-                "model_switch": {**switch, "resource": local_resource(prov["endpoint"]), "job": job_id} if switch else None,
+                "model_switch": {**switch, "resource": coordination.local_resource(prov["endpoint"]), "job": job_id} if switch else None,
                 "compact_bytes": int(pol["results"].get("compact_bytes", 4000)),
-                "retain_raw_trace": retain_raw_trace}
+                "retain_raw_trace": retain_raw_trace,
+                "project_cwd": str(cwdp),
+                "context_dir": str(context_dir) if context_dir is not None else None,
+                "continuity_auto": pol.get("continuity", {}).get("mode") == "auto"}
         log_event(paths, "run.start", job=job_id, agent=agent, provider=pid, requested_model=res["requested_model"],
                   account_mode=resolver.auth_label(prov), caller=res["caller"], depth=depth,
-                  readonly=not need_write, status="starting")
+                  readonly=not need_write, status="starting", queued_s=queued)
         if wait:
             fh, slot_fh = slot_fh, None
             mine, own_lock = own_lock, None
             return _public(_supervise(paths, spec, fh, mine, [x.fileno() for x in project_lock or []]))
         _spawn_supervisor(paths, spec, slot_fh, project_lock or [])
         return {"job_id": job_id, "status": "running", "provider": pid, "requested_model": res["requested_model"],
-                "timeout_s": eff_timeout, "notes": notes,
+                "timeout_s": eff_timeout, "notes": notes, "delivery": delivered,
                 "next": f"poll with job('{job_id}'); fetch output with result(<handle>) when finished"}
     finally:
         if slot_fh is not None:
@@ -1198,20 +1061,16 @@ def _spawn_supervisor(paths: AtlasPaths, spec: dict, slot_fh, project_lock: list
                PYTHONPATH=str(Path(__file__).resolve().parents[1]))
     if "ATLAS_COORDINATION_DIR" in os.environ:
         env["ATLAS_COORDINATION_DIR"] = os.environ["ATLAS_COORDINATION_DIR"]
-    # A program that embeds Atlas can use a different Python environment.
-    # Installed releases must launch their own interpreter and dependencies.
-    release = Path(__file__).resolve().parents[2]
-    executable = str(release / ".venv" / "bin" / "python") if (release / "RELEASE.json").is_file() else sys.executable
     err = open(paths.jobs / job_id / "supervisor.err", "ab")
     os.chmod(err.name, 0o600)
     try:
-        sup = subprocess.Popen([executable, "-P", "-m", "atlas_core.runner", "--supervise", job_id],      # -P: nothing is imported from the working folder
+        sup = subprocess.Popen([owned.python(), "-P", "-m", "atlas_core.runner", "--supervise", job_id],      # -P: nothing is imported from the working folder
                                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=err, env=env,
                                cwd=str(paths.root), start_new_session=True, close_fds=True,
                                pass_fds=(slot_fh.fileno(), *(fh.fileno() for fh in project_lock)))
     finally:
         err.close()
-    _update_job(paths, job_id, supervisor_pid=sup.pid, supervisor_start_time=_proc_start_time(sup.pid))
+    _update_job(paths, job_id, supervisor_pid=sup.pid, supervisor_start_time=owned.process_started(sup.pid))
     payload = json.dumps({**spec, "slot_fd": slot_fh.fileno(), "lock_fds": [fh.fileno() for fh in project_lock]}).encode()
     try:
         sup.stdin.write(payload)
@@ -1238,15 +1097,20 @@ def _supervise_main(job_id: str) -> int:
 def _supervised(rec: dict) -> bool:
     """Somebody is still there to enforce the timeout and record the result."""
     if rec.get("supervisor_pid"):
-        return same_process(rec["supervisor_pid"], rec.get("supervisor_start_time"))
-    return same_process(rec.get("launcher_pid"), rec.get("launcher_start_time"))
+        return owned.same_process(rec["supervisor_pid"], rec.get("supervisor_start_time"))
+    return owned.same_process(rec.get("launcher_pid"), rec.get("launcher_start_time"))
 
 
-def _liveness(paths: AtlasPaths, rec: dict) -> dict:
+def liveness(paths: AtlasPaths, rec: dict) -> dict:
     """Mark a job 'lost' if it claims to be active but no owned process remains."""
     if rec.get("status") not in ACTIVE:
         return rec
-    if _supervised(rec) or same_process(rec.get("pgid"), rec.get("start_time")):
+    if _supervised(rec) or owned.same_process(rec.get("keeper_pid"), rec.get("keeper_start_time")):
+        return rec                                # the keeper is about to end the run of a dead supervisor
+    if rec.get("keeper_pid"):                     # both are gone: nobody enforces a limit or can collect a result
+        if not _end_run(rec):
+            return rec
+    elif owned.same_process(rec.get("pgid"), rec.get("start_time")):         # written by an older Atlas
         return rec
     if "launcher_pid" not in rec and not rec.get("supervisor_pid"):      # written by an older Atlas: only age can tell
         try:
@@ -1258,11 +1122,19 @@ def _liveness(paths: AtlasPaths, rec: dict) -> dict:
     return _close_job(paths, rec["job_id"], "lost", "lost", "no Atlas-owned process remains for this job")
 
 
+def _end_run(rec: dict) -> bool:
+    """End what still runs of a job that nobody watches: its recorded process group, and everything with its mark."""
+    if owned.same_process(rec.get("pgid"), rec.get("start_time")):
+        owned.kill_group(rec["pgid"])
+    gone = owned.Marked(rec["mark"]).kill()[1] if rec.get("mark") else True
+    return gone and not owned.same_process(rec.get("pgid"), rec.get("start_time"))
+
+
 def job(paths: AtlasPaths, job_id: str) -> dict:
     rec = read_json(_job_file(paths, job_id))
     if not rec:
         _fail(f"no job '{job_id}'", "not_found")
-    rec = _liveness(paths, rec)
+    rec = liveness(paths, rec)
     return {**_public(rec), **({"supervised": _supervised(rec)} if rec.get("status") in ACTIVE else {})}
 
 
@@ -1276,7 +1148,7 @@ def list_jobs(paths: AtlasPaths, limit: int = 50) -> list[dict]:
     recs.sort(key=lambda r: r.get("created_at") or "", reverse=True)
     # listings carry metadata only: no result text or handles;
     # outputs are fetched per job id / handle.
-    return [{k: v for k, v in _public(r).items() if k not in ("argv", "result")} for r in recs[: max(int(limit), 1)]]
+    return [{k: v for k, v in _public(liveness(paths, r)).items() if k not in ("argv", "result")} for r in recs[: max(int(limit), 1)]]
 
 
 def cancel(paths: AtlasPaths, job_id: str) -> dict:
@@ -1295,7 +1167,7 @@ def cancel(paths: AtlasPaths, job_id: str) -> dict:
     if rec.get("pgid"):
         targets.append(("worker", rec["pgid"], rec.get("start_time")))
     for name, pgid, st in targets:
-        cur = _proc_start_time(pgid)
+        cur = owned.process_started(pgid)
         if cur is None:
             killed.append({"target": name, "pgid": pgid, "result": "already_gone"})
         elif not st or cur != st:
@@ -1303,7 +1175,7 @@ def cancel(paths: AtlasPaths, job_id: str) -> dict:
                             "reason": "process start time does not match the record (pid reused or not owned by "
                                       "Atlas); refusing to signal it"})
         else:
-            killed.append({"target": name, **_kill_group(pgid)})
+            killed.append({"target": name, **owned.kill_group(pgid)})
     if refused:
         _update_job(paths, job_id, cancel_requested=False)
         log_event(paths, "run.cancel", job=job_id, status="refused")
@@ -1318,7 +1190,7 @@ def cancel(paths: AtlasPaths, job_id: str) -> dict:
         time.sleep(0.05)
     cur_rec = read_json(f) or {}
     if cur_rec.get("status") in ACTIVE:
-        if not _supervised(cur_rec) and (not cur_rec.get("pgid") or not _group_alive(cur_rec["pgid"])):
+        if not _supervised(cur_rec) and (not cur_rec.get("pgid") or not owned.group_alive(cur_rec["pgid"])) and _end_run(cur_rec):
             cur_rec = _close_job(paths, job_id, "cancelled", "cancelled", "cancelled; nobody was left to record a result")
     log_event(paths, "run.cancel", job=job_id, status="cancelled")
     return {"job_id": job_id, "cancelled": True, "status": cur_rec.get("status"), "killed": killed,
@@ -1355,20 +1227,23 @@ def load(paths: AtlasPaths, slug: str, caller: str | None = None, cwd: str | os.
         _fail(f"agent '{slug}' is not invokable: {st.get('status')} ({st.get('reason')})", "not_invokable",
               agent_status=st.get("status"))
     prof = st.get("profile") or {}
+    rec = _agents.lifecycle(paths, slug)
     out_skills = []
     for sid in prof.get("skills") or []:
-        s = _skills.get_skill(paths, sid)
-        if s and s["valid"] and s["enabled"]:
+        s = dependencies.approved(paths, rec, _skills.get_skill(paths, sid))
+        if s and s["valid"] and s["enabled"] and (s.get("refused") or ("",))[0] != "invalid":       # your own session may read an installed skill that no approval covers
             out_skills.append({"id": sid, "scope": "shared", "name": s["name"], "description": s["description"],
-                               "path": str(Path(s["path"]) / "SKILL.md")})
+                               "path": str(Path(s["path"]) / "SKILL.md"), "approved": "fingerprint" in s, "newer_installed": bool(s.get("newer"))})
         else:
-            out_skills.append({"id": sid, "scope": "shared", "error": "missing, invalid or disabled"})
+            out_skills.append({"id": sid, "scope": "shared", "error": (s or {}).get("refused", ("", "missing, invalid or disabled"))[1]})
     adir = _agents.agent_dir(paths, slug)
     for sid in prof.get("private_skills") or []:
         info = _skills.check_skill_dir(adir / "skills" / sid)
         out_skills.append({"id": sid, "scope": "private", "name": info["name"], "description": info["description"],
                            "path": str(adir / "skills" / sid / "SKILL.md"),
                            **({"error": "; ".join(info["errors"])} if not info["valid"] else {})})
+    refs = adir / "references"
+    out_refs = [{"id": f.relative_to(refs).as_posix(), "path": str(f)} for f in sorted(refs.rglob("*")) if f.is_file() and not is_link(f)]
     perm = prof.get("permissions") or {}
     ex = prof.get("execution") or {}
     log_event(paths, "agent.load", agent=slug, version=st.get("version"), status="loaded",
@@ -1379,6 +1254,8 @@ def load(paths: AtlasPaths, slug: str, caller: str | None = None, cwd: str | os.
         "instructions": st.get("instructions_text") or "",
         "instructions_path": str(adir / prof.get("instructions", "AGENT.md")),
         "skills": out_skills,
+        "references": out_refs,
+        "required": prof.get("required") or {},
         "permissions": {"filesystem": perm.get("filesystem", "none"), "network": perm.get("network", "none"),
                         "project_scope": perm.get("project_scope", "invocation_authorized"),
                         "mcp_tools": [g for g in perm.get("mcp_tools") or [] if g.get("access") != "deny"],

@@ -13,7 +13,8 @@ The scheduler is one process that you start; it never wakes the Mac and never ru
 You start the scheduler yourself with `atlas scheduler start`. There is one per Atlas home, and
 schedules run only while it does. Closing its terminal window does **not** stop it: press Ctrl-C there, or run `atlas scheduler stop`.
 Stopping it does not stop work that is already running. This version does not
-install a background service: `atlas scheduler install` says so and changes nothing.
+install a background service: `atlas scheduler install` says so and changes nothing. `atlas scheduler plan` prints a file and the
+commands with which you could start it at login yourself, for macOS, Linux and Windows. Those have not been tried on a real system.
 
 ## Quick start
 
@@ -78,12 +79,12 @@ work:
 
 ## Which harness and model
 
-- Every agent step lists `routes`: harness, provider and model. Atlas never uses a route that is not listed.
+- Every agent step lists `routes`: harness, provider and model. Atlas may choose among them as the mode below says, and never uses a route that is not listed. Listing several is how you allow an alternative; activating the schedule approves it.
 - Validation checks each route against `config/providers.yaml`: the provider must be known and authorized for
   delegated runs, the harness must match, the model must be registered, inside the provider's allowlist and not marked unavailable.
 - Four modes: `fixed` (exactly one route), `ordered` (try the routes in the order you list them), `local_first`
   (ordered, but local routes must come before cloud routes) and `quota_aware` (ordered, but every cloud route must state a quota limit).
-- Atlas checks which model answered. If it is not the one you asked for, the step fails and is never retried.
+- Atlas checks which model answered. For a local model, the step fails unless exactly the one you asked for is reported. For a cloud tool, Atlas can check only if the tool names its model, and it compares the names loosely. A step that failed this way is never retried.
 - Cloud providers are refused in schedules until you list them in `config/scheduler.yaml` (`unattended_cloud: [codex]`). Being authorized for
   delegated runs is not enough: Codex's own sandbox, for example, lets it read every file of yours.
 - A route with `requires_approval: true` waits for your approval every time it is used (see Approvals).
@@ -110,8 +111,8 @@ work:
 | interrupted | a process died; what it did is unknown |
 | skipped | the due time was skipped, or a step it needed did not succeed |
 
-**`completed_unverified` is not success.** The work finished and no check looked at the result: the step set no
-`success` check. Add one (`artifact`, `result_json_schema` or `verify_profile`) or use kind `agent_verified` to get a real `succeeded`.
+**`completed_unverified` is not success.** An agent finished and no check looked at the result: the step set no
+`success` check. (A command step succeeds when the command does.) Add one (`artifact`, `result_json_schema` or `verify_profile`) or use kind `agent_verified` to get a real `succeeded`.
 
 ## Retries and crashes
 
@@ -141,7 +142,7 @@ A run that reaches a limit ends as `timed_out`.
 - Four resource classes: `light` (the default), `local_llm` (any work on a local model), `build` and `gpu_exclusive`.
 - Before a run starts, Atlas reads the machine: free disk (default at least 20 GB), free memory, load per core and,
   for `gpu_exclusive`, GPU use (default limit 30%; an unreadable value means not idle). `build` and `gpu_exclusive`
-  also need the machine idle (default 600 seconds) and conditions steady for 10 seconds; limits live in `config/scheduler.yaml`.
+  also need the machine idle (default 600 seconds). All but `light` need conditions steady for 10 seconds; limits live in `config/scheduler.yaml`.
 - A run that cannot start waits in `waiting_resources`. The first wait sets one deadline, `max_wait_seconds` later (default
   6 hours), and work done after that wait counts too. A run that must wait past the deadline ends as `skipped`, even if earlier steps already changed files. At most `max_running` runs go at once (default 2).
 - For benchmarks, hold a class (any but `light`) yourself so Atlas keeps away: `atlas scheduler hold build --reason "benchmark run"
@@ -171,6 +172,62 @@ it was written in. Parameters are checked against the entry: type (string, integ
 - The entry is hashed into the schedule's approval. Change the command and the schedule becomes inactive ("command
   ... was changed after it was approved") until you approve it again; at run time a changed command fails with
   `configuration_changed`. Shipped commands cannot be reused or shadowed; your own entries may not use `builtin`.
+
+- More access than the sandbox gives is named under `extend:` and shown to you before you approve: `toolchains` (folders
+  to read and run from, for example a Python environment outside the project, then started by its full path), `read`,
+  `executables`, `project_writes`, `network`, `loopback_ports` and `gpu: true` (Metal without a window). OpenGL and everything else that
+  needs the window server stays closed, because it could move your mouse and type into other apps.
+- An integration can bring its own file in `config/commands.d/`, in the same format. Adding or removing it leaves
+  `commands.yaml` alone. A file with a mistake, a link, or a file that reuses an existing id is ignored as a whole; an id
+  that two files claim belongs to neither. `atlas scheduler doctor` says so, and other files keep working.
+
+## Work on request
+
+With trigger `manual` a schedule has no time: it runs when asked. You approve once what may run, in which project and
+within which limits; a request only fills in the inputs you declared.
+
+```yaml
+schema_version: 1
+id: file-report
+name: Digest of one file
+trigger: {type: manual}
+project: demo
+inputs:
+  file: {type: string, description: file in the project, pattern: "[a-z]+[.]txt", required: true}
+requests: {max_waiting: 3, max_per_hour: 20}      # default 5 and 60
+work:
+  - {id: digest, kind: command, command: file-digest, params: {file: {input: file}}}
+outputs:
+  - {step: digest, file: stdout.txt, type: text/plain}
+```
+
+```sh
+echo '{"file": "notes.txt"}' | atlas schedule run file-report --inputs - --reference request-17
+```
+
+- **Inputs** go only into parameters of registered commands. They are checked against the schedule and again against the
+  command. They are stored and shown as they are, so anything that looks like a secret is refused. An agent step cannot
+  use an input directly; it gets the output of the steps in its `needs`, as quoted data.
+- **A reference** is your own id. Asking again with it returns the same run instead of starting another. This holds while
+  the run is in the history (`history_days`).
+- **Limits**: more requests than allowed are refused with `too_many_waiting` or `rate_limited`. Requests of one schedule run one after another.
+- **Outputs** are files the step must leave in `{output}`; without them the run fails. `atlas schedule logs <run> --artifact <name> --save <file>` copies one, also if it is a video or an image. See [files](#files-a-run-produces).
+- **Inputs that only the program can judge**, such as a chapter that does not exist: exit with code 65 and one plain
+  sentence on standard error. The run fails with the category `input_refused` and that sentence as its reason. It is
+  not tried again, and it does not count as a failure of the schedule, so a requester's mistakes never pause it.
+- In the Atlas GUI, such a schedule shows a form with its inputs. You write or change the definition itself as text.
+- An `approval` step makes each request wait for you. Pausing, failing several times in a row, and `expires_at` stop new requests.
+- Atlas does not know who asks: everything that runs as you may ask. A program that serves other people must decide who may ask for what.
+
+### Files a run produces
+
+- **Any format.** Atlas copies bytes and never converts, opens or checks them. `type` is what you say it is, for whoever
+  shows or delivers the file; Atlas checks only that it is written like a media type (`video/mp4`, `image/png`, `application/pdf`, `text/markdown`).
+- **Size**: listings give the exact size of a file in `bytes`. Limits here and in settings that end in `_mb` count 1,048,576 bytes per MB. The limits are 512 MB for `--save`; the sandbox stops a program that writes a larger file than its `file_mb` (1024 MB in most). A chat service may take much less.
+- **Count and names**: up to 50 files of each attempt are recorded, promised ones first. Names have up to 120 letters, digits, spaces, dots, dashes and underscores.
+- **Text** is shown with secrets masked, and `--save` refuses text that looks like it holds one. Other files are copied as they are, so a secret inside a video or an archive is not found.
+- **Time**: files are kept `output_days`. Copy what you want to keep.
+- One command step cannot read the files of another. Do work that shares large files in one command. An agent step gets the text files of the steps in its `needs`.
 
 ## Approvals
 
@@ -211,7 +268,7 @@ it was written in. Parameters are checked against the entry: type (string, integ
   macOS sandbox that denies by default, never through a shell.
 - A provider must be authorized for delegated runs; a cloud provider without a sandbox is refused unless your policy allows unsandboxed cloud runs.
 - A writing step needs a project with access `write` and an agent with `workspace_write` permission; otherwise the agent runs read-only.
-- The model that answered is checked against the model you asked for; a mismatch fails the step. Error text is masked before it is stored or shown.
+- The model that answered is checked against the model you asked for, as far as the tool reports it; a mismatch fails the step. Error text is masked before it is stored or shown.
 - The scheduler runs as you, one instance per Atlas home; its database and folders are private to you.
 
 ## What it does not do

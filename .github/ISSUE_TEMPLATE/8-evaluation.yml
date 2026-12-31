@@ -1,0 +1,103 @@
+name: "Evaluation"
+description: "You tried the preview: tell us how it went. Every answer is welcome, also a short one"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This page is public.** Do not post keys, tokens, credential files, private project content, unread logs, or paths with your name.
+        `atlas setup --plan --report report.json` writes a report without them. Read it before you paste it.
+        Security problems: see SECURITY.md instead.
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options:
+        - "Windows"
+        - "macOS"
+        - "Linux"
+    validations: {required: true}
+  - type: dropdown
+    id: easy
+    attributes:
+      label: How easy was the installation?
+      options:
+        - "very easy"
+        - "easy"
+        - "hard"
+        - "I did not get it installed"
+    validations: {required: true}
+  - type: dropdown
+    id: ai
+    attributes:
+      label: Did an AI coding tool install it for you?
+      options:
+        - "yes, without help"
+        - "yes, with help from me"
+        - "it failed"
+        - "I did not try"
+    validations: {required: true}
+  - type: input
+    id: time
+    attributes:
+      label: How long did it take until `atlas setup` worked?
+      placeholder: "10 minutes"
+  - type: dropdown
+    id: purpose
+    attributes:
+      label: Was it clear what Atlas is for?
+      options:
+        - "yes"
+        - "partly"
+        - "no"
+    validations: {required: true}
+  - type: dropdown
+    id: limits
+    attributes:
+      label: Were the limits clear before you met them?
+      options:
+        - "yes"
+        - "partly"
+        - "no"
+    validations: {required: true}
+  - type: dropdown
+    id: docs
+    attributes:
+      label: Did the documentation match what happened?
+      options:
+        - "yes"
+        - "mostly"
+        - "no"
+    validations: {required: true}
+  - type: dropdown
+    id: errors
+    attributes:
+      label: Did error messages say what to do?
+      options:
+        - "yes"
+        - "sometimes"
+        - "no"
+        - "I saw none"
+    validations: {required: true}
+  - type: textarea
+    id: best
+    attributes:
+      label: What was most useful?
+  - type: textarea
+    id: missing
+    attributes:
+      label: What was missing, and what would you change?
+  - type: dropdown
+    id: again
+    attributes:
+      label: Would you keep using it?
+      options:
+        - "yes"
+        - "maybe"
+        - "no"
+    validations: {required: true}
+  - type: textarea
+    id: report
+    attributes:
+      label: Report
+      description: "The content of `atlas setup --verify --report report.json`, or what `atlas doctor` says. Read it first."
+      render: json

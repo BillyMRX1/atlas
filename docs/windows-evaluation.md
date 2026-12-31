@@ -1,0 +1,68 @@
+# Evaluating Atlas on Windows
+
+Thank you for trying it. This takes about 30 minutes and needs no model, no account and no key. Nothing here touches your own projects. You can stop anywhere; what you did until then is useful too.
+
+Atlas's own tests run on Windows machines at GitHub. What they cannot show is how it goes for a person with a normal computer. That is your part.
+
+## 1. Install (10 minutes)
+
+Choose one, and note the time:
+
+- **With your AI tool:** the prompt in the [README](../README.md#install-with-your-ai-coding-agent)
+- **By hand:** [windows.md](windows.md)
+
+## 2. The automatic part (2 minutes)
+
+```powershell
+atlas setup --verify --report atlas-report.json
+```
+
+It tries all of this in a throwaway home: starting, help, creating a home, an agent, a skill, skill dependencies, project permissions, approvals, finding AI tools, providers, the MCP server, handoffs, the scheduler, diagnostics, and that a worker is refused.
+
+| Word | Meaning |
+|---|---|
+| `PASSED` | tried here, and right |
+| `FAILED` | tried here, and wrong. Please report it |
+| `BLOCKED` | could not be tried here |
+| `UNSUPPORTED` | Atlas does not offer this on Windows yet, and said so |
+| `NOT TESTED` | needs you, a model or an account |
+
+"A worker that could not be confined is refused: `PASSED`" means that the protection works. Workers themselves are `UNSUPPORTED`.
+
+The report stays on your computer. It has no keys, and your user name, computer name and folders are replaced. Please read it before you pass it on.
+
+## 3. The part that needs you (15 minutes)
+
+Do the [five-minute tutorial](quickstart.md). It has what the automatic part cannot do: approving a change as a person. Then try what interests you:
+
+| Try | What should happen |
+|---|---|
+| Answer an approval with a wrong code | "not approved; nothing changed" |
+| Register a project folder with spaces or `ä`, `日本` in its name | it works |
+| `atlas gui` | a page opens on your computer only; it can do most of what the commands do |
+| `atlas install <your tool> --dry-run` | you see which files would change, and nothing changes |
+| The same with `--apply`, then a new session: *"list my Atlas agents"* | your agents are listed. `atlas uninstall <your tool> --apply` takes it back |
+| `atlas run code-reviewer --provider codex --task "hello"` | a refusal that explains itself. No setting should get around it |
+
+## 4. Upgrade and remove (3 minutes)
+
+```powershell
+.\install.cmd
+atlas agents list
+.\install.cmd --uninstall
+```
+
+Run it in the folder that you downloaded. The first replaces Atlas with itself, as an upgrade would; your agents must still be there. After the last one, `atlas` is gone and `%USERPROFILE%\.atlas` is still there. Delete that folder if you do not want to keep it.
+
+## 5. Tell us
+
+**[Fill in the evaluation form](https://github.com/BillyMRX1/atlas/issues/new?template=8-evaluation.yml)**, or send the answers to the person who invited you. The form is public.
+
+1. How easy was the installation, and how long did it take?
+2. Did the installation with an AI tool work?
+3. Was it clear what Atlas is for?
+4. Were the limits clear before you met them?
+5. Did the documentation match what happened?
+6. Did error messages say what to do?
+7. What was most useful? What was missing?
+8. Would you keep using it? What would you change?

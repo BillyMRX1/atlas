@@ -9,6 +9,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 from ..fsutil import file_lock
+from .. import job_states, platforms
+from ..platforms import is_link
 
 WAITING = ("waiting_resources", "waiting_quota", "waiting_approval")
 ACTIVE = ("running", "verifying")
@@ -49,8 +51,9 @@ class Store:
     def __init__(self, path: Path, schema: Path, clock: Callable[[], float] = time.time):
         """Create the directory and file safely, connect, set pragmas and apply the schema."""
         self._clock = clock; path = Path(path); path.parent.mkdir(parents=True, exist_ok=True); os.chmod(path.parent, 0o700)
-        if path.is_symlink(): raise StoreError(f"refusing symlink database {path}", "unsafe")
-        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600); os.fchmod(fd, 0o600); os.close(fd)
+        if is_link(path): raise StoreError(f"refusing symlink database {path}", "unsafe")
+        os.close(platforms.open_nofollow(path, os.O_RDWR | os.O_CREAT))
+        platforms.make_private(path)
         self._db = sqlite3.connect(path, timeout=20, isolation_level=None); self._db.row_factory = sqlite3.Row
         for p in ("synchronous=FULL", "foreign_keys=ON"): self._db.execute("PRAGMA " + p)
         with file_lock(path.with_name(path.name + ".init")):      # SQLite does not wait while a new file becomes WAL
@@ -60,7 +63,7 @@ class Store:
     def _tx(self) -> _Tx: return _Tx(self._db)
     def _init_schema(self, schema: Path) -> None:
         """Run each schema statement in one IMMEDIATE transaction (executescript would commit) and check version."""
-        sql = "\n".join(line.split("--")[0] for line in Path(schema).read_text().splitlines())
+        sql = "\n".join(line.split("--")[0] for line in Path(schema).read_text(encoding="utf-8").splitlines())
         with self._tx() as db:
             for stmt in sql.split(";"):
                 if stmt.strip(): db.execute(stmt)
@@ -122,6 +125,21 @@ class Store:
             if advance:
                 db.execute("UPDATE schedule_state SET next_fire_at=?, last_fire_key=? WHERE schedule_id=?", (next_fire_at, fire_key, sid))
             return xid
+    def request(self, sid: str, fire_key: str, *, max_waiting: int, max_per_hour: int, **row) -> str:
+        """Insert one requested execution within its limits. The same key again returns the execution it already
+        started, so a requester that is unsure can simply ask again."""
+        with self._tx() as db:
+            old = db.execute("SELECT id, definition_json FROM executions WHERE schedule_id=? AND fire_key=?", (sid, fire_key)).fetchone()
+            if old is not None:
+                if (_loads(old["definition_json"]) or {}).get("_inputs") != row["definition"].get("_inputs"):
+                    raise StoreError("this reference was already used with other inputs", "reference_used")
+                return old["id"]
+            waiting = db.execute("SELECT COUNT(*) FROM executions WHERE schedule_id=? AND state IN (%s)" % ",".join("?" * len(("queued", *WAITING))),
+                                 (sid, "queued", *WAITING)).fetchone()[0]
+            if waiting >= max_waiting: raise StoreError(f"{waiting} requests are already waiting", "too_many_waiting")
+            if db.execute("SELECT COUNT(*) FROM executions WHERE schedule_id=? AND created_at>?", (sid, self._now() - 3600)).fetchone()[0] >= max_per_hour:
+                raise StoreError(f"more than {max_per_hour} requests in one hour", "rate_limited")
+            return self._insert(db, sid, fire_key, **row)
     def fire_batch(self, sid: str, rows: list[dict], *, planned_from: int, next_fire_at: int | None) -> list[str]:
         """Insert everything planned from one cursor position and move the cursor, or do nothing at all because
         another scheduler already handled that position."""
@@ -179,8 +197,9 @@ class Store:
             db.execute("UPDATE executions SET lease_expires=? WHERE id=?", (now + lease_seconds, xid))
             return bool(row["cancel_requested"])
     def transition(self, xid: str, to: str, *, expect: str, actor: str, reason: str | None = None,
-                   fence: int | None = None, not_before=None, wait_deadline=None) -> bool:
-        """Compare-and-set the execution state; False (no change) when the row no longer matches."""
+                   fence: int | None = None, not_before=None, wait_deadline=None, counts: bool = True) -> bool:
+        """Compare-and-set the execution state; False (no change) when the row no longer matches. `counts` False: this
+        end says nothing about the schedule itself, so it does not move it towards being paused."""
         if to not in ALLOWED.get(expect, ()) or (to == "running" and expect != "verifying"):
             raise StoreError(f"illegal transition {expect!r} -> {to!r}", "illegal")
         if expect in ACTIVE and fence is None: raise StoreError("fence required to leave an active state", "fence")
@@ -197,10 +216,10 @@ class Store:
             if to in TERMINAL: sets.append("ended_at=?"); vals.append(now)
             vals.append(xid)
             db.execute(f"UPDATE executions SET {', '.join(sets)} WHERE id=?", vals)
-            if to in ("failed", "timed_out", "interrupted"):
+            if counts and to in ("failed", "timed_out", "interrupted"):
                 db.execute("UPDATE schedule_state SET consecutive_failures=consecutive_failures+1 "
                            "WHERE schedule_id=(SELECT schedule_id FROM executions WHERE id=?)", (xid,))
-            elif to in ("succeeded", "completed_unverified"):
+            elif to in job_states.STEP_DONE:
                 db.execute("UPDATE schedule_state SET consecutive_failures=0 "
                            "WHERE schedule_id=(SELECT schedule_id FROM executions WHERE id=?)", (xid,))
             self._log(db, xid, expect, to, reason, actor, fence)
@@ -246,6 +265,10 @@ class Store:
     def transitions_after(self, seq: int, limit: int = 500) -> list[dict]:
         """State changes of all executions after a position, oldest first."""
         return [dict(r) for r in self._db.execute("SELECT * FROM transitions WHERE seq>? ORDER BY seq LIMIT ?", (seq, limit))]
+    def last_seq(self) -> int:
+        """The position of the newest state change ever recorded, even if it was removed since."""
+        row = self._db.execute("SELECT seq FROM sqlite_sequence WHERE name='transitions'").fetchone()
+        return row[0] if row else 0
     def meta(self, key: str, default: str | None = None) -> str | None:
         """A stored setting of the scheduler itself."""
         row = self._db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()

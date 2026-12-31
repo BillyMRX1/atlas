@@ -1,7 +1,7 @@
 {
  "$schema": "https://json-schema.org/draft/2020-12/schema",
  "$id": "atlas:commands:1",
- "title": "config/commands.yaml: commands a schedule may name. Only the owner edits it. A schedule never contains a command line.",
+ "title": "config/commands.yaml and config/commands.d/*.yaml: commands a schedule may name. Only the owner edits it. A schedule never contains a command line.",
  "type": "object",
  "additionalProperties": false,
  "required": [

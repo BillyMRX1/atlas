@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 import pytest
 import yaml
 
-from atlas_core import changes, runner
+from atlas_core import changes, owned, runner
 from atlas_core.sched import daemon, definitions, records
 from atlas_core.sched.store import Store
 from sched_env import activate, agent, command, env, sched  # noqa: F401
@@ -282,7 +282,7 @@ def test_recover_replaces_a_gone_host_and_leaves_a_live_one(world):
     w.d.tick()
     assert (xid, fence) in w.spawned
     xid2 = fire_now(w, sid, "k2")
-    w.store.claim(xid2, "me", 60, os.getpid(), runner._proc_start_time(os.getpid()))
+    w.store.claim(xid2, "me", 60, os.getpid(), owned.process_started(os.getpid()))
     w.now[0] += 120
     w.d.tick()
     assert xid2 not in [x for x, _ in w.spawned] and w.store.execution(xid2)["state"] == "running"

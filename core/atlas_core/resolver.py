@@ -24,23 +24,11 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-from . import config
+from . import agents, config, platforms, restrictions, workers
+from . import worker_policy as _worker_policy
 from .paths import AtlasPaths
 
-# trusted caller ids (installer-written `--caller` / CLI `--caller`) -> provider
-CALLER_PROVIDERS = {
-    "claude": "claude",
-    "claude-code": "claude",
-    "codex": "codex",
-    "antigravity": "antigravity",
-    "agy": "antigravity",
-    "pi": "pi-local",
-}
-# provider ids whose executor cannot honour 'inherit' (Atlas-owned config, no default model)
-MODEL_REQUIRED = {"pi"}
-EXECUTOR_BINARIES = {"claude": "claude", "codex": "codex", "antigravity": "agy", "pi": "pi"}
-SANDBOX_EXEC = "/usr/bin/sandbox-exec"
-SANDBOXED_ISOLATION = ("kernel_sandbox", "native_sandbox")
+SANDBOX_EXEC = platforms.SANDBOX_EXEC
 AUTH_LABELS = {"subscription": "subscription (native CLI login)", "local": "local", "unknown": "unknown"}
 CAPABILITY_FREE = {"filesystem_read", "filesystem_write"}   # permissions, not model capabilities
 HEALTH_TIMEOUT = 2.0
@@ -48,13 +36,6 @@ HEALTH_TIMEOUT = 2.0
 
 def auth_label(prov: dict) -> str:
     return AUTH_LABELS.get(prov.get("auth", "unknown"), "unknown")
-
-
-def find_model(prov: dict, name: str) -> dict | None:
-    for m in prov.get("models") or []:
-        if name == m["id"] or name in (m.get("aliases") or []):
-            return m
-    return None
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -88,14 +69,14 @@ def probe_provider(prov: dict) -> dict:
 
 
 def binary_path(executor: str, path_env: str | None = None) -> str | None:
-    b = EXECUTOR_BINARIES.get(executor)
+    b = workers.facts(executor).binary
     return shutil.which(b, path=path_env if path_env is not None else os.environ.get("PATH")) if b else None
 
 
 def provider_live(pid: str, prov: dict) -> dict:
     ex = prov.get("executor", "none")
-    live: dict[str, Any] = {"binary": EXECUTOR_BINARIES.get(ex), "binary_present": bool(binary_path(ex))}
-    if ex == "pi":
+    live: dict[str, Any] = {"binary": workers.facts(ex).binary or None, "binary_present": bool(binary_path(ex))}
+    if workers.facts(ex).confined:
         live["sandbox_exec_present"] = os.access(SANDBOX_EXEC, os.X_OK)
     if prov.get("endpoint"):
         h = probe_provider(prov)
@@ -108,6 +89,25 @@ def provider_live(pid: str, prov: dict) -> dict:
     return live
 
 
+def delegation(paths: AtlasPaths, pid: str, prov: dict, *, sandbox_required: bool = True) -> dict:
+    """Whether Atlas would start a delegated run on this provider at all, and every reason why not. These are the
+    settings that `runner.start` enforces; whether the program and server answer right now is `provider_live`."""
+    why = []
+    if reason := platforms.sandbox_refusal():
+        why.append({"code": "isolation_unavailable", "reason": reason})
+    if not prov.get("delegation_authorized", False):
+        why.append({"code": "delegation_unauthorized", "reason": "you have not authorized it (delegation_authorized in config/providers.yaml)"})
+    if prov.get("executor", "none") not in workers.HARNESSES:
+        why.append({"code": "provider_unavailable", "reason": "Atlas has no way to start it"})
+    iso = prov.get("isolation", "none")
+    if sandbox_required and iso not in workers.SANDBOXED and not config.policy(paths)["allow_unsandboxed_cloud_runs"]:
+        why.append({"code": "isolation_unavailable", "reason": f"its isolation is '{iso}' and a sandbox is required; use load mode, or allow_unsandboxed_cloud_runs in config/policy.yaml"})
+    if not why and (program := binary_path(prov["executor"])):
+        if old := workers.adapter(prov["executor"]).refusal(program):
+            why.append({"code": "isolation_unavailable", "reason": old})
+    return {"eligible": not why, "blockers": why}
+
+
 def list_models(paths: AtlasPaths) -> list[dict]:
     """One row per provider model (+ an 'inherit' row per provider). Registry status
     (verified/available/inferred/unavailable) is kept as-is; live facts are added."""
@@ -118,11 +118,11 @@ def list_models(paths: AtlasPaths) -> list[dict]:
             "provider": pid, "provider_description": prov.get("description", ""),
             "executor": prov.get("executor"), "locality": prov.get("locality"),
             "account_mode": auth_label(prov), "isolation": prov.get("isolation", "none"),
-            "delegation_authorized": bool(prov.get("delegation_authorized", False)),
+            "delegation_authorized": bool(prov.get("delegation_authorized", False)), "delegation": delegation(paths, pid, prov),
             "endpoint": prov.get("endpoint"), "model_allowlist": prov.get("model_allowlist"),
             "live": live, "global_default_model": None,
         }
-        if prov.get("executor") not in MODEL_REQUIRED:
+        if not workers.facts(prov.get("executor")).needs_model:
             out.append({**common, "model": "inherit", "aliases": [], "capabilities": [], "status": "unverified",
                         "evidence": "no model flag is passed; the harness uses its own configured model",
                         "allowed": True})
@@ -156,15 +156,13 @@ def detect_caller(caller: str | None) -> tuple[str | None, str]:
 
 def agent_profile(paths: AtlasPaths, agent: str) -> tuple[dict, dict]:
     """Return (status record, profile). Raises AgentError via agents module."""
-    from . import agents as _agents
-    st = _agents.get_agent(paths, agent)
+    st = agents.get_agent(paths, agent)
     return st, st.get("profile") or {}
 
 
 def resolve(paths: AtlasPaths, agent: str | None = None, provider: str | None = None, model: str | None = None,
             caller: str | None = None, mode: str = "run", profile: dict | None = None,
             cwd: str | None = None, worker_policy: dict | None = None) -> dict:
-    from . import worker_policy as _wp
 
     provs = config.providers(paths)
     checks: list[dict] = []
@@ -180,7 +178,7 @@ def resolve(paths: AtlasPaths, agent: str | None = None, provider: str | None = 
     pin_m = ex.get("model", "inherit")
     allowed = list(ex.get("allowed_providers") or [])
     caller_id, caller_source = detect_caller(caller)
-    wp = _wp.effective_policy(paths, caller=caller_id, cwd=cwd, task_policy=worker_policy)
+    wp = _worker_policy.effective_policy(paths, caller=caller_id, cwd=cwd, task_policy=worker_policy)
     wp_mode = wp["mode"]
     out: dict[str, Any] = {"agent": agent, "mode": mode, "caller": caller_id, "caller_source": caller_source,
                            "provider": None, "provider_source": None, "model": None, "model_source": None,
@@ -209,7 +207,7 @@ def resolve(paths: AtlasPaths, agent: str | None = None, provider: str | None = 
             if explicit_model and wp.get("model") and explicit_model != wp["model"]:
                 # allow aliases that resolve to the same canonical model id
                 target_p = provs.get(wp["provider"]) or {}
-                m_req = find_model(target_p, explicit_model)
+                m_req = config.find_model(target_p, explicit_model)
                 if not m_req or m_req["id"] != wp["model"]:
                     _err(errors, "worker_policy_denied",
                          f"worker policy ({wp['source']}) fixes model to '{wp['model']}', refusing '{explicit_model}'")
@@ -247,8 +245,8 @@ def resolve(paths: AtlasPaths, agent: str | None = None, provider: str | None = 
     natural, natural_src = None, None
     if pin_p != "inherit":
         natural, natural_src = pin_p, "agent_pin"
-    elif caller_id and CALLER_PROVIDERS.get(caller_id):
-        natural, natural_src = CALLER_PROVIDERS[caller_id], f"caller:{caller_id}"
+    elif caller_id and workers.caller_provider(caller_id):
+        natural, natural_src = workers.caller_provider(caller_id), f"caller:{caller_id}"
     if explicit_provider:
         if explicit_provider not in provs:
             _err(errors, "unknown_provider", f"unknown provider '{explicit_provider}'; known: {sorted(provs)}")
@@ -297,7 +295,7 @@ def resolve(paths: AtlasPaths, agent: str | None = None, provider: str | None = 
             req, src = None, "inherit"
         m = None
         if req is not None:
-            m = find_model(prov, req)
+            m = config.find_model(prov, req)
             allow = prov.get("model_allowlist")
             if m is None:
                 _err(errors, "unknown_model", f"model '{req}' is not registered for provider '{pid}'; "
@@ -314,7 +312,7 @@ def resolve(paths: AtlasPaths, agent: str | None = None, provider: str | None = 
                     _err(errors, "model_required", f"on-demand model '{m['id']}' must be selected explicitly")
 
         else:
-            if prov.get("executor") in MODEL_REQUIRED:
+            if workers.facts(prov.get("executor")).needs_model:
                 note = (" Pi's own default provider is not an Atlas provider; Atlas does not "
                         "substitute a model for it." if (caller_id == "pi" and src == "inherit") else "")
                 _err(errors, "model_required",
@@ -344,7 +342,7 @@ def resolve(paths: AtlasPaths, agent: str | None = None, provider: str | None = 
         # ---- project policies are hard limits, whatever layer chose the worker
         if mode == "run":
             for c in wp.get("ceilings") or []:
-                why = _wp.ceiling_violation(paths, c, pid, out["model"])
+                why = _worker_policy.ceiling_violation(paths, c, pid, out["model"])
                 if why and not any(e["code"] == "worker_policy_denied" for e in errors):
                     _err(errors, "worker_policy_denied", f"project worker policy is a hard limit; {why}")
         # ---- capabilities (fail only when known-missing)
@@ -360,15 +358,28 @@ def resolve(paths: AtlasPaths, agent: str | None = None, provider: str | None = 
         elif reqs:
             _chk(checks, "capabilities", "unverified",
                  f"inherited model is not known to Atlas; requirements {reqs} not verifiable before the run")
+        # ---- limits the agent demands: this provider keeps them, or no worker starts; no other provider is tried
+        demands = (profile.get("required") or {}).get("restrictions") or []
+        if mode == "run" and demands:
+            if why := restrictions.refusal(prov.get("executor", "none"), demands):
+                _err(errors, "restriction_unsupported", f"{why}; providers that keep them: {restrictions.able(provs, demands) or 'none'}")
+            else:
+                _chk(checks, "restrictions", "pass", f"kept by '{pid}': {', '.join(demands)}")
         # ---- informational: what start() will enforce
         if mode == "run":
-            if not out["delegation_authorized"]:
-                _chk(checks, "delegation", "warn", f"provider '{pid}' is not delegation_authorized: runs will be refused")
-            if ex.get("sandbox_required", True) and out["isolation"] not in SANDBOXED_ISOLATION \
+            can = out["delegation"] = delegation(paths, pid, prov, sandbox_required=ex.get("sandbox_required", True))
+            for b in can["blockers"]:
+                if b["code"] != "isolation_unavailable" or prov.get("isolation") in workers.SANDBOXED:
+                    _chk(checks, "delegation", "warn", f"provider '{pid}': {b['reason']}: runs will be refused")
+            if ex.get("sandbox_required", True) and out["isolation"] not in workers.SANDBOXED \
                     and not config.policy(paths)["allow_unsandboxed_cloud_runs"]:
                 _chk(checks, "isolation", "warn", f"provider '{pid}' isolation is '{out['isolation']}' and "
                                                   "sandbox_required=true: runs will be refused (use load mode)")
         else:
             _chk(checks, "mode", "pass", "load mode: the current session's own model is used; no second model call")
     out["ok"] = not errors
+    if mode == "run":       # `ok` says that a provider and model were found; this says whether a run would be accepted
+        can = out.setdefault("delegation", {"eligible": False, "blockers": []})
+        can["blockers"] += [{"code": e["code"], "reason": e["message"]} for e in errors]
+        can["eligible"] = not can["blockers"]
     return out

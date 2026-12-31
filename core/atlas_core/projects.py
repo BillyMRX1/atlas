@@ -12,11 +12,11 @@ import re
 import secrets
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
 
 import yaml
 
-from . import changes, config, resolver, worker_policy
+from . import changes, config, worker_policy, workers
+from .errors import fail as _fail
 from .changes import Op
 from .events import now_iso
 from .fsutil import digest_path, read_json
@@ -24,11 +24,6 @@ from .paths import AtlasPaths, canonical, is_within, resolve_user_path
 
 PERMISSION_KEYS = ("path", "access", "worker_policy", "agents")
 ACCESS = ("never", "read_only", "write")
-
-
-def _fail(message: str, code: str = "invalid", **details: Any):
-    from .api import AtlasError
-    raise AtlasError(message, code, **details)
 
 
 def approvals_file(paths: AtlasPaths) -> Path:
@@ -53,7 +48,7 @@ def _workers(paths: AtlasPaths, entry: dict) -> set[tuple[str, str | None]]:
     for pid, prov in config.providers(paths).items():
         allow = prov.get("model_allowlist")
         models = [m["id"] for m in prov.get("models") or [] if allow is None or m["id"] in allow]
-        for mid in models + ([] if prov.get("executor") in resolver.MODEL_REQUIRED else ["inherit"]):
+        for mid in models + ([] if workers.facts(prov.get("executor")).needs_model else ["inherit"]):
             if worker_policy.ceiling_violation(paths, pol, pid, mid) is None:
                 out.add((pid, mid))
     return out
@@ -94,7 +89,7 @@ def unapproved(paths: AtlasPaths, entries: list[dict], target: Path, matched: di
     # a rule that was never approved, around or inside the folder, can only narrow it, so only approved ones are compared
     for e in [matched, *(e for e in entries if e["id"] != matched["id"] and e["id"] in approved and touches(e["path"]))]:
         if why := expansions(paths, approved.get(e["id"]), permissions(e)):
-            return f"project '{e['id']}' was changed outside the approval process ({'; '.join(why)}); use `atlas projects set`"
+            return f"project '{e['id']}' was changed outside the approval process ({'; '.join(why)}); use `{paths.command('projects set')}`"
     here = {e["id"]: e for e in entries}
     for pid, old in approved.items():
         if touches(old["path"]) and (pid not in here or not touches(here[pid]["path"])):
@@ -152,7 +147,7 @@ def _stage(paths: AtlasPaths, pid: str, new: dict | None, *, reason: str, reques
     if old == new:
         _fail("nothing would change", "no_change")
     base = digest_path(f)
-    text = f.read_text() if f.exists() else "schema_version: 1\nprojects: []\n"
+    text = f.read_text(encoding="utf-8") if f.exists() else "schema_version: 1\nprojects: []\n"
     out = render(text, pid, new)
     want = [e for e in config.projects(paths) if e["id"] != pid] + ([new] if new else [])
     got = yaml.safe_load(out)

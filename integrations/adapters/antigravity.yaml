@@ -3,7 +3,7 @@ id: antigravity
 name: Antigravity (agy CLI)
 detect:
   binary: agy
-  version_args: ["--version"]          # verified: "1.5.25"
+  version_args: ["--version"]          # verified: "1.6.1"
   paths: ["~/.gemini", "~/.gemini/config/mcp_config.json", "~/.gemini/config/skills", "~/.agents/skills", "~/.gemini/GEMINI.md"]
 caller_env: []                         # no caller env var verified; rely on the installer-written --caller argument
 skills:

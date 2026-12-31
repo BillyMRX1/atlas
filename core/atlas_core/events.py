@@ -21,7 +21,7 @@ def log_event(paths: AtlasPaths, kind: str, **fields: Any) -> dict:
     f = paths.logs / f"events-{datetime.now(timezone.utc):%Y-%m}.ndjson"
     with file_lock(paths.logs / ".lock"):
         new = not f.exists()
-        with open(f, "a") as fh:
+        with open(f, "a", encoding="utf-8", newline="\n") as fh:
             fh.write(json.dumps(rec, sort_keys=True) + "\n")
         if new:
             os.chmod(f, 0o600)
@@ -33,7 +33,7 @@ def read_events(paths: AtlasPaths, limit: int = 200, kind: str | None = None,
     files = sorted(paths.logs.glob("events-*.ndjson"), reverse=True)
     out: list[dict] = []
     for f in files:
-        lines = f.read_text().splitlines()
+        lines = f.read_text(encoding="utf-8").splitlines()
         for line in reversed(lines):
             try:
                 ev = json.loads(line)

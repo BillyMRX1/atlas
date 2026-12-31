@@ -23,7 +23,7 @@ def entries(paths: AtlasPaths) -> list[dict]:
 def pick(paths: AtlasPaths, item_id: str) -> dict:
     e = next((e for e in entries(paths) if e["id"] == item_id), None)
     if e is None:
-        raise AgentError(f"no starter item '{item_id}'; see `atlas starter list`")
+        raise AgentError(f"no starter item '{item_id}'; see `{paths.command('starter list')}`")
     if e["installed"]:
         raise AgentError(f"'{item_id}' is already in your home; Atlas does not replace it")
     return e
@@ -32,7 +32,7 @@ def pick(paths: AtlasPaths, item_id: str) -> dict:
 def files(entry: dict) -> dict[str, str]:
     from pathlib import Path
     d = Path(entry["path"])
-    return {f.relative_to(d).as_posix(): f.read_text() for f in sorted(d.rglob("*")) if f.is_file()}
+    return {f.relative_to(d).as_posix(): f.read_text(encoding="utf-8") for f in sorted(d.rglob("*")) if f.is_file()}
 
 
 __all__ = ["agents", "entries", "files", "pick"]

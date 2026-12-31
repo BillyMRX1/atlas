@@ -19,19 +19,22 @@ from pathlib import Path
 
 import jsonschema
 
-from .. import config, coordination, resolver, runner
-from ..api import AtlasError
+from .. import config, coordination, job_states, owned, runner
+from ..errors import AtlasError
 from ..events import log_event
 from ..fsutil import read_json, sha256_file, write_json
 from ..paths import AtlasPaths
 from ..redact import redact
 from . import admission, context, planning, records, resources
 from .store import TERMINAL, Store
+from ..platforms import is_link
 
 LEASE, BEAT, POLL = 60, 10.0, 0.3
 STOP_GRACE = 25.0               # a step child first stops its sandbox, which may take 10 s
 MAX_WAIT, MAX_RUNTIME = 21600, 3600
 MAX_FILES = 50
+QUEUE = 600                     # an agent step waits this long in the local model's queue; then its run waits as before
+INPUT_REFUSED = 65              # work on request: a command's exit code for "these inputs cannot be used"
 
 
 class Stopped(Exception):
@@ -69,7 +72,7 @@ class Host:
         self.name = f"host-{os.getpid()}-{secrets.token_hex(3)}"
         self.state = "running"
         self._gone, self._cancel = threading.Event(), threading.Event()
-        me = (self.name, LEASE, os.getpid(), runner._proc_start_time(os.getpid()) or "unknown")
+        me = (self.name, LEASE, os.getpid(), owned.process_started(os.getpid()) or "unknown")
         row = self.store.execution(xid)
         self.fence = None
         if row and fence is None:
@@ -157,7 +160,8 @@ class Host:
             if step is None:
                 final = planning.final_state([done.get(s["id"], "skipped") for s in self.definition["work"]])
                 last = next((a for a in reversed(attempts) if a["outcome"] == final and a["error"]), None)
-                return self.move(final, last["error"] if last else None)
+                asked = {a["error_category"] for a in attempts if a["outcome"] == "failed"} == {"input_refused"}
+                return self.move(final, last["error"] if last else None, counts=not (final == "failed" and asked))
             try:
                 self.check()
             except Stopped as e:
@@ -211,11 +215,20 @@ class Host:
 
     def _finish_step(self, a: dict, step: dict, res: dict) -> bool:
         """Record what happened and decide what follows. False when this host has nothing more to do."""
+        self._artifacts(a, step)
+        if res["outcome"] == "succeeded" and (missing := self._missing_outputs(a, step)):
+            res = {**res, "outcome": "failed", "category": "check_failed", "error": f"the step did not write '{missing[0]}'"}
+        if res.get("category") == "nonzero_exit" and res.get("exit_code") == INPUT_REFUSED and self.definition["trigger"]["type"] == "manual":
+            res = {**res, "category": "input_refused"}
         outcome, category = res["outcome"], res.get("category")
         done = {"phase": "done", "error_category": category, "error": redact(res.get("error") or "")[:500] or None, "exit_code": res.get("exit_code"),
                 "observed_model": res.get("observed_model"), "verification": res.get("verification"), "usage": res.get("usage")}
-        self._artifacts(a, step)
-        if outcome in ("failed", "timed_out", "interrupted") and not res.get("final"):
+        # A verified writer owns its entire retry budget. Only a refusal before
+        # starting any job is eligible for scheduler deferral.
+        verified = step["kind"] == "agent_verified"
+        began = verified and runner.find_job(self.paths, f"{a['id']}.0") is not None
+        may_retry = not verified or (category in planning.NOT_STARTED and not began)
+        if may_retry and outcome in ("failed", "timed_out", "interrupted") and not res.get("final"):
             worked = sum(x["step_id"] == step["id"] and x["outcome"] != "not_started" for x in self.store.attempts(self.xid))
             local = step["kind"] == "agent" and not step.get("write") and (config.providers(self.paths).get((a["route"] or {}).get("provider")) or {}).get("locality") == "local"
             nxt = planning.after_failure(category or outcome, attempt=worked, retry=planning.merged_retry(self.definition, step), now=self.store._now(), read_only_local=local)
@@ -233,9 +246,17 @@ class Host:
         self.move("running")
         return True
 
+    def _promised(self, step: dict) -> list[str]:
+        return [o["file"] for o in self.definition.get("outputs") or [] if o["step"] == step["id"]]
+
+    def _missing_outputs(self, a: dict, step: dict) -> list[str]:
+        kept = {x["name"] for x in records.artifacts(self.store._db, a["id"])}
+        return [f for f in self._promised(step) if f not in kept]
+
     def _artifacts(self, a: dict, step: dict) -> None:
         out = run_dir(self.paths, self.xid, a["id"]) / "out"
-        files = sorted(f for f in out.rglob("*") if f.is_file() and not f.is_symlink())[:MAX_FILES] if out.is_dir() else []
+        first = {out / f for f in self._promised(step)}
+        files = sorted((f for f in out.rglob("*") if f.is_file() and not is_link(f)), key=lambda f: (f not in first, f))[:MAX_FILES] if out.is_dir() else []
         for f in files:
             name = redact(str(f.relative_to(out)).replace("/", " "))
             try:
@@ -244,6 +265,10 @@ class Host:
                 continue                       # an odd file name is not worth failing a finished step
 
     # ---- agent steps: a detached runner job
+
+    def _stopped(self) -> bool:
+        self.check()                # raises Stopped, which leaves the queue
+        return False
 
     def _remaining(self, step: dict) -> int:
         self.check()
@@ -262,7 +287,8 @@ class Host:
         task += self._inputs(step)
         try:
             j = runner.start(self.paths, agent=step["agent"], task=task, cwd=str(cwd), provider=d.route["provider"], model=d.route["model"],
-                             caller="scheduler", readonly=not step.get("write"), wait=False, timeout=self._remaining(step), client_ref=a["id"])
+                             caller="scheduler", readonly=not step.get("write"), wait=False, timeout=self._remaining(step), client_ref=a["id"],
+                             queue_seconds=min(QUEUE, self._remaining(step)), priority="scheduled", cancelled=self._stopped)
         except (AtlasError, ValueError) as e:
             return {"outcome": "failed", "category": getattr(e, "code", "invalid"), "error": str(e)}
         self.store.update_attempt(a["id"], self.fence, phase="running", job_id=j["job_id"])
@@ -272,11 +298,11 @@ class Host:
         """What the steps named in `needs` produced, as quoted data: the worker cannot read Atlas's own folders."""
         blocks, room = [], context.MAX_TOTAL
         for need in step.get("needs") or []:
-            a = next((x for x in reversed(self.store.attempts(self.xid)) if x["step_id"] == need and x["outcome"] in ("succeeded", "completed_unverified")), None)
+            a = next((x for x in reversed(self.store.attempts(self.xid)) if x["step_id"] == need and x["outcome"] in job_states.STEP_DONE), None)
             out = run_dir(self.paths, self.xid, a["id"]) / "out" if a else None
-            files = sorted((f for f in out.rglob("*") if f.is_file() and not f.is_symlink() and f.suffix in (".txt", ".md", ".json", ".csv")), key=lambda f: (f.name == "stderr.txt", str(f))) if out and out.is_dir() else []
+            files = sorted((f for f in out.rglob("*") if f.is_file() and not is_link(f) and f.suffix in (".txt", ".md", ".json", ".csv")), key=lambda f: (f.name == "stderr.txt", str(f))) if out and out.is_dir() else []
             for f in files:
-                with open(f, errors="replace") as fh:
+                with open(f, errors="replace", encoding="utf-8") as fh:
                     block = context.quote(f"output of step {need}: {f.relative_to(out)}", fh.read(context.MAX_BLOCK + 1))
                 if len(block) <= room:
                     blocks.append(block)
@@ -288,7 +314,7 @@ class Host:
         for e in self.store.executions(self.row["schedule_id"], states=TERMINAL, limit=n):
             last = next((x for x in reversed(self.store.attempts(e["id"])) if x["outcome"]), None)
             f = run_dir(self.paths, e["id"], last["id"]) / "out" / "result.txt" if last else None
-            text = f.read_text(errors="replace")[:6000] if f and f.is_file() and not f.is_symlink() else (e["reason"] or "no output was kept")
+            text = f.read_text(errors="replace", encoding="utf-8")[:6000] if f and f.is_file() and not is_link(f) else (e["reason"] or "no output was kept")
             out.append({"when": time.strftime("%Y-%m-%d %H:%M", time.localtime(e["scheduled_for"])), "state": e["state"], "summary": text})
         return out
 
@@ -321,12 +347,12 @@ class Host:
         route, status = a["route"], j["status"]
         base = {"observed_model": j.get("observed_model"), "exit_code": j.get("exit_code")}
         if status != "succeeded":
-            outcome = {"timeout": "timed_out", "lost": "interrupted", "cancelled": "interrupted"}.get(status, "failed")
-            return {**base, "outcome": outcome, "category": {"lost": "interrupted", "cancelled": "interrupted"}.get(status, j.get("error_category")), "error": j.get("error")}
+            outcome = job_states.schedule_outcome(status)
+            return {**base, "outcome": outcome, "category": outcome if outcome == "interrupted" else j.get("error_category"), "error": j.get("error")}
         folder = run_dir(self.paths, self.xid, a["id"])
         text = self._result_text(j)
         (folder / "out").mkdir(parents=True, exist_ok=True)
-        (folder / "out" / "result.txt").write_text(text)
+        (folder / "out" / "result.txt").write_text(text, encoding="utf-8", newline="\n")
         os.chmod(folder / "out" / "result.txt", 0o600)
         if wrong := self._wrong_model(route, j.get("observed_model")):
             return {**base, "outcome": "failed", "category": "model_mismatch", "error": wrong}
@@ -346,7 +372,7 @@ class Host:
         prov = config.providers(self.paths).get(route["provider"]) or {}
         if not observed:
             return f"the worker did not report which model answered (wanted {route['model']})" if prov.get("locality") == "local" else None
-        m = resolver.find_model(prov, route["model"]) or {"id": route["model"]}
+        m = config.find_model(prov, route["model"]) or {"id": route["model"]}
         names = [m["id"], *(m.get("aliases") or [])]
         if prov.get("locality") == "local":
             return None if observed in names else f"asked for {m['id']}, answered by {observed}"
@@ -359,7 +385,7 @@ class Host:
         if want.get("artifact"):
             root = Path(before["root"])
             f = root / want["artifact"]
-            digest = sha256_file(f) if f.resolve().is_relative_to(root.resolve()) and not f.is_symlink() else None
+            digest = sha256_file(f) if f.resolve().is_relative_to(root.resolve()) and not is_link(f) else None
             if digest is None or digest == before.get("artifact"):
                 return {"outcome": "failed", "category": "check_failed", "error": f"the file '{want['artifact']}' was not {'changed' if digest else 'created'} by this step"}
             passed["artifact"] = {"path": want["artifact"], "sha256": digest}
@@ -401,7 +427,7 @@ class Host:
             proc = subprocess.Popen([sys.executable, "-P", "-m", "atlas_core.sched.work", str(folder)], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=err,
                                     env=child_env(self.paths), cwd=str(self.paths.root), start_new_session=True, close_fds=True, pass_fds=[fh.fileno() for fh in self.locks])
         try:
-            start = next((t for t in (runner._proc_start_time(proc.pid) or time.sleep(0.5) for _ in range(5)) if t), None)
+            start = next((t for t in (owned.process_started(proc.pid) or time.sleep(0.5) for _ in range(5)) if t), None)
             if start is None:                      # it could not be recognised later, so it must not begin
                 return {"outcome": "failed", "category": "coordination_unavailable", "error": "the system did not report the new process"}
             self.move("verifying" if step["kind"] == "verify" else "running")
@@ -418,7 +444,7 @@ class Host:
     def _follow_child(self, a: dict, pid: int, start: str | None, limit: float) -> dict:
         folder, end = run_dir(self.paths, self.xid, a["id"]), time.monotonic() + limit + 30
         try:
-            while runner.same_process(pid, start):
+            while owned.same_process(pid, start):
                 self.check()
                 if time.monotonic() > end:
                     raise Stopped("timed_out", "the step reached its time limit")
@@ -439,8 +465,8 @@ class Host:
         return {"outcome": "interrupted", "category": "interrupted", "error": "the step ended without a result"}
 
     def _stop_child(self, a: dict, pid: int, start: str | None) -> None:
-        if runner.same_process(pid, start):
-            runner._kill_group(pid, grace=STOP_GRACE)
+        if owned.same_process(pid, start):
+            owned.kill_group(pid, grace=STOP_GRACE)
         self._stop_jobs(a)
 
     def _stop_jobs(self, a: dict) -> None:
@@ -472,7 +498,8 @@ class Host:
 
 def main(argv: list[str]) -> int:
     paths = AtlasPaths.from_env()
-    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
     Host(paths, argv[0], int(argv[1]) if len(argv) > 1 else None).run()
     return 0
 

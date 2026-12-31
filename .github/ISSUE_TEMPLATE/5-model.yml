@@ -1,0 +1,34 @@
+name: "Model provider"
+description: "A local model server or a cloud provider"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This page is public.** Do not post keys, tokens, credential files, private project content, unread logs, or paths with your name.
+        `atlas setup --plan --report report.json` writes a report without them. Read it before you paste it.
+        Security problems: see SECURITY.md instead.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      placeholder: "the output of: atlas version"
+    validations: {required: true}
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options:
+        - "Windows"
+        - "macOS"
+        - "Linux"
+    validations: {required: true}
+  - type: input
+    id: server
+    attributes:
+      label: Provider or server, its version, and the model
+    validations: {required: true}
+  - type: textarea
+    id: got
+    attributes:
+      label: Your entry in providers.yaml without keys, and what happened
+    validations: {required: true}

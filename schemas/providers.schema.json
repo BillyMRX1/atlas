@@ -12,7 +12,7 @@
         "properties": {
           "description": {"type": "string"},
           "harness": {"type": "string"},
-          "executor": {"enum": ["claude", "codex", "antigravity", "pi", "none"]},
+          "executor": {"type": "string", "description": "a program from atlas_core.workers.HARNESSES, checked there, or none"},
           "locality": {"enum": ["local", "cloud"]},
           "auth": {"enum": ["subscription", "local", "unknown"]},
           "delegation_authorized": {"type": "boolean", "description": "owner approval to spend this provider's subscription/runtime on delegated runs"},
@@ -39,7 +39,7 @@
               "on_demand": {"type": "object", "additionalProperties": false, "required": ["endpoint", "argv", "files"],
                 "properties": {"endpoint": {"type": "string"}, "argv": {"type": "array", "minItems": 1, "items": {"type": "string"}},
                   "files": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^/"}},
-                  "auth_env": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]*_(API_)?KEY$"}, "minimum_free_percent": {"type": "integer", "minimum": 1, "maximum": 100}, "startup_seconds": {"type": "integer", "minimum": 1, "maximum": 600}}},
+                  "auth_env": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]*_(API_)?KEY$"}, "minimum_free_percent": {"type": "integer", "minimum": 1, "maximum": 100}, "startup_seconds": {"type": "integer", "minimum": 1, "maximum": 600}, "drain_seconds": {"type": "integer", "minimum": 0, "maximum": 600}}},
               "pi_compat": {"type": "object", "description": "compatibility flags passed to pi for this model"}
             }}}
         }

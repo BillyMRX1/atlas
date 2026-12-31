@@ -15,8 +15,21 @@
       {"type": "object", "additionalProperties": false, "required": ["type", "every_seconds"],
        "properties": {"type": {"const": "interval"}, "every_seconds": {"type": "integer", "minimum": 60}, "anchor": {"type": "string", "description": "ISO local time; default = activation time"}, "timezone": {"$ref": "#/$defs/tz"}}},
       {"type": "object", "additionalProperties": false, "required": ["type", "expression"],
-       "properties": {"type": {"const": "cron"}, "expression": {"type": "string", "pattern": "^\\S+( \\S+){4}$", "description": "exactly 5 fields"}, "timezone": {"$ref": "#/$defs/tz"}}}
-    ]},
+       "properties": {"type": {"const": "cron"}, "expression": {"type": "string", "pattern": "^\\S+( \\S+){4}$", "description": "exactly 5 fields"}, "timezone": {"$ref": "#/$defs/tz"}}},
+        {"type": "object", "additionalProperties": false, "required": ["type"], "description": "no time: runs when asked, see `inputs` and `requests`",
+         "properties": {"type": {"const": "manual"}}}
+      ]},
+    "inputs": {"type": "object", "maxProperties": 20, "description": "trigger manual only: values the requester gives. A command step uses one with {\"input\": \"name\"}",
+      "propertyNames": {"pattern": "^[a-z][a-z0-9_]{0,30}$"},
+      "additionalProperties": {"type": "object", "additionalProperties": false, "required": ["type"], "properties": {
+        "type": {"enum": ["string", "integer", "boolean"]}, "description": {"type": "string", "maxLength": 300}, "pattern": {"type": "string", "maxLength": 300},
+        "minimum": {"type": "integer"}, "maximum": {"type": "integer"}, "default": {"type": ["string", "integer", "boolean"]}, "required": {"type": "boolean", "default": false}}}},
+    "requests": {"type": "object", "additionalProperties": false, "description": "trigger manual only: how much may be asked for", "properties": {
+      "max_waiting": {"type": "integer", "minimum": 1, "maximum": 100, "default": 5}, "max_per_hour": {"type": "integer", "minimum": 1, "maximum": 1000, "default": 60}}},
+    "outputs": {"type": "array", "maxItems": 20, "description": "files that must exist for the run to succeed, and what they are", "items": {
+      "type": "object", "additionalProperties": false, "required": ["step", "file", "type"], "properties": {
+        "step": {"$ref": "#/$defs/slug"}, "file": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$", "description": "name in the step's own output folder"},
+        "type": {"type": "string", "pattern": "^[a-z]+/[a-z0-9.+-]+$", "description": "media type, for whoever shows or delivers it"}}}},
     "expires_at": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}"},
     "missed": {"type": "object", "additionalProperties": false, "properties": {
       "policy": {"enum": ["coalesce", "skip", "run_all"], "default": "coalesce"},
@@ -72,7 +85,7 @@
         "write": {"type": "boolean", "default": false},
         "execution": {"$ref": "#/$defs/execution"},
         "command": {"$ref": "#/$defs/slug", "description": "id in config/commands.yaml; argv is never accepted here"},
-        "params": {"type": "object", "additionalProperties": {"type": ["string", "integer", "boolean"]}},
+        "params": {"type": "object", "additionalProperties": {"anyOf": [{"type": ["string", "integer", "boolean"]}, {"type": "object", "additionalProperties": false, "required": ["input"], "properties": {"input": {"type": "string"}}}]}},
         "profile": {"$ref": "#/$defs/slug"}, "scenario": {"$ref": "#/$defs/slug"},
         "max_repairs": {"type": "integer", "minimum": 0, "maximum": 3},
         "message": {"type": "string", "maxLength": 500},

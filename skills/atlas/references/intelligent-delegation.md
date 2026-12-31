@@ -32,7 +32,7 @@ Listing, resolving, or loading a specialist whose instructions you never read do
 
 ## 3. Write the worker task brief
 
-Each worker job sees only its brief, the specialist's `AGENT.md` (which Atlas adds automatically), and the authorized project. It **cannot** read skill folders, the Atlas root, other projects, or anything outside the project. Native skills are disabled for isolation. Do not remove those restrictions; deliver context through the brief.
+Each worker job sees only its brief, the specialist's `AGENT.md`, skills and references (which Atlas adds automatically, up to a size limit), and the authorized project. It **cannot** read skill folders, the Atlas root, other projects, or anything outside the project. Native skills are disabled for isolation. Do not remove those restrictions; deliver context through the brief.
 
 Write one complete brief rather than a series of follow-ups. Put longer briefs in a file and pass them with `--task-file` (the hard limit is 200 KB; aim for well under 30 KB).
 
@@ -40,8 +40,7 @@ Write one complete brief rather than a series of follow-ups. Put longer briefs i
 OBJECTIVE: one outcome, one area of the code
 SPECIALIST: <slug>   MODE: read-only | write
 CONTEXT: decisions already made; exact files/symbols to read first; interfaces to keep
-SKILL GUIDANCE (inlined, relevant sections only): <excerpt from the skill — note that skill
-  paths are not readable and skill scripts cannot be run by the worker>
+SKILLS: <ids for `skills=`; Atlas puts their text into the prompt. Skill scripts cannot be run by the worker>
 PROJECT EXCERPTS: <authorized excerpts the worker cannot reach, e.g. design-doc sections>
 ALLOWED SCOPE: files/directories that may be created or changed; everything else read-only
 DELIVERABLES: files and their purpose

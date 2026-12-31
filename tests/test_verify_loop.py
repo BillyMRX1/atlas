@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from atlas_core import verify_loop as vl
+from atlas_core.errors import AtlasError
 
 XML_PASS = '<test-run total="3" passed="2" failed="0" skipped="1" inconclusive="0"></test-run>'
 XML_FAIL = ('<test-run total="2" passed="1" failed="1" skipped="0" inconclusive="0">'
@@ -140,6 +141,23 @@ def test_unitemised_compile_failure_is_compile_error_not_not_run():
     log = "Assembly has duplicate references: A (X.asmdef)\nScripts have compiler errors.\n"
     r = vl.evaluate_unity_step(log, None)
     assert r["status"] == "compile_error" and r["log_hints"]
+
+
+def test_a_system_that_cannot_name_the_open_file_never_looks_like_an_unchanged_project(tmp_path, monkeypatch):
+    """An empty snapshot before and after would call every weakened test unchanged."""
+    (tmp_path / "test_a.py").write_text("def test_a(): assert True\n")
+    monkeypatch.setattr(vl.vsandbox, "opened_path", lambda fd: None)
+    with pytest.raises(AtlasError, match="cannot tell") as e:
+        vl.snapshot(str(tmp_path), ["*.py"])
+    assert e.value.code == "isolation_unavailable"          # what every front door already explains
+
+
+def test_linux_names_the_open_file_through_proc(tmp_path, monkeypatch):
+    from atlas_core import paths, platforms
+    asked = []
+    monkeypatch.setattr(platforms, "fcntl", None)
+    monkeypatch.setattr(paths.os, "readlink", lambda p: asked.append(p) or str(tmp_path / "x"))
+    assert paths.opened_path(7) == tmp_path / "x" and asked == ["/proc/self/fd/7"]
 
 
 def test_snapshot_diff_reports_changed_files_only(tmp_path):

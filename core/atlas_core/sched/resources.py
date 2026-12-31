@@ -1,4 +1,4 @@
-"""Decide whether this Mac has room to start a job of a class; reads values only, never acts on them."""
+"""Decide whether this computer has room to start a job of a class; reads values only, never acts on them."""
 from __future__ import annotations
 
 import os
@@ -8,6 +8,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from .. import platforms
 from ..coordination import active_hold
 
 _GPU_RE = re.compile(r'"Device Utilization %"\s*=\s*([0-9]+(?:\.[0-9]+)?)')
@@ -30,7 +31,7 @@ class Reading:
 def _run(argv: list[str]) -> str | None:
     """Run one command without a shell; stdout if it succeeded within 5 s, else None."""
     try:
-        p = subprocess.run(argv, capture_output=True, text=True, timeout=5, check=False)
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=5, check=False, encoding="utf-8")
     except (OSError, subprocess.SubprocessError):
         return None
     return p.stdout if p.returncode == 0 else None
@@ -48,10 +49,12 @@ def read(disk_path: Path, now: float) -> Reading:
     """Sample memory pressure, free memory, load, GPU use, free disk and idle time; unreadable values are None."""
     pressure = _num(_run(["/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level"]) or "", int)
     memory_free = _num(_run(["/usr/sbin/sysctl", "-n", "kern.memorystatus_level"]) or "", float)
+    if memory_free is None and platforms.NAME != "macos" and (m := platforms.memory())["total"] and m["available"] is not None:
+        memory_free = 100 * m["available"] / m["total"]
     try:
         cpus = os.cpu_count() or 0
         load_per_core = os.getloadavg()[0] / cpus if cpus else None
-    except (OSError, ValueError):
+    except (OSError, ValueError, AttributeError):         # Windows has no load average
         load_per_core = None
     out = _run(["/usr/sbin/ioreg", "-r", "-d", "1", "-w", "0", "-c", "IOAccelerator"])
     found = [f for f in (_num(m, float) for m in _GPU_RE.findall(out or "")) if f is not None]

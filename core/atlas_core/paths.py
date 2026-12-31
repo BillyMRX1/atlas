@@ -11,16 +11,38 @@ fake HOME without touching the real machine.
 """
 from __future__ import annotations
 
-import fcntl
 import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from . import platforms
+from .platforms import is_link
 
 _BUNDLED = Path(__file__).resolve().parent / "_dist"      # an installed package carries its resources inside itself
 PACKAGED = _BUNDLED.is_dir()
 REPO_ROOT = _BUNDLED if PACKAGED else Path(__file__).resolve().parents[2]
 DEFAULT_HOME = ".atlas"
+
+
+def use_home(folder: str) -> None:
+    """`--home` of both programs: it wins over ATLAS_HOME, and everything this process starts inherits it."""
+    os.environ["ATLAS_HOME"] = str(_absolute("--home", folder))
+
+
+def _absolute(name: str, folder: str) -> Path:
+    try:
+        p = Path(folder).expanduser()
+    except RuntimeError as e:                 # ~unknown-user
+        raise PathError(f"{name}: {e}") from None
+    if not folder or not p.is_absolute():
+        raise PathError(f"{name} must be an absolute path, not {folder!r}: a relative one would mean another folder in every directory")
+    _printable(name, folder)
+    return p
+
+
+def _printable(name: str, folder: str) -> None:
+    if any(ord(c) < 32 or ord(c) == 127 or c == "`" for c in folder) or "<!--" in folder:
+        raise PathError(f"{name} contains a control character, a backtick or '<!--', which cannot be written safely into other tools' settings")
 
 
 class PathError(ValueError):
@@ -36,17 +58,23 @@ class AtlasPaths:
     @classmethod
     def from_env(cls) -> "AtlasPaths":
         for v in ("ATLAS_HOME", "ATLAS_TARGET_HOME"):
-            if (s := os.environ.get(v)) and not Path(s).expanduser().is_absolute():
-                raise PathError(f"{v} must be an absolute path, not {s!r}: a relative one would mean another folder in every directory")
+            if s := os.environ.get(v):
+                _absolute(v, s)
         home = Path(os.environ.get("ATLAS_TARGET_HOME") or Path.home()).expanduser().resolve()
         root = Path(os.environ.get("ATLAS_HOME") or home / DEFAULT_HOME).expanduser().resolve()
         a, b = canonical(root), canonical(REPO_ROOT)          # on-disk spelling: macOS ignores letter case
+        _printable("the Atlas home", str(a))                  # a link may lead to a folder with an unusable name
         if PACKAGED:                                          # the whole package and its environment are the program
             own = (canonical(REPO_ROOT.parent), canonical(Path(sys.prefix)))
             b = next((o for o in own if is_within(a, o)), b)
         if is_within(a, b) or is_within(b, a):
             raise PathError(f"the Atlas home ({root}) and the Atlas code ({REPO_ROOT}) must be separate folders")
-        return cls(root=root, home=home)
+        return cls(root=a, home=home)
+
+    def command(self, rest: str) -> str:
+        """The `atlas …` command to show a person. A home other than the standard one is named in it: the terminal
+        where it is typed may not have ATLAS_HOME."""
+        return ("atlas " if self.root == self.home / DEFAULT_HOME else f"atlas --home {platforms.quote(str(self.root))} ") + rest
 
     # shipped with the code
     @property
@@ -71,10 +99,12 @@ class AtlasPaths:
     @property
     def launch_root(self) -> Path:
         cur = self.runtime / "current"
-        return cur if cur.is_symlink() and cur.resolve() == self.source.resolve() else self.source
+        return cur if is_link(cur) and cur.resolve() == self.source.resolve() else self.source
 
     def program(self, name: str) -> Path:
         """What a harness starts: `atlas` or `atlas-mcp`. A package installs them next to its Python; elsewhere they are in bin/."""
+        if platforms.WINDOWS:       # pip and uv make an .exe in both cases; the scripts in bin/ need a Unix shell
+            return Path(sys.executable).parent / f"{name}.exe"
         return Path(sys.executable).parent / name if PACKAGED else self.launch_root / "bin" / name
 
     # the user's content
@@ -121,7 +151,7 @@ class AtlasPaths:
         for d in (self.state, self.staging, self.changes, self.lifecycle, self.versions,
                   self.jobs, self.results, self.backups, self.logs):
             d.mkdir(parents=True, exist_ok=True)
-            os.chmod(d, 0o700)
+            platforms.make_private(d)
 
 
 def safe_join(base: Path, rel: str | os.PathLike) -> Path:
@@ -144,13 +174,24 @@ def safe_join(base: Path, rel: str | os.PathLike) -> Path:
     cur = base_r
     for part in p.parts:
         cur = cur / part
-        if cur.is_symlink():
+        if is_link(cur):
             target = cur.resolve()
             if not is_within(target, base_r):
                 raise PathError(f"symlink escapes base: {s}")
     if not is_within(joined.resolve() if joined.exists() else joined, base_r):
         raise PathError(f"path escapes base: {s}")
     return joined
+
+
+def opened_path(fd: int) -> Path | None:
+    """The path of the file that is really open, whatever name led to it. None where the system cannot tell."""
+    getpath = getattr(platforms.fcntl, "F_GETPATH", None)
+    try:
+        if getpath is None:             # Linux keeps the answer in /proc
+            return Path(os.readlink(f"/proc/self/fd/{fd}"))
+        return Path(os.fsdecode(platforms.fcntl.fcntl(fd, getpath, bytes(1024)).split(b"\0", 1)[0]))
+    except OSError:
+        return None
 
 
 def canonical(p: str | os.PathLike) -> Path:
@@ -160,11 +201,13 @@ def canonical(p: str | os.PathLike) -> Path:
     `project/SECRET` would not match a rule for `project/secret`. Every authorization
     decision must compare canonical paths. A missing tail is kept as given."""
     path = Path(p).expanduser().resolve()
+    if platforms.WINDOWS:           # resolve() already answers with the spelling on disk there
+        return path
     tail: list[str] = []
     cur = path
     while True:
         try:
-            fd = os.open(cur, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
+            fd = os.open(cur, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
         except OSError:
             real = _on_disk_spelling(cur)
             if real is not None or cur == cur.parent:
@@ -173,11 +216,7 @@ def canonical(p: str | os.PathLike) -> Path:
             cur = cur.parent
             continue
         try:
-            getpath = getattr(fcntl, "F_GETPATH", None)
-            if getpath is not None:
-                cur = Path(os.fsdecode(fcntl.fcntl(fd, getpath, bytes(1024)).split(b"\0", 1)[0]))
-        except OSError:
-            pass
+            cur = opened_path(fd) or cur
         finally:
             os.close(fd)
         return cur.joinpath(*reversed(tail))
@@ -212,7 +251,7 @@ def is_within(path: Path, root: Path) -> bool:
 def resolve_user_path(p: str | os.PathLike, home: Path) -> Path:
     """Expand ~ against the configured HOME (fixture-aware) and normalise."""
     s = os.fspath(p)
-    if s == "~" or s.startswith("~/"):
+    if s == "~" or s.startswith(("~/", "~\\") if platforms.WINDOWS else "~/"):
         s = str(home) + s[1:]
     return Path(os.path.abspath(s))
 

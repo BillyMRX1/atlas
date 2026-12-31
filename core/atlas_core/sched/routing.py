@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from ..resolver import find_model
+from ..config import find_model
 
 _WAIT_RESOURCES = ("busy", "down")
 _WAIT_QUOTA = ("quota_low", "quota_unknown")
