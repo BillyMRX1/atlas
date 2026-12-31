@@ -224,8 +224,8 @@ def checked(spec):
     if not isinstance(cwd, str):
         raise ValueError("cwd must be text")
     real_cwd = os.path.realpath(cwd)
-    if not any(w == real_cwd or os.path.commonpath([w, real_cwd]) == w for w in write):
-        raise ValueError("cwd must be at or below one of write")
+    if not any(w == real_cwd or os.path.commonpath([w, real_cwd]) == w for w in read + write):
+        raise ValueError("cwd must be at or below one of read or write")
     if spec["model_port"] is not None:
         _int(spec["model_port"], "model_port", 1, 65535)
     inside = spec["inside_port"]
