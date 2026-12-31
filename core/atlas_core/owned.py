@@ -113,6 +113,12 @@ def stop_child(proc, steps: tuple[tuple[int, float | None], ...]) -> None:
             proc.wait(timeout=seconds)
 
 
+def watched(env: dict[str, str]) -> dict[str, str]:
+    """The environment for a run that this process watches. On Windows the launcher ends the run with its watcher, and
+    a background run is prepared by one process and watched by another."""
+    return {**env, "ATLAS_WATCHER_PID": str(os.getpid())} if platforms.WINDOWS else env
+
+
 def kill_group(pgid: int, grace: float | None = None, reap=None, mark: str | None = None) -> dict:
     """SIGTERM the process group, SIGKILL after the grace period. `reap` (e.g.
     Popen.poll) lets the parent reap its own child so a zombie leader does not

@@ -247,3 +247,24 @@ def test_real_end_process():
         if proc.poll() is None:
             proc.kill()
             proc.wait()
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_a_run_is_watched_by_the_process_that_starts_it(monkeypatch, windows):
+    monkeypatch.setattr(owned.platforms, "WINDOWS", windows)
+    before = {"A": "1"}
+    assert owned.watched(before) == ({"A": "1", "ATLAS_WATCHER_PID": str(os.getpid())} if windows else {"A": "1"}) and before == {"A": "1"}
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
+def test_real_a_lock_is_found_again_by_the_path_of_its_open_file(tmp_path):
+    path = tmp_path / "a folder" / "slot.lock"
+    path.parent.mkdir()
+    fh = os.fdopen(platforms.open_nofollow(path, os.O_RDWR | os.O_CREAT), "a+", encoding="utf-8")       # as coordination opens it: by number
+    platforms.lock(fh, blocking=False)
+    name = platforms.path_of(fh)
+    assert os.path.samefile(name, path)
+    fh.close()
+    held = runner._take_again([name])
+    assert held and len(held) == 1
+    held[0].close()

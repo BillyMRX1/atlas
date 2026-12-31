@@ -272,7 +272,7 @@ def test_real_limits(box):
     assert r.returncode != 0 and "had it" not in r.stdout and "MemoryError" in r.stderr, r
     assert "had it" in box.py(big, limits={**lim, "memory_mb": 2048}).stdout
     assert box.py("while True: print('x' * 100000)", limits={**lim, "output_mb": 1}).stopped == "output"
-    assert box.py("open('big', 'wb').write(b'0' * (3 << 20))\nimport time; time.sleep(60)",
+    assert box.py("import os; open(os.path.join(os.environ['HOME'], 'big'), 'wb').write(b'0' * (3 << 20))\nimport time; time.sleep(60)",
                   limits={**lim, "file_mb": 1}).stopped == "output"
 
 
@@ -336,7 +336,7 @@ def test_real_a_pytest_run_of_a_project(box):
     code = ("import subprocess, sys; sys.exit(subprocess.run([sys.executable, '-m', 'pytest', '-q', '-p', "
             "'no:cacheprovider', 'test_x.py']).returncode)")
     r = box.py(code, toolchains=[str(sys.base_prefix), str(site)], env={"PYTHONPATH": str(site)})
-    assert r.returncode == 1 and "1 failed, 1 passed" in r.stdout, r
+    assert r.returncode == 1 and "1 failed, 1 passed" in r.stdout, r.stdout + r.stderr
 
 
 def test_secret_files_in_any_letter_case_on_windows(tmp_path, monkeypatch):

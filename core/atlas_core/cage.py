@@ -84,8 +84,9 @@ def run(spec, cmd):
     api = _api()
     k = api.kernel32
     ph = None
-    if spec["parent"] is not None:
-        ph = k.OpenProcess(0x00100000, False, spec["parent"])       # SYNCHRONIZE only
+    parent = int(os.environ.pop("ATLAS_WATCHER_PID", "0")) or spec["parent"]       # who starts the run watches it; the description may be older
+    if parent is not None:
+        ph = k.OpenProcess(0x00100000, False, parent)               # SYNCHRONIZE only
         if not ph:
             raise Refused("the process that watches this run is gone")
     _sweep(api)
@@ -377,9 +378,10 @@ def granted(sid_text, spec):
     data = {os.path.realpath(p) for p in spec["data"]}
     write = {os.path.realpath(p) for p in spec["write"]}
     given = []
+    kept = [p for p in spec["read"] if any(_below(os.path.realpath(p), w) for w in write)]      # read-only inside a folder that may be written
     try:
-        for kind, rights in (("read", "(RX)"), ("write", "(M)")):
-            for path in spec[kind]:
+        for kind, rights, paths in (("read", "(RX)", [p for p in spec["read"] if p not in kept]), ("write", "(M)", spec["write"]), ("read", "(RX)", kept)):
+            for path in paths:
                 real = os.path.realpath(path)
                 if kind == "read" and real in write:
                     continue                              # a folder in both lists gets only the rights of write
@@ -389,12 +391,14 @@ def granted(sid_text, spec):
                 else:
                     first, second = "*%s:(OI)(CI)%s" % (sid_text, rights), None
                 given.append(path)                        # before the call: one that fails half way is taken back too
-                if kind == "read" and any(_below(real, w) for w in write):
-                    # read-only inside a folder that may be written: what is inherited from above is denied here, by name of each right
-                    shape = "(OI)(CI)" if os.path.isdir(real) else ""
-                    _icacls(icacls, [path, "/deny", "*%s:%s(WD,AD,WEA,WA,DE,DC)" % (sid_text, shape), "/Q"])
-                    continue
-                _icacls(icacls, [path, "/grant", first] + ([second] if second else []) + ["/Q"])
+                if not os.path.isdir(real):               # one file: nothing below it inherits
+                    first, second = "*%s:(%s)" % (sid_text, "R" if real in data else rights.strip("()")), None
+                grant = "/grant"
+                if path in kept:
+                    # a deny entry does nothing to a container (tried); so the rights from above end here and only reading is given again
+                    _icacls(icacls, [path, "/inheritance:d", "/Q"])
+                    grant = "/grant:r"
+                _icacls(icacls, [path, grant, first] + ([second] if second else []) + ["/Q"])
         yield
     except BaseException:
         for path in reversed(given):

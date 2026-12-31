@@ -436,7 +436,7 @@ def _supervise(paths: AtlasPaths, spec: dict, slot_fh=None, project_lock: list |
             keeper = owned.Keeper(mark=spec.get("mark"), harness=spec.get("harness"), jobs=paths.jobs, job=job_id,
                                   fds=[*lock_fds, *([slot_fh.fileno()] if slot_fh is not None else [])])
             _update_job(paths, job_id, keeper_pid=keeper.proc.pid, keeper_start_time=owned.process_started(keeper.proc.pid))
-            proc = subprocess.Popen(spec["argv"], cwd=spec["cwd"], env=spec["env"],
+            proc = subprocess.Popen(spec["argv"], cwd=spec["cwd"], env=owned.watched(spec["env"]),
                                     stdin=subprocess.PIPE if spec.get("stdin") is not None else subprocess.DEVNULL,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     close_fds=True,
@@ -1106,7 +1106,7 @@ def _take_again(paths_: list[str]) -> list | None:
     one is still taken meanwhile."""
     end, out = time.monotonic() + 10, []
     for path in paths_:
-        fh = open(path, "a+")
+        fh = os.fdopen(platforms.open_nofollow(path, os.O_RDWR), "a+", encoding="utf-8")
         while True:
             try:
                 platforms.lock(fh, blocking=False)
@@ -1138,7 +1138,7 @@ def _spawn_supervisor(paths: AtlasPaths, spec: dict, slot_fh, project_lock: list
         err.close()
     _update_job(paths, job_id, supervisor_pid=sup.pid, supervisor_start_time=owned.process_started(sup.pid))
     if platforms.WINDOWS:                     # a lock cannot be handed over: the child takes it again from the name
-        handed = {"slot_path": slot_fh.name, "lock_paths": [fh.name for fh in project_lock]}
+        handed = {"slot_path": platforms.path_of(slot_fh), "lock_paths": [platforms.path_of(fh) for fh in project_lock]}
         slot_fh.close()
         for fh in project_lock:
             fh.close()

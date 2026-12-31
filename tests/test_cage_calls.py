@@ -125,6 +125,15 @@ def test_no_handle_for_the_watcher_starts_nothing(world):
     assert world.k.calls == ["OpenProcess"]
 
 
+def test_who_starts_the_run_watches_it_not_who_wrote_the_description(world, monkeypatch):
+    world.spec["parent"] = 4242
+    monkeypatch.setenv("ATLAS_WATCHER_PID", "5151")
+    asked = []
+    with pytest.raises(cage.Refused, match="gone"):
+        world.go(OpenProcess=lambda *a: asked.append(a[2]) or 0)
+    assert asked == [5151] and "ATLAS_WATCHER_PID" not in cage.os.environ          # and the program inside never sees it
+
+
 def test_the_handle_of_the_watcher_is_closed(world):
     world.spec["parent"] = 4242
 

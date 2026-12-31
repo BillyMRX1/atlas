@@ -194,6 +194,21 @@ def user_home() -> Path:
 
 # ------------------------------------------------------------------ processes
 
+def path_of(fh) -> str:
+    """The path of an open file, asked from the system: a file opened by number only knows its number. Windows only."""
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+    k = _kernel32()
+    k.GetFinalPathNameByHandleW.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
+    text = ctypes.create_unicode_buffer(32768)
+    n = k.GetFinalPathNameByHandleW(msvcrt.get_osfhandle(fh.fileno()), text, len(text), 0)
+    if not 0 < n < len(text):
+        raise OSError(ctypes.get_last_error(), "the path of an open file could not be read")
+    path = text.value
+    return "\\\\" + path[8:] if path.startswith("\\\\?\\UNC\\") else path.removeprefix("\\\\?\\")
+
+
 def _kernel32():
     import ctypes
     from ctypes import wintypes

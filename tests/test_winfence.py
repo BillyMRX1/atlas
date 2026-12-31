@@ -120,14 +120,26 @@ def test_a_single_read_file_is_copied(tmp_path):
 def test_a_system_folder_is_skipped(tmp_path, monkeypatch):
     tmp_path = paths.canonical(tmp_path)
     area, work = _area(tmp_path)
-    pf = tmp_path / "ProgramFiles"
+    pf = tmp_path / "Windows"
     (pf / "app").mkdir(parents=True)
     (pf / "app" / "tool.exe").write_bytes(b"X")
-    monkeypatch.setenv("ProgramFiles", str(pf))
+    monkeypatch.setenv("SystemRoot", str(pf))
     fence = Fence(mark=MARK, cwd=work, write=(work,), read=(pf,))
     boxed = winfence.prepare(fence, [], {}, area)
     assert str(pf) not in boxed.places and _spec(area)["read"] == []
     assert list((area / "box").iterdir()) == []                          # nothing was copied
+
+
+def test_a_program_of_program_files_is_copied(tmp_path, monkeypatch):
+    """A container could not start node.exe there on GitHub's machine: what an installer allows is not known."""
+    tmp_path = paths.canonical(tmp_path)
+    area, work = _area(tmp_path)
+    tool = tmp_path / "ProgramFiles" / "tool.exe"
+    tool.parent.mkdir()
+    tool.write_bytes(b"X")
+    monkeypatch.setenv("ProgramFiles", str(tool.parent))
+    boxed = winfence.prepare(Fence(mark=MARK, cwd=work, write=(work,), read=(tool,)), [str(tool)], {}, area)
+    assert boxed.places[str(tool)] == str(area / "box" / "0" / "tool.exe") and str(area / "box" / "0" / "tool.exe") in boxed.argv
 
 
 def test_the_size_limit_refuses_a_copy_that_is_too_large(tmp_path, monkeypatch):
@@ -256,7 +268,7 @@ def test_a_closed_path_in_a_system_folder_is_refused(tmp_path, monkeypatch):
     (area / "w").mkdir(parents=True)
     (system / "tool").mkdir(parents=True)
     (system / "tool/private").write_text("x")
-    monkeypatch.setenv("ProgramFiles", str(system.resolve()))
+    monkeypatch.setenv("SystemRoot", str(system.resolve()))
     fence = Fence(mark="atlas.run." + "0" * 32, cwd=(area / "w").resolve(), write=((area / "w").resolve(),), read=((system / "tool").resolve(),), closed=((system / "tool/private").resolve(),))
     with pytest.raises(SandboxUnavailable, match="closed"):
         winfence.prepare(fence, ["x"], {}, area)

@@ -19,7 +19,7 @@ from .owned import SandboxUnavailable
 
 MOST = 4 << 30
 LEAN = frozenset({"test", "tests", "__pycache__", "site-packages", "tcl", "Doc", "Tools", "idlelib", "tkinter", "ensurepip"})
-_SYSTEM_VARS = ("SystemRoot", "ProgramFiles", "ProgramFiles(x86)")
+_SYSTEM_VARS = ("SystemRoot",)               # not ProgramFiles: what an installer puts there, a container may often not start
 
 
 @dataclass(frozen=True)
