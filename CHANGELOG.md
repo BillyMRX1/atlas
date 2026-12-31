@@ -19,7 +19,7 @@ The first published preview, for evaluation. The versions between 0.1.0a1 and th
 
 **Changed**
 - A worker needs a sandbox that Atlas can rely on. Codex as a worker needs version 0.169.0 or later.
-- `--json` also works after `setup` and `doctor`.
+- `--json` also works at the end of `atlas setup` and `atlas doctor`.
 - Files named on the command line that are missing or not valid give a message and not a Python error.
 
 **Corrected**

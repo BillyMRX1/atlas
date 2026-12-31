@@ -74,6 +74,8 @@ A server fits if it runs on this Mac, offers an OpenAI-compatible API with strea
 | | |
 |---|---|
 | macOS 27 on Apple silicon | tested |
-| other macOS versions, Intel Macs | not tested |
-| Linux, Windows | Atlas runs, without workers and sandboxed checks; not yet confirmed on real machines: [platforms.md](platforms.md) |
-| Python | 3.12 or later; uv installs it |
+| Windows Server 2025, Ubuntu 26.04, macOS 26 | tested automatically at GitHub, without AI tools; no workers and no sandboxed checks on Windows and Linux |
+| Windows 10 and 11, other Linux systems, other macOS versions, Intel Macs | not tested |
+| Python | 3.12 and 3.14 tested on all three; 3.13 on macOS only |
+
+Per feature: [platforms.md](platforms.md).

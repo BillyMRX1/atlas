@@ -2,27 +2,29 @@
 
 What Atlas does on each system, and how that is known.
 
-- **works**: used there by the real program, in the tests
-- **simulated**: the code path ran on a Mac with the other system's differences imitated. It has not run on that system.
-- **container**: ran on Linux itself, but only on ARM (Debian 12, Python 3.12) in a container. Not run on a Linux computer or on x86-64.
+- **works**: used there by the real program, in the tests, on a real Mac
+- **works (CI)**: the same on GitHub's Windows Server 2025, Ubuntu 26.04 and macOS 26 machines, with Python 3.12 and 3.14. These are clean machines without AI tools, a desktop or a person. An ordinary Windows or Linux computer has not been tried yet.
 - **no**: Atlas refuses and says why
 
-| | macOS 27, Apple silicon | Linux | Windows |
+| | macOS 27, Apple silicon | Linux, x86-64 | Windows, x86-64 |
 |---|---|---|---|
-| Install with uv or pip; home, agents, skills, projects | works | container | simulated |
-| Load an agent into your session, MCP gateway, handoffs | works | container | simulated |
-| Staged changes and approvals | works | container | simulated |
-| Contribution records, `atlas review` | works | container | simulated |
-| Scheduler in the foreground | works | only commands that Atlas itself brings; container | the same; simulated |
+| The installer, with uv and without; replacing; removing | works | works (CI) | works (CI) |
+| Home, agents, skills, loading an agent | works | works (CI) | works (CI) |
+| Projects; refusing access without a person | works | works (CI) | works (CI) |
+| Approving as a person, with the code | works | not tested | not tested |
+| MCP gateway, handoffs, contribution records, `atlas review` | works | works (CI) | works (CI) |
+| Connecting an AI tool | works with the tools in [compatibility.md](compatibility.md) | not tested | only what would change (CI) |
+| Web page (`atlas gui`) | works | starts and answers (CI); not seen in a browser | the same |
+| Scheduler in the foreground | works | works (CI), for commands that Atlas itself brings | the same |
 | Scheduler at login | text only: `atlas scheduler plan` | text only | text only |
 | **Workers**, local or cloud (`atlas run`) | works | **no** | **no** |
 | **Checks in a sandbox** (`atlas verify`), `run --verify` | works | **no** | **no** |
-| Several versions side by side (`atlas runtime`) | works | container | no: one environment per version |
-| Code mode of the gateway | works | container | not run; there is no package for Windows on ARM |
+| Several versions side by side (`atlas runtime`) | works | in a container only (ARM) | no: one environment per version |
+| Code mode of the gateway | works | in a container only (ARM) | not tested; there is no package for Windows on ARM |
 
-macOS on Intel and older macOS versions: not tested.
+The installer and the tests that need no sandbox also pass on macOS 26 (CI). Not tested: older macOS, Intel Macs, Windows 10 and 11, Windows on ARM.
 
-`manual/` has a check for each system. It runs in a temporary folder, takes about a minute, and leaves one archive with the result. Until somebody has run it on a system, that column says *simulated* or *container*.
+`atlas setup --verify` tries your own computer in about a minute. [What came out](https://github.com/BillyMRX1/atlas/issues/new?template=8-evaluation.yml) on an ordinary Windows or Linux computer is what this table lacks.
 
 ## Why workers are refused on Linux and Windows
 

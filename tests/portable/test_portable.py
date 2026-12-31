@@ -164,6 +164,32 @@ def test_the_scheduler_runs_in_the_foreground_and_stops_when_asked(atlas):
         p.stderr.close()
 
 
+def test_the_web_page_opens_for_its_owner_only(atlas):
+    """`atlas gui` wants a terminal; the server behind it is started here without one."""
+    import http.cookiejar
+    import re
+    import urllib.error
+    import urllib.request
+    p = subprocess.Popen([sys.executable, "-P", "-u", "-c", "from atlas_core import gui_server; gui_server.serve(port=None, open_browser=False)"], env=atlas.env, cwd=atlas.base,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8")
+    try:
+        watch = threading.Timer(60, p.kill); watch.start()
+        seen, url = "", None
+        while url is None and (line := p.stdout.readline()):
+            seen += line
+            url = (m := re.search(r"http://127\.0\.0\.1:\d+/login\?token=\S+", line)) and m[0]
+        assert url, seen
+        base = url.split("/login")[0]
+        with pytest.raises(urllib.error.HTTPError) as stranger:
+            urllib.request.urlopen(base + "/api/status", timeout=20)
+        assert stranger.value.code in (401, 403)
+        owner = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+        assert "Atlas" in owner.open(url, timeout=20).read().decode("utf-8")
+        assert owner.open(base + "/api/status", timeout=20).status == 200
+    finally:
+        watch.cancel(); p.kill(); p.wait(20); p.stdout.close()
+
+
 def test_a_review_of_a_diff_names_files_in_any_language(atlas):
     repo = atlas.base / "repo 日本"
     repo.mkdir()
