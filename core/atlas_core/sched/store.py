@@ -4,6 +4,7 @@ import json
 import os
 import secrets
 import sqlite3
+import stat
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -52,7 +53,11 @@ class Store:
         """Create the directory and file safely, connect, set pragmas and apply the schema."""
         self._clock = clock; path = Path(path); path.parent.mkdir(parents=True, exist_ok=True); os.chmod(path.parent, 0o700)
         if is_link(path): raise StoreError(f"refusing symlink database {path}", "unsafe")
-        os.close(platforms.open_nofollow(path, os.O_RDWR | os.O_CREAT))
+        # Never open and close a database that exists: Unix then drops all locks this process holds on it, another process
+        # removes the log that a connection here still uses, and with an older SQLite (3.47, 3.49) that connection reads old data for ever.
+        try: os.close(platforms.open_nofollow(path, os.O_RDWR | os.O_CREAT | os.O_EXCL))
+        except FileExistsError:
+            if not stat.S_ISREG(os.lstat(path).st_mode): raise StoreError(f"refusing {path}: not a regular file", "unsafe") from None
         platforms.make_private(path)
         self._db = sqlite3.connect(path, timeout=20, isolation_level=None); self._db.row_factory = sqlite3.Row
         for p in ("synchronous=FULL", "foreign_keys=ON"): self._db.execute("PRAGMA " + p)

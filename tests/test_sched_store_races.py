@@ -82,3 +82,29 @@ def test_a_stale_host_can_change_nothing(tmp_path):
         assert s.execution(x)["state"] == "running" and s.execution(x)["lease_owner"] == "h2"
         assert s.transition(x, "verifying", expect="running", actor="h2", fence=new)
         assert s.execution(x)["host_pid"] == 2 and s.renew(x, new, 60) is False, "checking a result is still work under the lease"
+
+
+def test_a_second_opening_does_not_blind_the_first(tmp_path, monkeypatch):
+    """Two connections in one process, and another process that writes and ends. SQLite 3.47 and 3.49 show the fault itself; for
+    newer ones, which protect themselves, the cause is checked: nobody but SQLite opens a database that exists."""
+    import sqlite3
+    import subprocess
+    import sys
+    from atlas_core import platforms
+    path = tmp_path / "s" / "x.db"
+    first = Store(path, SCHEMA)
+    opened = []
+    monkeypatch.setattr(platforms, "open_nofollow", lambda p, flags, *a, real=platforms.open_nofollow: (real(p, flags, *a), opened.append(p))[0])
+    second = Store(path, SCHEMA)
+    for value in "123":
+        subprocess.run([sys.executable, "-c", "import sqlite3, sys; c = sqlite3.connect(sys.argv[1], isolation_level=None); "
+                        "c.execute(\"INSERT OR REPLACE INTO meta VALUES('k', ?)\", sys.argv[2]); c.close()", path, value], check=True)
+        assert (first.meta("k"), second.meta("k")) == (value, value), sqlite3.sqlite_version
+    assert opened == []
+    first.close(); second.close()
+
+
+def test_a_folder_in_place_of_the_database_is_refused(tmp_path):
+    (tmp_path / "x.db").mkdir()
+    with pytest.raises(StoreError):
+        Store(tmp_path / "x.db", SCHEMA)

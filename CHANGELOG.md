@@ -23,6 +23,7 @@ The first published preview, for evaluation. The versions between 0.1.0a1 and th
 - Files named on the command line that are missing or not valid give a message and not a Python error.
 
 **Corrected**
+- Scheduler: with a Python that has an older SQLite, for example 3.12.10 from python.org, a job could stay `queued` for Atlas although it had finished.
 - On Windows, output to a file or another program is UTF-8. Before, a name outside the Western character set ended Atlas with a Python error.
 - On Windows, projects with paths such as `C:\work` can be registered.
 

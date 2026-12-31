@@ -35,26 +35,18 @@ jobs:
           echo "$files"
           .venv/bin/python -m pytest --durations=15 $files
 
-  # Temporary: with the Python from python.org four scheduler tests wait 40 s for a job. What does its process do meanwhile?
+  # python.org's Python brings an older SQLite than uv's; that once hid a fault of the scheduler's database
   python-org:
-    name: diagnosis, Python from python.org
+    name: scheduler, macOS, Python from python.org
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: {persist-credentials: false}
       - run: brew install uv
       - run: uv sync --frozen --python /usr/local/bin/python3.12
-      - name: Four tests, watched
-        run: |
-          .venv/bin/python -c 'import sqlite3, sys; print(sys.version, sqlite3.sqlite_version)'
-          (for i in $(seq 1 150); do
-             ps -axo pid=,etime=,stat=,command= | grep '[a]tlas_core.sched' | cut -c1-170 | sed "s/^/$i /"
-             for p in $(ps -axo pid=,etime=,command= | grep '[a]tlas_core.sched.host' | awk '{split($2,t,":"); if (t[2]+0 >= 10 || t[1]+0 >= 1) print $1}' | head -2); do
-               [ -e /tmp/seen-$p ] || { touch /tmp/seen-$p; echo "== sample of $p"; sample $p 1 -mayDie 2>/dev/null | sed -n '/Call graph/,/Total number/p' | cut -c1-200 | head -70; lsof -p $p 2>/dev/null | grep -E 'sched|db|lock|TCP|UDP' | head; }
-             done; sleep 1.5; done) > /tmp/watch.txt 2>&1 &
-          .venv/bin/python -m pytest --durations=8 tests/test_companion_interface.py::test_the_command_line_offers_the_same tests/test_sched_kinds.py::test_old_output_goes_first_then_the_history_and_nothing_else tests/test_sched_recovery.py::test_four_daemons_without_the_lock_run_each_due_time_once tests/test_sched_recovery.py::test_a_shutdown_of_everything_keeps_history_and_repeats_nothing || true
-          kill %1 || true; cat /tmp/watch.txt
+      - run: .venv/bin/python -c 'import sqlite3, sys; print(sys.version, sqlite3.sqlite_version)'
+      - run: .venv/bin/python -m pytest --durations=5 tests/test_companion_interface.py tests/test_sched_*.py
 
   systems:
     name: ${{ matrix.os }}, Python ${{ matrix.python }}
