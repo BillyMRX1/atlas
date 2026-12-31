@@ -86,6 +86,7 @@ def world(tmp_path, monkeypatch):
     w.api = SimpleNamespace(kernel32=k32, userenv=Win(), advapi32=adv)
     monkeypatch.setattr(cage, "_api", lambda: w.api)
     import ctypes
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     monkeypatch.setattr(ctypes, "get_last_error", lambda: 5, raising=False)
 
     class Overlapped:             # as _winapi gives it: event is a number and has no wait()

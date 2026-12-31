@@ -78,6 +78,8 @@ def run(spec, cmd):
     """Confine and start CMD and return its exit code. The order: container, model port, rights, job, suspended start, the wait, the end."""
     if shutil.which(cmd[0]) is None:
         raise NotStarted(cmd[0] + " is not a program that exists")
+    if not os.environ.get("LOCALAPPDATA"):
+        raise Refused("LOCALAPPDATA is not set; Windows needs it to start a program in a container (error 203)")
     api = _api()
     k = api.kernel32
     with container(spec["mark"]) as (sid, sid_text), _port(spec, cmd, sid_text) as cmd, granted(sid_text, spec), job(spec) as job_handle:

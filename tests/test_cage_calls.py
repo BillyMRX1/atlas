@@ -49,6 +49,7 @@ def world(tmp_path, monkeypatch):
         (tmp_path / d).mkdir(parents=True)
     spec = {"mark": "atlas.run.0123456789", "area": str(tmp_path / "a"), "cwd": str(tmp_path / "a/work"), "read": [str(tmp_path / "a/tools")], "write": [str(tmp_path / "a/work")],
             "model_port": None, "memory_mb": 64, "processes": 4}
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     monkeypatch.setattr(ctypes, "get_last_error", lambda: 5, raising=False)
     monkeypatch.setattr(cage.shutil, "which", lambda c, **k: c)
     monkeypatch.setattr(cage.time, "monotonic", iter(range(0, 100000, 3)).__next__)

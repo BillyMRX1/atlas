@@ -77,7 +77,7 @@ def start(area, code, *args, **kw):
     py = tools(area)
     f = area.parent / "spec.json"
     f.write_text(json.dumps(s), encoding="utf-8")
-    env = {k: os.environ[k] for k in ("SystemRoot", "PATH", "ComSpec") if k in os.environ} | {"TEMP": str(area / "work"), "TMP": str(area / "work"), "GIVEN": "yes"}
+    env = {k: os.environ[k] for k in ("SystemRoot", "PATH", "ComSpec", "LOCALAPPDATA") if k in os.environ} | {"TEMP": str(area / "work"), "TMP": str(area / "work"), "GIVEN": "yes"}
     return subprocess.Popen([sys.executable, "-I", cage.__file__, str(f), "--", str(py), "-I", "-c", code, *map(str, args)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
 
 
