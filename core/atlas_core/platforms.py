@@ -414,7 +414,7 @@ def appcontainer_trial() -> dict:
                 "echo x> in.txt",
                 "if not exist in.txt echo open-control",
                 'dir "%ATLAS_TRIAL_HOME%" >nul 2>nul && echo open-home',
-                'echo x> "%ATLAS_TRIAL_SHUT%\\out.txt" 2>nul',
+                '2>nul echo x> "%ATLAS_TRIAL_SHUT%\\out.txt"',
                 'if exist "%ATLAS_TRIAL_SHUT%\\out.txt" echo open-shut',
                 f'"{root}\\System32\\curl.exe" --version >nul 2>nul || echo open-curl-control',
                 f'"{root}\\System32\\curl.exe" -s -m 3 http://127.0.0.1:{port}/ >nul 2>nul',
@@ -427,12 +427,14 @@ def appcontainer_trial() -> dict:
                                env={**os.environ, "ATLAS_TRIAL_HOME": str(user_home()), "ATLAS_TRIAL_SHUT": shut})   # names in any alphabet arrive whole
         except (OSError, subprocess.SubprocessError) as e:
             return answer(UNVERIFIED, failed + str(e)[:200])
-        lines = (t.stdout or "").splitlines()
-        if t.returncode == 0 and lines == ["closed"] and os.path.isfile(os.path.join(work, "in.txt")) \
-                and not os.listdir(shut) and len(seen) == 1:
+        lines = [x.strip() for x in (t.stdout or "").splitlines() if x.strip()]
+        wrong = [x for x in lines if x != "closed"]
+        wrong += [why for why, bad in (("it did not reach its end", "closed" not in lines), (f"exit code {t.returncode}", t.returncode != 0),
+                                       ("it could not write in its own folder", not os.path.isfile(os.path.join(work, "in.txt"))),
+                                       ("it wrote in a closed folder", bool(os.listdir(shut))), ("it reached the network", len(seen) != 1)) if bad]
+        if not wrong:
             return answer(VERIFIED, "Windows AppContainer, tried on this computer")
-        wrong = (t.stderr or "").strip() or "\n".join(lines) or "the network was reachable"
-        return answer(UNVERIFIED, failed + wrong[:200])
+        return answer(UNVERIFIED, failed + ("; ".join(wrong) + "; " + " ".join((t.stderr or "").split()))[:300])
     finally:
         stop.set()
         if listener is not None:

@@ -122,7 +122,7 @@ def test_exit_126_with_stderr(win):
     win.code, win.err = 126, "cage: cannot confine: LOCALAPPDATA is not set"
     s = platforms.sandbox()
     assert s["state"] == platforms.UNVERIFIED
-    assert s["detail"] == FAILED + win.err and platforms.sandbox_refusal()
+    assert s["detail"].startswith(FAILED) and win.err in s["detail"] and "exit code 126" in s["detail"] and platforms.sandbox_refusal()
 
 
 def test_a_file_left_in_shut(win):

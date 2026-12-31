@@ -20,6 +20,7 @@ jobs:
     timeout-minutes: 45
     env:
       ATLAS_VM: "1"
+      ATLAS_REAL_PI: "1"                 # the real Pi is installed below; its model server is a stand-in on this machine
     strategy:
       fail-fast: false
       matrix:
@@ -34,6 +35,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y bubblewrap python3-pytest      # one test checks a project with the system's own Python
       - run: uv sync --frozen --python 3.12
+      - name: the real Pi, a fixed version, without install scripts
+        run: |
+          node --version
+          npm install -g --ignore-scripts @earendil-works/pi-coding-agent@1.12.0
+          command -v pi && pi --version
       - name: What Atlas itself says about the sandbox here
         shell: bash
         run: uv run --frozen --no-sync python -c "import sys; sys.path.insert(0, 'core'); from atlas_core import platforms; print(platforms.sandbox())"
