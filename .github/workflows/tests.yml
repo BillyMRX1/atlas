@@ -74,6 +74,7 @@ jobs:
           mkdir "$RUNNER_TEMP/kit" && cd "$RUNNER_TEMP/kit"
           python -m zipfile -e "$RUNNER_TEMP"/kits/atlas-verify-$system-*.zip .
           code=0; uv run --no-project --python ${{ matrix.python }} atlas-verify-$system/verify.py --out "$RUNNER_TEMP" || code=$?
+          test $code -eq 0 -o $code -eq 3 || python -c "import sys, zipfile; print(zipfile.ZipFile(sys.argv[1]).read('log.txt').decode()[-30000:])" "$RUNNER_TEMP"/atlas-evidence-*.zip
           test $code -eq 0 -o $code -eq 3      # 3: nothing failed, something could not be checked here
 
   install:

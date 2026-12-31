@@ -15,7 +15,7 @@ defaults:
 jobs:
   # a skipped trial shows nothing: dev/sandbox_gate.py reads pytest's own record, not its last line
   sandbox:
-    name: sandbox, ${{ matrix.os }}
+    name: sandbox, ${{ matrix.os }}, Python ${{ matrix.python }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
@@ -25,6 +25,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+        python: ['3.12']
+        include: [{os: ubuntu-latest, python: system}]      # most people on Linux have the system's own Python
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: {persist-credentials: false}
@@ -34,7 +36,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y bubblewrap python3-pytest      # one test checks a project with the system's own Python
-      - run: uv sync --frozen --python 3.12
+      - run: uv sync --frozen --python ${{ matrix.python == 'system' && '/usr/bin/python3' || matrix.python }}
       - name: the real Pi, a fixed version, without install scripts
         run: |
           node --version
@@ -56,4 +58,4 @@ jobs:
         run: uv run --frozen --no-sync python dev/sandbox_gate.py "$RUNNER_TEMP/sandbox.xml" "$(echo "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')" --json "$RUNNER_TEMP/sandbox.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
-        with: {name: "sandbox-${{ matrix.os }}", path: "${{ runner.temp }}/sandbox.*", retention-days: 14}
+        with: {name: "sandbox-${{ matrix.os }}-${{ matrix.python }}", path: "${{ runner.temp }}/sandbox.*", retention-days: 14}
