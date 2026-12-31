@@ -105,6 +105,8 @@ required = [
     "tests/test_windows_checks.py::test_real_reads_denied",
     "tests/test_windows_checks.py::test_real_write_folders_exist_only_where_declared",
     "tests/test_windows_checks.py::test_real_writes_denied",
+    "tests/test_windows_names.py::test_real_cleaning_up_does_not_follow_a_junction",
+    "tests/test_windows_names.py::test_real_read_only_inside_a_writable_folder",
     "tests/test_windows_state.py::test_real_trial",
     "tests/test_windows_worker.py::test_real_a_change_made_meanwhile_is_never_overwritten",
     "tests/test_windows_worker.py::test_real_a_failed_or_stopped_worker_changes_nothing",

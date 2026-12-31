@@ -153,7 +153,7 @@ def test_area_pairs_and_writable_views_follow_the_workspace(tmp_path):
     cap, project, evidence, area = _staged(tmp_path, "two", project_writes=[])
     cap["workspace"] = "copy"
     fence, _scratch, pairs = vsandbox._area(cap, project, project, evidence, MARK, None, area)
-    assert pairs == [(area / "e.json", None), (area / "p.json", None)]
+    assert pairs == [(area / "e.json", None)]            # what is written in the copy is thrown away
     assert project in fence.writable_views
     area2 = area.parent / "area2"          # the area is an empty private folder: a second call needs its own
     area2.mkdir()
@@ -213,9 +213,11 @@ def test_real_control(box):
         import os, pathlib, subprocess, sys, tempfile
         tempfile.NamedTemporaryFile().write(b'x')
         pathlib.Path(os.environ['HOME'], 'f').write_text('1')
-        assert subprocess.run([sys.executable, '-c', 'print(2)'], capture_output=True).stdout == b'2\\n'
+        assert subprocess.run([sys.executable, '-c', 'print(2)'], capture_output=True).stdout == b'2' + os.linesep.encode()
+        assert subprocess.run([sys.executable, '-c', 'import sys; print(sys.stdin.read())'], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdout=subprocess.PIPE).stdout.strip() == b''
+        with open(os.devnull, 'w') as f: f.write('gone')
         print('fine')""")
-    assert r.returncode == 0 and r.stdout == "fine\n", r.stderr
+    assert r.returncode == 0 and r.stdout.split() == ["fine"], r.stderr
     assert not list(Path(vsandbox.RUN_TMP).glob("av*-*"))
 
 
@@ -238,9 +240,15 @@ def test_real_reads_denied(box):
 def test_real_no_network(box):
     import socket
     s = socket.create_server(("127.0.0.1", 0))
+    s.settimeout(0.2)
     try:
-        denied(box.py(f"import socket; socket.create_connection({s.getsockname()!r}, 3)"))
-        denied(box.py("import socket; socket.create_connection(('1.1.1.1', 443), 3)"))
+        socket.create_connection(s.getsockname(), 3).close()                  # the control: from outside it answers
+        s.accept()[0].close()
+        for where in (s.getsockname(), ("1.1.1.1", 443)):
+            r = box.py(f"import socket; socket.create_connection({where!r}, 3); print('through')")
+            assert r.returncode == 1 and "through" not in r.stdout and any(x in r.stderr for x in ("TimeoutError", "PermissionError")), r
+        with pytest.raises(TimeoutError):                                     # Windows drops it silently; nobody arrived
+            s.accept()
     finally:
         s.close()
 
@@ -252,15 +260,17 @@ def test_real_project_programs(box):
         import subprocess, sys
         r = subprocess.run([sys.executable, '-B', 'child.py'], capture_output=True, text=True)
         print(r.returncode, r.stdout.strip())""")
-    assert r.returncode == 0 and r.stdout == "0 child ran\n", r.stderr
+    assert r.returncode == 0 and r.stdout.split() == ["0", "child", "ran"], r.stderr
 
 
 @WIN
 def test_real_limits(box):
     assert box.py("import time; time.sleep(60)", timeout=3).stopped == "timeout"
     lim = vsandbox.capability(CAPS, "python")["limits"]
-    assert box.py("x = bytearray(600 << 20)\nfor i in range(0, len(x), 4096): x[i] = 1\nimport time; time.sleep(60)",
-                  limits={**lim, "memory_mb": 300}).stopped == "memory"
+    big = "x = bytearray(600 << 20)\nfor i in range(0, len(x), 4096): x[i] = 1\nprint('had it')"
+    r = box.py(big, limits={**lim, "memory_mb": 300})          # Windows refuses the memory; the program sees that and ends
+    assert r.returncode != 0 and "had it" not in r.stdout and "MemoryError" in r.stderr, r
+    assert "had it" in box.py(big, limits={**lim, "memory_mb": 2048}).stdout
     assert box.py("while True: print('x' * 100000)", limits={**lim, "output_mb": 1}).stopped == "output"
     assert box.py("open('big', 'wb').write(b'0' * (3 << 20))\nimport time; time.sleep(60)",
                   limits={**lim, "file_mb": 1}).stopped == "output"
@@ -326,7 +336,7 @@ def test_real_a_pytest_run_of_a_project(box):
     code = ("import subprocess, sys; sys.exit(subprocess.run([sys.executable, '-m', 'pytest', '-q', '-p', "
             "'no:cacheprovider', 'test_x.py']).returncode)")
     r = box.py(code, toolchains=[str(sys.base_prefix), str(site)], env={"PYTHONPATH": str(site)})
-    assert r.returncode == 1 and "1 failed, 1 passed" in r.stdout
+    assert r.returncode == 1 and "1 failed, 1 passed" in r.stdout, r
 
 
 def test_secret_files_in_any_letter_case_on_windows(tmp_path, monkeypatch):

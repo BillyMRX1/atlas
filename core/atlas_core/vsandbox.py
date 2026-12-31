@@ -363,6 +363,26 @@ def build_profile(cap: dict, project: Path, scratch: Path, evidence: Path, token
     return "\n".join(rules), params
 
 
+# A Windows container may not open the device nul, which pytest and subprocess.DEVNULL need. Python loads this at its
+# start and takes empty files of the run's own folder instead. It gives the program nothing that it could not do itself.
+NO_NUL = '''import os
+try:
+    os.close(os.open("nul", os.O_RDWR))
+except OSError:
+    import subprocess, tempfile
+    os.devnull = os.path.join(tempfile.gettempdir(), "nul.txt")
+    open(os.devnull, "a").close()
+
+    def _get_devnull(self):
+        if not hasattr(self, "_devnull"):
+            fd, name = tempfile.mkstemp(prefix="nul-")
+            os.close(fd)
+            self._devnull = os.open(name, os.O_RDWR | getattr(os, "O_TEMPORARY", 0))
+        return self._devnull
+    subprocess.Popen._get_devnull = _get_devnull
+'''
+
+
 def _environment(cap: dict, scratch: Path) -> dict[str, str]:
     bins = []
     for entry in cap["toolchains"]:
@@ -379,8 +399,13 @@ def _environment(cap: dict, scratch: Path) -> dict[str, str]:
     else:
         env = {"PATH": os.pathsep.join(dict.fromkeys([*bins, "/usr/bin", "/bin", "/usr/sbin", "/sbin"])), "HOME": str(scratch / "home"),
                "TMPDIR": str(scratch / "tmp"), "LANG": "en_US.UTF-8", "USER": "atlas-verify", "LOGNAME": "atlas-verify"}
+    if platforms.WINDOWS:
+        (scratch / "python").mkdir(exist_ok=True)
+        (scratch / "python" / "sitecustomize.py").write_text(NO_NUL, encoding="utf-8")
     for k, v in cap["env"].items():
         env[k] = str(_roots([v])[0]) if isinstance(v, dict) else _expand(str(v))
+    if platforms.WINDOWS:
+        env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(scratch / "python"), env.get("PYTHONPATH")]))
     return env
 
 
@@ -552,8 +577,8 @@ def _area(cap: dict, project: Path, where: Path, evidence: Path, token: str, ins
                   writable_views=frozenset(writable), closed=tuple([*closed, *_secret_files(toolchains)]),
                   read_only=tuple(read_only), programs=programs)
     pairs = [(area / "e.json", None)]
-    if cap["project_writes"] or cap["workspace"] == "copy":
-        pairs.append((area / "p.json", None if cap["workspace"] == "copy" else cap["project_writes"]))
+    if cap["project_writes"] and cap["workspace"] != "copy":          # what a check writes in a copy of its own is thrown away
+        pairs.append((area / "p.json", cap["project_writes"]))
     return fence, scratch, pairs
 
 

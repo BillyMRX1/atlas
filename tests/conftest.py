@@ -54,3 +54,15 @@ def write_skill(base: Path, name: str, desc: str = "A synthetic test skill.") ->
     d.mkdir(parents=True, exist_ok=True)
     (d / "SKILL.md").write_text(f"---\nname: {name}\ndescription: {desc}\n---\n\n# {name}\n\nBody.\n")
     return d
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    """A failed test on a machine nobody can log in to: also say what its jobs wrote themselves."""
+    report = yield
+    base = item.funcargs.get("tmp_path") if hasattr(item, "funcargs") else None
+    if report.when == "call" and report.failed and base is not None:
+        found = [f for pattern in ("*.stderr.txt", "*.err", "supervisor*.log", "hosts.log") for f in Path(base).rglob(pattern) if f.is_file()]
+        for f in found[:6]:
+            report.sections.append((f"written by the job: {f.name}", f.read_text(encoding="utf-8", errors="replace")[-3000:]))
+    return report
