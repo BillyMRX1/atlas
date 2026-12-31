@@ -29,6 +29,7 @@ class Kernel:
                     return 0
                 assert ctypes.sizeof(a[0]) >= 96
             if name == "DuplicateHandle":
+                assert a[6] == 2                     # without it the copy has no rights at all
                 a[3]._obj.value = 100 + len(self.open)
                 self.open.add(a[3]._obj.value)
             if name == "CreateProcessW":

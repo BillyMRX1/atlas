@@ -90,7 +90,7 @@ def run(spec, cmd):
         try:
             for which in (-10, -11, -12):
                 d = c_void_p()
-                if not k.DuplicateHandle(me, k.GetStdHandle(which), me, byref(d), 0, True, 0):
+                if not k.DuplicateHandle(me, k.GetStdHandle(which), me, byref(d), 0, True, 2):       # 2: with the same rights, else with none
                     raise Refused("cannot copy a standard handle (winerror " + str(ctypes.get_last_error()) + ")")
                 dup.append(d)
             listed = (c_void_p * 3)(*dup)
