@@ -43,6 +43,9 @@ jobs:
       - name: What Atlas itself says about the sandbox here
         shell: bash
         run: uv run --frozen --no-sync python -c "import sys; sys.path.insert(0, 'core'); from atlas_core import platforms; print(platforms.sandbox())"
+      - name: probe
+        if: runner.os == 'Windows'
+        run: uv run --frozen --no-sync python dev/probe_windows.py
       - name: The sandboxes on a real machine
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
