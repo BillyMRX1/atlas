@@ -19,5 +19,6 @@ Why Atlas is built as it is. Read one before you change what it decided. A recor
 | [0011](0011-contribution-terms.md) | Running, delivering, accepting and verifying are counted apart | earlier |
 | [0012](0012-community-and-personal.md) | The repository holds nothing personal | earlier |
 | [0013](0013-harness-adapters.md) | The engine names no harness | new |
+| [0014](0014-one-fence.md) | One description of a sandbox, one backend for each system | new |
 
 Write one, from the [template](template.md), when a choice is hard to undo, touches safety or a file format, adds a dependency, or changes `dev/architecture.toml`. Not for a normal change: that is what the commit message is for. Take the next number.

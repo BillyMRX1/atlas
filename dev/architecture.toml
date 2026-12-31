@@ -21,7 +21,7 @@ modules = ["workers", "workers.contract"]
 [groups.sandbox]
 about = "Runs a command under kernel limits. Knows no job, agent or harness."
 may_import = ["foundation"]
-modules = ["vsandbox"]
+modules = ["vsandbox", "fence", "staging", "bubble", "relay", "onlyrun", "cage"]
 
 [groups.adapters]
 about = "How one harness is started and its answer read. A new harness is a new module here."
@@ -89,7 +89,7 @@ direct_dependencies = 8         # entries of `dependencies` in pyproject.toml
 name = "Which operating system this is"
 owner = "platforms"
 pattern = '\bsys\.platform\b|\bos\.name\b|\bplatform\.system\('
-also = { "(package)" = "refuses an unknown system before anything is imported" }
+also = { "cage" = "the launcher refuses with os.name before any Windows call; the module imports everywhere", "(package)" = "refuses an unknown system before anything is imported" }
 
 [[rule]]
 name = "Ending processes"

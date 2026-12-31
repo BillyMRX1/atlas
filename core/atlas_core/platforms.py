@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import functools
 import os
 import re
 import shlex
@@ -260,15 +261,68 @@ def started(pid: int) -> str | None:
 
 # ------------------------------------------------------------------ what this computer can do
 
+@functools.cache
+def bubblewrap_trial() -> dict:
+    """What bubblewrap does on this very computer, tried once per program. Only `supported_verified` means a worker may start.
+
+    A real trial, because bubblewrap can be installed and still unable to work: many distributions forbid user
+    namespaces for ordinary programs. The trial script closes three ways and says so in one word."""
+    def answer(state, detail):
+        return {"state": state, "mechanism": "bubblewrap", "detail": detail}
+
+    bwrap = shutil.which("bwrap")
+    if bwrap is None:
+        return answer(UNAVAILABLE, "bubblewrap is not installed (package bubblewrap)")
+    try:
+        v = subprocess.run([bwrap, "--version"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return answer(UNAVAILABLE, "bubblewrap could not be tried")
+    m = re.search(r"\d+(?:\.\d+)*", v.stdout or "")
+    found = m.group(0) if m else None
+    if found is None or tuple(int(x) for x in found.split(".")) < (0, 8):
+        return answer(UNAVAILABLE, f"bubblewrap is too old or its version is unknown (found {found!r}); Atlas needs 0.8 or newer")
+    script = """if [ -e "$1" ]; then echo open; exit 0; fi
+if (: > /usr/x) 2>/dev/null; then echo open; exit 0; fi
+i=0; n=0; name=
+while read -r l; do
+  i=$((i + 1))
+  if [ "$i" -gt 2 ]; then
+    while [ "${l# }" != "$l" ]; do l="${l# }"; done
+    n=$((n + 1)); name="${l%%:*}"
+  fi
+done < /proc/net/dev
+if [ "$n" = 1 ] && [ "$name" = lo ]; then echo closed; exit 0; fi
+echo open"""
+    argv = [bwrap, "--unshare-user", "--disable-userns", "--unshare-pid", "--unshare-net", "--unshare-ipc", "--unshare-uts",
+            "--die-with-parent", "--new-session", "--clearenv", "--cap-drop", "ALL", "--ro-bind", "/usr", "/usr"]
+    for p in ("/bin", "/lib", "/lib64"):                # a symlink stays a symlink; a real folder is bound read-only; a missing one is left out
+        if os.path.islink(p):
+            argv += ["--symlink", os.readlink(p), p]
+        elif os.path.isdir(p):
+            argv += ["--ro-bind", p, p]
+    argv += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--remount-ro", "/",
+             "/bin/sh", "-c", script, "sh", str(user_home())]
+    try:
+        t = subprocess.run(argv, capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return answer(UNVERIFIED, "bubblewrap is installed, but its trial on this computer did not show that it closes everything")
+    if t.returncode == 0 and t.stdout == "closed\n":
+        return answer(VERIFIED, f"bubblewrap {found}, tried on this computer")
+    if t.returncode != 0 and any(s in (t.stderr or "") for s in ("uid map", "namespace", "Operation not permitted", "Permission denied")):
+        return answer(MISCONFIGURED, "bubblewrap is installed, but this system does not let it create user namespaces; docs/linux.md says what to do")
+    return answer(UNVERIFIED, "bubblewrap is installed, but its trial on this computer did not show that it closes everything")
+
+
 def sandbox() -> dict:
     """The protection that Atlas's own sandboxed work (local workers, verification) needs. Only `supported_verified` may start it."""
     if NAME == "macos":
         if os.access(SANDBOX_EXEC, os.X_OK):
             return {"state": VERIFIED, "mechanism": "macOS sandbox", "detail": "sandbox-exec is available"}
         return {"state": UNAVAILABLE, "mechanism": "macOS sandbox", "detail": "sandbox-exec is missing"}
-    found = shutil.which("bwrap") if NAME == "linux" else None
+    if NAME == "linux":
+        return dict(bubblewrap_trial())
     return {"state": UNSUPPORTED, "mechanism": None,
-            "detail": f"this version of Atlas has no sandbox for {NAME}" + (" (bubblewrap is installed, but Atlas does not use it yet)" if found else "")}
+            "detail": f"this version of Atlas has no sandbox for {NAME}"}
 
 
 def sandbox_refusal() -> str | None:
@@ -304,6 +358,36 @@ def memory() -> dict:
             if total and (m := re.search(r"free percentage:\s*(\d+)%", r.stdout)):
                 available = total * int(m[1]) // 100
     return {"total": total, "available": available}
+
+
+def pressure_level(text: str | None, memory: dict) -> int | None:
+    """The macOS levels (1 normal, 2 warning, 4 critical) from two sources: the text of /proc/pressure/memory and
+    total/available memory in bytes. Each source that says nothing is left out; None when neither says anything."""
+    levels = []
+    if text:
+        some = re.search(r"some avg10=([0-9]+(?:\.[0-9]+)?)", text)
+        full = re.search(r"full avg10=([0-9]+(?:\.[0-9]+)?)", text)
+        if some or full:
+            level = 1
+            if full and float(full.group(1)) >= 10:
+                level = 4
+            elif some and float(some.group(1)) >= 10:
+                level = 2
+            levels.append(level)
+    total, available = memory.get("total"), memory.get("available")
+    if total and available is not None:
+        free_percent = 100 * available / total
+        levels.append(4 if free_percent < 5 else 2 if free_percent < 10 else 1)
+    return max(levels) if levels else None
+
+
+def memory_pressure() -> int | None:
+    """The memory pressure level of this computer: the kernel's own text on Linux, free memory everywhere. None when unknown."""
+    text = None
+    if NAME == "linux":
+        with contextlib.suppress(OSError):
+            text = Path("/proc/pressure/memory").read_text(encoding="utf-8")
+    return pressure_level(text, memory())
 
 
 def accelerator() -> dict:

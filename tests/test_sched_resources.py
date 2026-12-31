@@ -60,6 +60,7 @@ def fake_system(monkeypatch):
         if fail.get(key) == "rc":
             return subprocess.CompletedProcess(argv, 1, "", "boom")
         return subprocess.CompletedProcess(argv, 0, out[key], "")
+    monkeypatch.setattr("atlas_core.platforms.NAME", "macos")          # its answers are those of macOS
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(shutil, "disk_usage", lambda p: SimpleNamespace(free=123_000_000_000))
     monkeypatch.setattr(os, "getloadavg", lambda: (8.0, 4.0, 2.0))

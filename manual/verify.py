@@ -3,6 +3,7 @@
 
 Everything happens in a new temporary folder: its own Python environment, Atlas home and user folder. It installs nothing for the
 computer or your account, needs no administrator, registers no service, starts no model and does not read your ~/.atlas.
+It also tries the sandbox of this system with harmless files of its own.
 Python packages are downloaded from PyPI unless --wheels names a folder that has them.
 
 PASSED   checked here, and right          FAILED   checked here, and wrong          BLOCKED  could not be checked here
@@ -27,6 +28,7 @@ WINDOWS = sys.platform == "win32"
 SYSTEM = {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux")
 SCRIPTS, EXE = ("Scripts", ".exe") if WINDOWS else ("bin", "")
 rows, logs = [], {}
+TRIALS = {"macos": (), "linux": ("test_bubble.py", "test_linux_state.py", "test_only_run.py"), "windows": ("test_cage.py",)}
 
 
 def clean(text: str, *temps) -> str:
@@ -47,6 +49,18 @@ def report(name, state, detail="", core=True):
     rows.append({"check": name, "state": state, "core": core, "detail": detail})
     print(f"{state:<8} {name}" + (f": {detail}" if detail else ""), flush=True)
     return state == "PASSED"
+
+
+def trial(code: int, text: str) -> tuple[str, str]:
+    """The state and a detail of one pytest run: only a trial that ran completely counts as passed."""
+    lines = [l.strip() for l in text.splitlines() if l.strip()]
+    line = lines[-1] if lines else ""
+    if code not in (0, 5):
+        return "FAILED", line or "no output"
+    found = re.search(r"(\d+) passed", line)
+    if found and int(found.group(1)) > 0 and "skipped" not in line:
+        return "PASSED", line
+    return "BLOCKED", f"not everything could be tried here: {line}" if line else "no output"
 
 
 def main() -> int:
@@ -110,9 +124,17 @@ def main() -> int:
         except ValueError:
             state = {}
         box = state.get("sandbox", {})
-        honest = box.get("state") == "ok" if SYSTEM == "macos" else box.get("state") not in (None, "ok")
+        honest = {"macos": box.get("state") == "ok", "linux": box.get("state") in ("ok", "info"), "windows": box.get("state") not in (None, "ok")}[SYSTEM]
         report("the sandbox state is told honestly", "PASSED" if honest else "FAILED", str(box.get("detail", "no answer"))[:200])
-        report("a sandbox for workers", "PASSED" if SYSTEM == "macos" and honest else "BLOCKED", "present; no worker is started by this check" if SYSTEM == "macos" else "Atlas has no sandbox for this system yet, and refuses workers", core=False)
+        if SYSTEM == "macos":
+            report("a sandbox for workers", "PASSED" if honest else "BLOCKED", "present; no worker is started by this check", core=False)
+        elif SYSTEM == "linux":
+            report("a sandbox for workers", "PASSED" if box.get("state") == "ok" else "BLOCKED", "present; no worker is started by this check" if box.get("state") == "ok" else str(box.get("detail", "no answer"))[:200], core=False)
+        else:
+            report("a sandbox for workers", "BLOCKED", "Atlas has no sandbox for this system yet, and refuses workers", core=False)
+        if TRIALS[SYSTEM]:
+            _, code, text = run("sandbox trial", python(venv), "-m", "pytest", "-q", "-p", "no:cacheprovider", "-rs", "-k", "real or control or refusal or other_rights", *[HERE / "tests" / "sandbox" / name for name in TRIALS[SYSTEM]], ok=(0,), ATLAS_VM="1")
+            report("the sandbox closes everything it must (real trial)", *trial(code, text), core=False)
 
         # a damaged installation must say so, and installing again must put it right
         site = Path(run("where", python(venv), "-c", "import croniter, pathlib; print(pathlib.Path(croniter.__file__).parent)")[2].strip())

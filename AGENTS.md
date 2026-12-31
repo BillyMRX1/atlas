@@ -16,6 +16,7 @@ A front door (`cli`, `gateway`, `gui_server`) translates and calls an operation 
 
 - A rule about what is allowed never stands in a front door.
 - `runner` never names a harness. `platforms` is the only place that asks which system this is.
+- A sandbox is described once, as a `fence.Fence`; one backend for each system keeps it or refuses. No second engine for a system: [0014](docs/decisions/0014-one-fence.md).
 - Continuity, review and the scheduler are optional: import them inside the function that uses them.
 
 New function, module, dependency or abstraction? [reuse-and-extension.md](docs/development/reuse-and-extension.md) says when. No `utils`, `helpers` or `common`.
@@ -37,6 +38,10 @@ python3 dev/check.py                               # structure, two seconds, no 
 ```
 
 A change is done when a test fails without it, `dev/check.py` passes, the documents it makes wrong are corrected, and `CHANGELOG.md` has a line if a user can notice it. Report what you ran and what you did not. More: [testing.md](docs/development/testing.md).
+
+## Every system
+
+Say in `dev/capabilities.toml` what your change does on macOS, Linux and Windows, and claim only what ran there: [parity.md](docs/development/parity.md). `dev/check.py` compares the list with the program.
 
 ## Also
 

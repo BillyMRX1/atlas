@@ -1,0 +1,575 @@
+"""The Windows launcher: confine one command in an AppContainer with rights on checked folders only, put it in a job, start it suspended, wait for it, and end everything with it. It has not passed on a real Windows computer yet, so it starts nothing until it has."""
+import ctypes
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+from ctypes import POINTER, byref, c_byte, c_int, c_int64, c_size_t, c_uint16, c_uint32, c_uint64, c_void_p, c_wchar_p
+from types import SimpleNamespace
+
+USAGE = "usage: cage.py SPEC.json -- CMD ARG..."
+KEYS = ("mark", "area", "cwd", "read", "write", "model_port", "memory_mb", "processes")
+MARK = re.compile(r"[A-Za-z0-9.]{8,64}")
+
+
+class StartupInfoEx(ctypes.Structure):
+    """STARTUPINFOW (104 bytes) with lpAttributeList: the AppContainer sid and its capabilities ride in the attribute list."""
+    _fields_ = [("cb", c_uint32),
+                ("lpReserved", c_wchar_p), ("lpDesktop", c_wchar_p), ("lpTitle", c_wchar_p),
+                ("dwX", c_uint32), ("dwY", c_uint32), ("dwXSize", c_uint32), ("dwYSize", c_uint32),
+                ("dwXCountChars", c_uint32), ("dwYCountChars", c_uint32),
+                ("dwFillAttribute", c_uint32), ("dwFlags", c_uint32),
+                ("wShowWindow", c_uint16), ("cbReserved2", c_uint16),
+                ("lpReserved2", c_void_p),
+                ("stdInput", c_void_p), ("stdOutput", c_void_p), ("stdError", c_void_p),
+                ("lpAttributeList", c_void_p)]
+
+
+class ProcessInformation(ctypes.Structure):
+    _fields_ = [("hProcess", c_void_p), ("hThread", c_void_p), ("dwProcessId", c_uint32), ("dwFlags", c_uint32)]
+
+
+class SecurityCapabilities(ctypes.Structure):
+    _fields_ = [("AppContainerSid", c_void_p), ("Capabilities", c_void_p), ("CapabilityCount", c_uint32), ("Reserved", c_uint32)]
+
+
+class SecurityAttributes(ctypes.Structure):
+    _fields_ = [("nLength", c_uint32), ("lpSecurityDescriptor", c_void_p), ("bInheritHandle", c_int)]
+
+
+class JobLimits(ctypes.Structure):
+    """JOBOBJECT_EXTENDED_LIMIT_INFORMATION: basic limits, IO_COUNTERS inside, then the memory ceilings."""
+    _fields_ = [("PerProcessUserTimeLimit", c_int64), ("PerJobUserTimeLimit", c_int64),
+                ("LimitFlags", c_uint32),
+                ("MinimumWorkingSetSize", c_size_t), ("MaximumWorkingSetSize", c_size_t),
+                ("ActiveProcessLimit", c_uint32),
+                ("Affinity", c_size_t), ("PriorityClass", c_uint32), ("SchedulingClass", c_uint32),
+                ("ReadOperationCount", c_uint64), ("WriteOperationCount", c_uint64),
+                ("OtherOperationCount", c_uint64), ("ReadTransferCount", c_uint64),
+                ("WriteTransferCount", c_uint64), ("OtherTransferCount", c_uint64),
+                ("ProcessMemoryLimit", c_uint64), ("JobMemoryLimit", c_uint64),
+                ("PeakProcessMemoryUsed", c_uint64), ("PeakJobMemoryUsed", c_uint64)]
+
+
+class JobAccounting(ctypes.Structure):
+    _fields_ = [("TotalUserTime", c_int64), ("TotalKernelTime", c_int64),
+                ("ThisPeriodTotalUserTime", c_int64), ("ThisPeriodTotalKernelTime", c_int64),
+                ("TotalPageFaultCount", c_uint32), ("TotalProcesses", c_uint32),
+                ("ActiveProcesses", c_uint32), ("TotalTerminatedProcesses", c_uint32)]
+
+
+class JobUI(ctypes.Structure):
+    _fields_ = [("UIRestrictionsClass", c_uint32)]
+
+
+class Refused(Exception):
+    """Why the command may not be started."""
+
+
+class NotStarted(Exception):
+    """The program did not start. Its text goes after "cage: cannot start " and gives exit code 127."""
+
+
+def run(spec, cmd):
+    """Confine and start CMD and return its exit code. The order: container, model port, rights, job, suspended start, the wait, the end."""
+    if shutil.which(cmd[0]) is None:
+        raise NotStarted(cmd[0] + " is not a program that exists")
+    api = _api()
+    k = api.kernel32
+    with container(spec["mark"]) as (sid, sid_text), _port(spec, cmd, sid_text) as cmd, granted(sid_text, spec), job(spec) as job_handle:
+        me = k.GetCurrentProcess()
+        dup = []
+        buf = None
+        pi = ProcessInformation()
+        try:
+            for which in (-10, -11, -12):
+                d = c_void_p()
+                if not k.DuplicateHandle(me, k.GetStdHandle(which), me, byref(d), 0, True, 0):
+                    raise Refused("cannot copy a standard handle (winerror " + str(ctypes.get_last_error()) + ")")
+                dup.append(d)
+            listed = (c_void_p * 3)(*dup)
+            size = c_size_t()
+            k.InitializeProcThreadAttributeList(None, 2, 0, byref(size))   # the first call always fails and gives the size
+            if not size.value:
+                raise Refused("cannot size the attribute list (winerror " + str(ctypes.get_last_error()) + ")")
+            buf = (c_byte * size.value)()
+            if not k.InitializeProcThreadAttributeList(buf, 2, 0, byref(size)):
+                raise Refused("cannot make the attribute list (winerror " + str(ctypes.get_last_error()) + ")")
+            caps = SecurityCapabilities(sid, None, 0, 0)
+            if not k.UpdateProcThreadAttribute(buf, 0, 0x20009, byref(caps), ctypes.sizeof(caps), None, None):
+                raise Refused("cannot give the container to the start (winerror " + str(ctypes.get_last_error()) + ")")
+            if not k.UpdateProcThreadAttribute(buf, 0, 0x20002, listed, ctypes.sizeof(listed), None, None):
+                raise Refused("cannot give the handle list to the start (winerror " + str(ctypes.get_last_error()) + ")")
+            si = StartupInfoEx()
+            si.cb = ctypes.sizeof(si)
+            si.dwFlags = 0x100                       # STARTF_USESTDHANDLES
+            si.stdInput, si.stdOutput, si.stdError = dup
+            si.lpAttributeList = ctypes.addressof(buf)
+            if not k.CreateProcessW(None, ctypes.create_unicode_buffer(subprocess.list2cmdline(cmd)), None, None, True,
+                                    0x80000 | 0x4 | 0x08000000, None, spec["cwd"], byref(si), byref(pi)):
+                raise Refused("cannot start " + cmd[0] + " (winerror " + str(ctypes.get_last_error()) + ")")
+        finally:
+            for d in dup:
+                k.CloseHandle(d)
+            if buf is not None:
+                k.DeleteProcThreadAttributeList(buf)
+        try:
+            if not k.AssignProcessToJobObject(job_handle, pi.hProcess):
+                err = ctypes.get_last_error()
+                k.TerminateProcess(pi.hProcess, 1)
+                raise Refused("cannot put the program in the job (winerror " + str(err) + ")")
+            if k.ResumeThread(pi.hThread) == 0xFFFFFFFF:
+                err = ctypes.get_last_error()
+                k.TerminateProcess(pi.hProcess, 1)
+                raise Refused("cannot resume the program (winerror " + str(err) + ")")
+            while True:
+                w = k.WaitForSingleObject(pi.hProcess, 200)
+                if w == 0:
+                    break
+                if w == 0xFFFFFFFF:
+                    raise Refused("cannot wait for the program (winerror " + str(ctypes.get_last_error()) + ")")
+            code = c_uint32()
+            if not k.GetExitCodeProcess(pi.hProcess, byref(code)):
+                raise Refused("cannot read the exit code (winerror " + str(ctypes.get_last_error()) + ")")
+        finally:
+            k.CloseHandle(pi.hThread)
+            k.CloseHandle(pi.hProcess)
+        k.TerminateJobObject(job_handle, 1)
+        acct = JobAccounting()
+        got = c_uint32()
+        end = time.monotonic() + 10
+        while True:
+            if not k.QueryInformationJobObject(job_handle, 1, byref(acct), ctypes.sizeof(acct), byref(got)):
+                raise Refused("the processes of the run did not end")
+            if not acct.ActiveProcesses:
+                break
+            if time.monotonic() >= end:
+                raise Refused("the processes of the run did not end")
+            time.sleep(0.05)
+        return code.value
+
+
+def _int(value, name, low, high=None):
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(name + " must be an int")
+    if value < low or (high is not None and value > high):
+        raise ValueError(name + " is outside " + str(low) + ".." + (str(high) if high is not None else "above"))
+
+
+def _folder(area, text, name):
+    if not isinstance(text, str):
+        raise ValueError(name + " must hold paths of text")
+    if not os.path.exists(text):
+        raise ValueError(name + ": " + text + " does not exist")
+    real = os.path.realpath(text)
+    if real != os.path.normpath(text):
+        raise ValueError(name + ": " + text + " goes through a link")
+    if real == area or os.path.commonpath([area, real]) != area:
+        raise ValueError(name + ": " + text + " is not strictly below the area")
+    return real
+
+
+def checked(spec):
+    """The description as the launcher may take it, or ValueError saying why not."""
+    if not isinstance(spec, dict) or set(spec) != set(KEYS):
+        raise ValueError("the description must have exactly the keys: " + ", ".join(KEYS))
+    mark = spec["mark"]
+    if not isinstance(mark, str) or not MARK.fullmatch(mark):
+        raise ValueError("mark must match [A-Za-z0-9.]{8,64}")
+    area = spec["area"]
+    if not isinstance(area, str) or not os.path.isabs(area):
+        raise ValueError("area must be an absolute path")
+    real_area = os.path.realpath(area)
+
+    def below(name):
+        items = spec[name]
+        if not isinstance(items, list):
+            raise ValueError(name + " must be a list of text")
+        return [_folder(real_area, p, name) for p in items]
+
+    write = below("write")
+    below("read")
+    cwd = spec["cwd"]
+    if not isinstance(cwd, str):
+        raise ValueError("cwd must be text")
+    real_cwd = os.path.realpath(cwd)
+    if not any(w == real_cwd or os.path.commonpath([w, real_cwd]) == w for w in write):
+        raise ValueError("cwd must be at or below one of write")
+    if spec["model_port"] is not None:
+        _int(spec["model_port"], "model_port", 1, 65535)
+    _int(spec["memory_mb"], "memory_mb", 1)
+    _int(spec["processes"], "processes", 1)
+    return dict(spec)
+
+
+_API = None
+
+
+def _api():
+    """kernel32, userenv and advapi32 with the shape of every call, made once. WinDLL only ever lives in here."""
+    global _API
+    if _API is None:
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        u = ctypes.WinDLL("userenv", use_last_error=True)
+        a = ctypes.WinDLL("advapi32", use_last_error=True)
+
+        def shape(dll, name, args, ret):
+            fn = getattr(dll, name)
+            fn.argtypes, fn.restype = args, ret
+
+        shape(u, "CreateAppContainerProfile", [c_wchar_p, c_wchar_p, c_wchar_p, c_void_p, c_uint32, POINTER(c_void_p)], c_int)
+        shape(u, "DeleteAppContainerProfile", [c_wchar_p], c_int)
+        shape(a, "ConvertSidToStringSidW", [c_void_p, POINTER(c_void_p)], c_int)
+        shape(a, "ConvertStringSecurityDescriptorToSecurityDescriptorW", [c_wchar_p, c_uint32, POINTER(c_void_p), POINTER(c_uint32)], c_int)
+        shape(a, "FreeSid", [c_void_p], c_void_p)
+        shape(k, "LocalFree", [c_void_p], c_void_p)
+        shape(k, "CreateJobObjectW", [c_void_p, c_wchar_p], c_void_p)
+        shape(k, "SetInformationJobObject", [c_void_p, c_uint32, c_void_p, c_uint32], c_int)
+        shape(k, "AssignProcessToJobObject", [c_void_p, c_void_p], c_int)
+        shape(k, "ResumeThread", [c_void_p], c_uint32)
+        shape(k, "TerminateProcess", [c_void_p, c_uint32], c_int)
+        shape(k, "TerminateJobObject", [c_void_p, c_uint32], c_int)
+        shape(k, "WaitForSingleObject", [c_void_p, c_uint32], c_uint32)
+        shape(k, "GetExitCodeProcess", [c_void_p, POINTER(c_uint32)], c_int)
+        shape(k, "QueryInformationJobObject", [c_void_p, c_uint32, c_void_p, c_uint32, POINTER(c_uint32)], c_int)
+        shape(k, "DuplicateHandle", [c_void_p, c_void_p, c_void_p, POINTER(c_void_p), c_uint32, c_int, c_uint32], c_int)
+        shape(k, "GetCurrentProcess", [], c_void_p)
+        shape(k, "GetStdHandle", [c_uint32], c_void_p)
+        shape(k, "CloseHandle", [c_void_p], c_int)
+        shape(k, "InitializeProcThreadAttributeList", [c_void_p, c_uint32, c_uint32, POINTER(c_size_t)], c_int)
+        shape(k, "UpdateProcThreadAttribute", [c_void_p, c_uint32, c_void_p, c_void_p, c_size_t, c_void_p, c_void_p], c_int)
+        shape(k, "DeleteProcThreadAttributeList", [c_void_p], None)
+        shape(k, "CreateProcessW", [c_wchar_p, c_wchar_p, c_void_p, c_void_p, c_int, c_uint32, c_void_p, c_wchar_p, POINTER(StartupInfoEx), POINTER(ProcessInformation)], c_int)
+        shape(k, "CreateNamedPipeW", [c_wchar_p, c_uint32, c_uint32, c_uint32, c_uint32, c_uint32, c_uint32, POINTER(SecurityAttributes)], c_void_p)
+        _API = SimpleNamespace(kernel32=k, userenv=u, advapi32=a)
+    return _API
+
+
+@contextmanager
+def container(name):
+    """An AppContainer profile for the life of the with-block: (sid pointer, sid text). At the end the profile and the sid always go."""
+    api = _api()
+    sid = c_void_p()
+    hr = api.userenv.CreateAppContainerProfile(name, name, "Atlas worker", None, 0, byref(sid))
+    if hr != 0:
+        raise Refused("cannot make the container profile (HRESULT " + str(hr) + ")")
+    text = c_void_p()
+    try:
+        if not api.advapi32.ConvertSidToStringSidW(sid, byref(text)):
+            raise Refused("cannot turn the sid into text (winerror " + str(ctypes.get_last_error()) + ")")
+        try:
+            yield sid, ctypes.wstring_at(text)
+        finally:
+            api.kernel32.LocalFree(text)
+    finally:
+        api.userenv.DeleteAppContainerProfile(name)
+        api.advapi32.FreeSid(sid)
+
+
+def _icacls(icacls, args):
+    """One icacls call with no window. A failure is a refusal."""
+    r = subprocess.run([icacls] + args, creationflags=0x08000000, capture_output=True)
+    if r.returncode != 0:
+        raise Refused("icacls failed on " + args[0] + " (exit " + str(r.returncode) + ")")
+
+
+@contextmanager
+def granted(sid_text, spec):
+    """Rights for the container on exactly the checked folders: read gets RX, write gets M. Any failure takes back what was already given."""
+    root = os.environ.get("SystemRoot")
+    if not root:
+        raise Refused("SystemRoot is not set, so icacls cannot be found")
+    icacls = os.path.join(root, "System32", "icacls.exe")
+    given = []
+    try:
+        for kind, rights in (("read", "(RX)"), ("write", "(M)")):
+            for path in spec[kind]:
+                _icacls(icacls, [path, "/grant", "*" + sid_text + ":(OI)(CI)" + rights, "/T", "/Q"])
+                given.append(path)
+        yield
+    except BaseException:
+        for path in reversed(given):
+            _icacls(icacls, [path, "/remove", "*" + sid_text, "/T", "/Q"])
+        raise
+
+
+@contextmanager
+def job(spec):
+    """A job with the limits of the description. The handle closes at the end; KILL_ON_JOB_CLOSE ends everything in the job when this process dies."""
+    api = _api()
+    handle = api.kernel32.CreateJobObjectW(None, spec["mark"])
+    if not handle:
+        raise Refused("cannot make the job (winerror " + str(ctypes.get_last_error()) + ")")
+    try:
+        limits = JobLimits()
+        limits.LimitFlags = 0x2000 | 0x8 | 0x200 | 0x400   # KILL_ON_JOB_CLOSE | ACTIVE_PROCESS | JOB_MEMORY | DIE_ON_UNHANDLED_EXCEPTION
+        limits.ActiveProcessLimit = spec["processes"]
+        limits.JobMemoryLimit = spec["memory_mb"] * 1024 * 1024
+        if not api.kernel32.SetInformationJobObject(handle, 9, byref(limits), ctypes.sizeof(limits)):
+            raise Refused("cannot set the job limits (winerror " + str(ctypes.get_last_error()) + ")")
+        ui = JobUI(0xFF)
+        if not api.kernel32.SetInformationJobObject(handle, 4, byref(ui), ctypes.sizeof(ui)):
+            raise Refused("cannot set the job UI restrictions (winerror " + str(ctypes.get_last_error()) + ")")
+        yield handle
+    finally:
+        api.kernel32.CloseHandle(handle)
+
+
+MOST = 64
+
+
+def _copy(src, dst):
+    """One direction between a pipe connection and a socket. When its source has ended it tells the destination and leaves the other direction alone: a socket gets shutdown(SHUT_WR), a pipe send_bytes(b""). It never closes. A source that broke off with an error (EOFError, OSError) gives False, and _relay then ends both sides."""
+    import socket
+    try:
+        while True:
+            data = src.recv_bytes() if hasattr(src, "recv_bytes") else src.recv(65536)
+            if not data:
+                break
+            if hasattr(dst, "send_bytes"):
+                dst.send_bytes(data)
+            else:
+                dst.sendall(data)
+    except (OSError, EOFError):
+        return False
+    try:
+        if hasattr(dst, "shutdown"):
+            dst.shutdown(socket.SHUT_WR)
+        else:
+            dst.send_bytes(b"")
+    except OSError:
+        pass
+    return True
+
+
+def _relay(pipe, sock):
+    """Copy both ways between a pipe connection and a socket until both have ended, then close both. When one side broke off with an error, both sides end at once, so the other thread does not wait for ever."""
+    import socket
+    import threading
+    ends = [True, True]
+
+    def work(i, src, dst):
+        try:
+            ends[i] = _copy(src, dst)
+        except Exception:
+            ends[i] = False
+        if not ends[i]:
+            for x in (pipe, sock):
+                try:
+                    if hasattr(x, "shutdown"):
+                        x.shutdown(socket.SHUT_RDWR)
+                    else:
+                        x.close()
+                except OSError:
+                    pass
+
+    threads = [threading.Thread(target=work, args=(i, x, y), daemon=True) for i, (x, y) in enumerate(((pipe, sock), (sock, pipe)))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    for x in (pipe, sock):
+        try:
+            x.close()
+        except OSError:
+            pass
+
+
+def _pipe_security(sid_text):
+    """The security of the named pipe: owner full, the container's read and write, no network, low integrity label. Gives (attributes, descriptor)."""
+    api = _api()
+    sd = c_void_p()
+    rev = c_uint32()
+    if not api.advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW("D:P(A;;GA;;;OW)(A;;GRGW;;;" + sid_text + ")S:(ML;;NW;;;LW)", 1, byref(sd), byref(rev)):
+        raise Refused("cannot make the pipe security (winerror " + str(ctypes.get_last_error()) + ")")
+    return SecurityAttributes(ctypes.sizeof(SecurityAttributes), sd, 0), sd
+
+
+@contextmanager
+def _port(spec, cmd, sid_text):
+    """The model port for this run: a Python of the read folders, a copy of this file beside it, one listening pipe, and the command inside. Without a model_port the command is given unchanged. The copy of this file goes at the end."""
+    if spec["model_port"] is None:
+        yield cmd
+        return
+    import threading
+    py = home = None
+    for folder in spec["read"]:
+        cand = os.path.join(folder, "python", "python.exe")
+        if os.path.isfile(cand):
+            py, home = cand, folder
+            break
+    if py is None:
+        raise Refused("no python\\python.exe below the read folders, so the model port cannot run")
+    name = "\\\\.\\pipe\\atlas-" + os.urandom(16).hex()
+    api = _api()
+    sa, sd = _pipe_security(sid_text)
+    first = _instance(api, name, sa)
+    err = ctypes.get_last_error()                 # before LocalFree, which may take the last error away
+    api.kernel32.LocalFree(sd)
+    if first is None:
+        raise Refused("cannot make the model pipe (winerror " + str(err) + ")")
+    copy = os.path.join(home, "cage.py")
+    try:
+        shutil.copyfile(__file__, copy)
+    except OSError as e:
+        api.kernel32.CloseHandle(first)
+        raise Refused("cannot copy this file beside the Python of the read folders: " + str(e))
+    try:
+        threading.Thread(target=_pipe_server, args=(api, name, spec["model_port"], first, sid_text), daemon=True).start()
+        yield [py, "-I", copy, "--inner", str(spec["model_port"]), name, "--"] + list(cmd)
+    finally:
+        try:
+            os.unlink(copy)
+        except OSError:
+            pass
+
+
+def _instance(api, name, sa):
+    """One more instance of the named pipe, as many as MOST at a time. The handle, or None when it cannot be made."""
+    handle = api.kernel32.CreateNamedPipeW(name, 0x3 | 0x40000000, 0x4 | 0x2 | 0x8, MOST, 65536, 65536, 0, byref(sa))
+    if not handle or handle == c_void_p(-1).value:
+        return None
+    return handle
+
+
+def _pipe_server(api, name, port, first, sid_text):
+    """One thread: it waits on the first pipe instance and makes a new one after every connection. Every connection gets a socket to 127.0.0.1:port and the copy between them. A failed instance is closed and the next one takes its place; after 10 failures in a row, or when no new instance can be made, the thread ends."""
+    import threading
+    import _winapi
+    from multiprocessing.connection import PipeConnection
+    k = api.kernel32
+    sa, sd = _pipe_security(sid_text)
+    fails = 0
+    handle = first
+
+    def new_instance():
+        """One more instance, waiting while all of them are taken. This is not a failure: the thread goes on as long as the program runs."""
+        while True:
+            made = _instance(api, name, sa)
+            if made:
+                return made
+            time.sleep(0.05)
+
+    try:
+        while True:
+            try:
+                ov = _winapi.ConnectNamedPipe(handle, overlapped=True)
+                _winapi.WaitForMultipleObjects([ov.event], False, _winapi.INFINITE)
+                _, err = ov.GetOverlappedResult(True)
+            except OSError:
+                err = 1                           # a client that broke off is a failure like any other
+            if err:
+                k.CloseHandle(handle)
+                fails += 1
+                if fails >= 10:
+                    return
+            else:
+                fails = 0
+                conn = PipeConnection(handle)
+                threading.Thread(target=_outer_serve, args=(conn, port), daemon=True).start()
+            handle = new_instance()
+    finally:
+        k.LocalFree(sd)
+
+
+def _outer_serve(conn, port):
+    """One pipe connection: the socket to the model port, then the copy. A port that is not there ends the connection."""
+    import socket
+    try:
+        sock = socket.create_connection(("127.0.0.1", port))
+    except OSError:
+        try:
+            conn.close()
+        except OSError:
+            pass
+        return
+    _relay(conn, sock)
+
+
+def _inner(argv):
+    """The half inside the container: a server on the model port, every connection through the pipe, then CMD. Windows allows loopback inside one AppContainer."""
+    import socket
+    import threading
+    from multiprocessing.connection import Client
+    if len(argv) < 3 or argv[2] != "--" or not argv[3:]:
+        sys.stderr.write("usage: cage.py --inner PORT PIPE -- CMD ARG...\n")
+        return 2
+    try:
+        port = int(argv[0])
+    except ValueError:
+        return 2
+    name, cmd = argv[1], argv[3:]
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        listener.bind(("127.0.0.1", port))
+        listener.listen(MOST)
+    except OSError as e:
+        sys.stderr.write("cage: cannot listen: %s\n" % e)
+        return 126
+    threading.Thread(target=_accept, args=(listener, lambda: Client(name, "AF_PIPE")), daemon=True).start()
+    try:
+        proc = subprocess.Popen(cmd)
+    except OSError as e:
+        sys.stderr.write("cage: cannot start %s: %s\n" % (cmd[0], e))
+        return 127
+    return proc.wait()
+
+
+def _accept(listener, open_other):
+    """Connections one by one; at most MOST at a time, the rest wait here, as in relay.py."""
+    import threading
+    sem = threading.BoundedSemaphore(MOST)
+    while True:
+        sem.acquire()
+        try:
+            conn, _ = listener.accept()
+        except OSError:
+            sem.release()
+            return
+        def run(conn=conn):
+            try:
+                _serve(conn, open_other)
+            finally:
+                sem.release()
+        threading.Thread(target=run, daemon=True).start()
+
+
+def _serve(conn, open_other):
+    try:
+        other = open_other()
+    except Exception:
+        try:
+            conn.close()
+        except OSError:
+            pass
+        return
+    _relay(conn, other)
+
+
+def main(argv):
+    """The exit codes: that of CMD; 2 wrong usage; 126 cannot confine; 127 cannot start."""
+    if argv and argv[0] == "--inner":
+        return _inner(argv[1:])
+    if len(argv) < 3 or argv[1] != "--" or not argv[2:]:
+        sys.stderr.write(USAGE + "\n")
+        return 2
+    try:
+        if os.name != "nt":
+            raise Refused("this needs Windows")
+        with open(argv[0], encoding="utf-8") as f:
+            spec = checked(json.load(f))
+        return run(spec, argv[2:])
+    except NotStarted as e:
+        sys.stderr.write("cage: cannot start %s\n" % e)
+        return 127
+    except Exception as e:                       # every failure ends here, so never a traceback
+        sys.stderr.write("cage: cannot confine: %s\n" % e)
+        return 126
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

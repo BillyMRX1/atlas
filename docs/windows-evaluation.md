@@ -54,7 +54,21 @@ atlas agents list
 
 Run it in the folder that you downloaded. The first replaces Atlas with itself, as an upgrade would; your agents must still be there. After the last one, `atlas` is gone and `%USERPROFILE%\.atlas` is still there. Delete that folder if you do not want to keep it.
 
-## 5. Tell us
+## 5. The sandbox trial (10 minutes, for those who received the kit)
+
+Atlas has a sandbox for Windows that nobody has seen work on a real Windows computer. It is switched off until somebody has. The kit `atlas-verify-windows-VERSION.zip` tries it. It is not on the release page yet.
+
+Unpack it, open its folder in PowerShell, and run it with Python 3.12 or later:
+
+```powershell
+py verify.py
+```
+
+It works in a temporary folder, with harmless files of its own. It needs no administrator, starts no model, and downloads Python packages from PyPI. For the trial it creates a small file `atlas-cage-probe.txt` in your user folder, to see that the sandbox cannot read it, and removes it again.
+
+Look at the line **the sandbox closes everything it must (real trial)**. `PASSED`, `FAILED` and `BLOCKED` are all useful answers. At the end the program names a zip file with the evidence. Look into it, then send it to the person who gave you the kit.
+
+## 6. Tell us
 
 **[Fill in the evaluation form](https://github.com/BillyMRX1/atlas/issues/new?template=8-evaluation.yml)**, or send the answers to the person who invited you. The form is public.
 

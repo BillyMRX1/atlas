@@ -33,6 +33,7 @@ class Harness:
     keeps: Mapping[str, str] = field(default_factory=dict)         # limit -> how it is kept (restrictions.py explains the words)
     without_demand: Mapping[str, str] = field(default_factory=dict)       # the same for limits that nobody demanded, where that differs
     progress: bytes | None = None           # start of the output lines that only repeat what the finished message says again
+    systems: tuple[str, ...] = ("macos",)   # where it was tested as a worker; elsewhere it is refused
 
     def project_only(self, demands: Collection[str]) -> bool:
         """The kernel lets this run read nothing of the user's outside the project."""
@@ -51,7 +52,7 @@ HARNESSES: dict[str, Harness] = {
     "antigravity": Harness(
         binary="agy", isolation="native_permissions", callers={"antigravity": "antigravity", "agy": "antigravity"}),
     "pi": Harness(
-        binary="pi", isolation="kernel_sandbox", callers={"pi": "pi-local"}, key_env="ATLAS_LOCAL_LLM_KEY",
+        binary="pi", isolation="kernel_sandbox", callers={"pi": "pi-local"}, key_env="ATLAS_LOCAL_LLM_KEY", systems=("macos", "linux"),
         local_only=True, needs_model=True, confined=True, without_tools=True, progress=b'{"type":"message_update"',
         keeps={"read_project_only": "kernel", "write_project_only": "kernel", "no_shell": "harness", "no_network": "kernel", "no_mcp": "harness"}),
 }

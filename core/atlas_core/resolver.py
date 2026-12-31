@@ -28,7 +28,6 @@ from . import agents, config, platforms, restrictions, workers
 from . import worker_policy as _worker_policy
 from .paths import AtlasPaths
 
-SANDBOX_EXEC = platforms.SANDBOX_EXEC
 AUTH_LABELS = {"subscription": "subscription (native CLI login)", "local": "local", "unknown": "unknown"}
 CAPABILITY_FREE = {"filesystem_read", "filesystem_write"}   # permissions, not model capabilities
 HEALTH_TIMEOUT = 2.0
@@ -73,11 +72,18 @@ def binary_path(executor: str, path_env: str | None = None) -> str | None:
     return shutil.which(b, path=path_env if path_env is not None else os.environ.get("PATH")) if b else None
 
 
+def untested_here(executor: str) -> str | None:
+    """Why Atlas must not start this executor on this system: its isolation was tested only where `systems` says."""
+    if platforms.NAME in workers.facts(executor).systems:
+        return None
+    return f"{executor} was not tested as a worker on {platforms.NAME}, so Atlas does not start workers there"
+
+
 def provider_live(pid: str, prov: dict) -> dict:
     ex = prov.get("executor", "none")
     live: dict[str, Any] = {"binary": workers.facts(ex).binary or None, "binary_present": bool(binary_path(ex))}
     if workers.facts(ex).confined:
-        live["sandbox_exec_present"] = os.access(SANDBOX_EXEC, os.X_OK)
+        live["sandbox_exec_present"] = platforms.sandbox_refusal() is None
     if prov.get("endpoint"):
         h = probe_provider(prov)
         live["endpoint"] = h["url"]
@@ -94,6 +100,8 @@ def delegation(paths: AtlasPaths, pid: str, prov: dict, *, sandbox_required: boo
     settings that `runner.start` enforces; whether the program and server answer right now is `provider_live`."""
     why = []
     if reason := platforms.sandbox_refusal():
+        why.append({"code": "isolation_unavailable", "reason": reason})
+    if not why and prov.get("executor", "none") in workers.HARNESSES and (reason := untested_here(prov["executor"])):
         why.append({"code": "isolation_unavailable", "reason": reason})
     if not prov.get("delegation_authorized", False):
         why.append({"code": "delegation_unauthorized", "reason": "you have not authorized it (delegation_authorized in config/providers.yaml)"})

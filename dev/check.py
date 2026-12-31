@@ -286,6 +286,114 @@ def check_interface(t: Tree) -> list[str]:
     return bad
 
 
+# ---------------------------------------------------------------- what works where
+
+CLASSES = {"native": "works", "ci": "works (CI)", "unverified": "not verified", "simulated": "only simulated",
+           "blocked": "**blocked**", "unsupported": "**no**", "not_applicable": "not applicable"}
+HEAD = {"macos": "macOS, Apple silicon", "linux": "Linux, x86-64", "windows": "Windows, x86-64"}
+PARITY, PARITY_END = "<!-- parity:", "<!-- /parity -->"
+
+
+def harness_systems(t: Tree) -> dict[str, tuple[str, ...]]:
+    """Where each harness was tested as a worker: the keyword `systems` of its call in HARNESSES, macOS when it is not there."""
+    out: dict[str, tuple[str, ...]] = {}
+    for n in ast.walk(t.tree["workers"]):
+        if isinstance(n, (ast.Assign, ast.AnnAssign)) and isinstance(n.value, ast.Dict):
+            for key, call in zip(n.value.keys, n.value.values):
+                if isinstance(key, ast.Constant) and isinstance(call, ast.Call):
+                    systems = ("macos",)
+                    for kw in call.keywords:
+                        if kw.arg == "systems" and isinstance(kw.value, ast.Tuple):
+                            systems = tuple(x.value for x in kw.value.elts)
+                    out[str(key.value)] = systems
+    return out
+
+
+def parity_table(data: dict) -> str:
+    """The table of dev/capabilities.toml as it stands in docs/platforms.md."""
+    systems = list(data.get("systems") or HEAD)
+    rows = ["| | " + " | ".join(HEAD[s] for s in systems) + " |", "|" + "---|" * (len(systems) + 1)]
+    for e in data["capability"]:
+        cells = []
+        for s in systems:
+            claim = e.get(s, {})
+            cls = CLASSES.get(claim.get("class"), claim.get("class", "?"))
+            why = claim.get("note") or claim.get("why")
+            cells.append(f"{cls}: {why}" if why else cls)
+        rows.append("| " + e["name"] + " | " + " | ".join(cells) + " |")
+    return "\n".join(rows)
+
+
+def check_parity(t: Tree) -> list[str]:
+    """dev/capabilities.toml is the one list of what works where: nothing is claimed beside it, and the page says the same."""
+    say = "dev/capabilities.toml: "
+    file = t.repo / "dev" / "capabilities.toml"
+    if not file.is_file():
+        return [f"{say}does not exist; it is the only list of what works where"]
+    data, bad = tomllib.loads(file.read_text(encoding="utf-8")), []
+    entries = data.get("capability", [])
+    ids = [e["id"] for e in entries]
+    bad += [f"{say}{i} stands there twice" for i in dict.fromkeys(ids) if ids.count(i) > 1]
+    known = {"commands": {c.split(" ")[0] for c in interface(t)["commands"]}, "tools": set(interface(t)["mcp_tools"])}
+    for kind, word in (("commands", "command"), ("tools", "MCP tool")):
+        stands: dict[str, list[str]] = {}
+        for e in entries:
+            for x in e.get(kind, []):
+                stands.setdefault(x, []).append(e["id"])
+        bad += [f"{say}the {word} {x} has no entry" for x in sorted(known[kind] - set(stands))]
+        bad += [f"{say}{x} stands in {' and in '.join(w)}" for x, w in stands.items() if len(set(w)) > 1]
+        bad += [f"{say}there is no {word} {x}" for x in sorted(set(stands) - known[kind])]
+    started = harness_systems(t)
+    for e in entries:
+        for s in list(data.get("systems") or HEAD):
+            claim = e.get(s)
+            if claim is None:
+                bad.append(f"{say}{e['id']} says nothing about {s}")
+                continue
+            cls = claim.get("class")
+            if cls not in CLASSES:
+                bad.append(f"{say}{e['id']}: {cls} is no class")
+            elif cls in ("native", "ci"):
+                if not claim.get("by"):
+                    bad.append(f"{say}{e['id']} on {s} claims {cls} and names no test")
+                for target in claim.get("by", []):
+                    name, _, function = target.partition("::")
+                    proof = t.repo / name
+                    if not proof.is_file():
+                        bad.append(f"{say}{name} does not exist")
+                    elif function and not re.search(rf"^\s*(async )?def {re.escape(function)}\(", proof.read_text(encoding="utf-8"), re.M):
+                        bad.append(f"{say}{name}::{function} does not exist")
+            elif not claim.get("why"):
+                bad.append(f"{say}{e['id']} on {s} needs a reason")
+            harness = e.get("harness")
+            if harness and cls in CLASSES:
+                if cls in ("native", "ci", "unverified") and s not in started.get(harness, ()):
+                    bad.append(f"{say}{e['id']} claims {cls} on {s}, but {harness} is not started there")
+                if cls in ("unsupported", "not_applicable") and s in started.get(harness, ()):
+                    bad.append(f"{say}{e['id']} is unsupported on {s}, but {harness} is started there")
+    if bad:
+        return bad
+    page = t.repo / "docs" / "platforms.md"
+    lines = page.read_text(encoding="utf-8").splitlines() if page.is_file() else []
+    start = next((i for i, x in enumerate(lines) if x.startswith(PARITY)), None)
+    end = next((i for i, x in enumerate(lines) if x == PARITY_END), None)
+    if start is None or end is None:
+        bad.append("docs/platforms.md: the marks are missing; run `python3 dev/check.py --write-parity`")
+    elif "\n".join(lines[start + 1:end]) != parity_table(data):
+        bad.append("docs/platforms.md: the table is not what dev/capabilities.toml says; run `python3 dev/check.py --write-parity`")
+    return bad
+
+
+def write_parity(repo: Path = REPO) -> None:
+    """Puts the table between the marks in docs/platforms.md; the lines with the marks stay."""
+    page = repo / "docs" / "platforms.md"
+    lines = page.read_text(encoding="utf-8").splitlines()
+    start = next(i for i, x in enumerate(lines) if x.startswith(PARITY))
+    end = next(i for i, x in enumerate(lines) if x == PARITY_END)
+    table = parity_table(tomllib.loads((repo / "dev" / "capabilities.toml").read_text(encoding="utf-8")))
+    page.write_text("\n".join([*lines[:start + 1], *table.splitlines(), *lines[end:]]) + "\n", encoding="utf-8", newline="\n")
+
+
 # ---------------------------------------------------------------- documents
 
 LINK = re.compile(r"\[[^\]]*\]\(([^)#\s]+)(?:#[^)]*)?\)")
@@ -347,7 +455,7 @@ def run(repo: Path = REPO) -> dict[str, list[str]]:
     rules = tomllib.loads((repo / "dev" / "architecture.toml").read_text(encoding="utf-8"))
     return {"structure": check_structure(t, rules), "private names": check_private(t), "optional parts": check_optional(t, rules),
             "packages": check_packages(t, rules), "one owner for each rule": check_owners(t, rules), "interface": check_interface(t),
-            "documents": check_documents(t)}
+            "documents": check_documents(t), "parity": check_parity(t)}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -355,9 +463,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--advice", action="store_true", help="also show what is large or complicated; never an error")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--write-interface", action="store_true", help="record the present operations, tools and commands as the promised ones")
+    ap.add_argument("--write-parity", action="store_true", help="put the table of dev/capabilities.toml into docs/platforms.md")
     a = ap.parse_args(argv)
     if a.write_interface:
         (REPO / "dev" / "interface.json").write_text(json.dumps(interface(Tree(REPO)), indent=1, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+    if a.write_parity:
+        write_parity()
     found = run()
     hints = advice(Tree(REPO), tomllib.loads((REPO / "dev" / "architecture.toml").read_text(encoding="utf-8"))) if a.advice else []
     if a.json:

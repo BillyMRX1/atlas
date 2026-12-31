@@ -17,6 +17,15 @@ Atlas assumes that you are honest and that models, project files, web pages and 
 | No silent switch | a direct run uses one provider and model, or stops. A schedule uses only the routes you listed and approved. The model that answered is recorded where the tool reports it; [schedules](scheduling.md#which-harness-and-model) and on-demand models check it |
 | Secrets stay out | settings hold references. Values go only to the process that needs them and are masked in stored output. |
 
+## Linux
+
+Local workers and checks use [bubblewrap](linux.md) there instead of `sandbox-exec`. Two differences to macOS matter:
+
+- macOS refuses names by pattern in the kernel, so `.git` and the folders of AI tools can never be written. Linux mounts cannot refuse a name that does not exist yet. A writing worker therefore works on a copy, and Atlas brings the changes back afterwards through a filter that refuses the same names. A file that changed in the project meanwhile stays as the project has it, and the job says `workspace_conflict`.
+- bubblewrap keeps files, processes and the network. It does not filter system calls. Landlock limits which programs a process may start, and checks use it: when a profile says `project_executables: false`, a check can start programs only from the system folders, its toolchains and its own temporary folder. Workers do not use it.
+
+What you install, what runs and what is refused: [linux.md](linux.md).
+
 ## What an approval protects
 
 Some changes give more access or remove something: registering a folder, letting an agent write, adding an MCP server, loosening a limit, connecting a tool, activating a schedule. Atlas stages them, shows them, and applies them only after you confirm, usually with a short code.

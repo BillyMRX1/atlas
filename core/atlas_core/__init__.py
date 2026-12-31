@@ -1,6 +1,6 @@
 """Atlas core: one backend shared by the CLI, the MCP server and the optional GUI."""
 SCHEMA_VERSION = 1
-__version__ = "0.5.0a1"       # the same as in pyproject.toml; a test compares them
+__version__ = "0.5.0a2.dev1"       # the same as in pyproject.toml; a test compares them
 INTERFACE = 1                    # what programs outside Atlas may rely on; docs/companion-programs.md
 
 

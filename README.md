@@ -6,12 +6,14 @@
 
 | | |
 |---|---|
-| **Systems** | macOS: everything. Windows and Linux: no delegated workers and no sandboxed checks, Atlas refuses them there; the rest passed on GitHub's test machines, not yet on ordinary computers. [Details](docs/platforms.md) |
+| **Systems** | macOS: everything. Linux: local workers with Pi and sandboxed checks in a bubblewrap sandbox, [docs/linux.md](docs/linux.md). Windows: no delegated workers and no sandboxed checks, Atlas refuses them there. The rest passed on GitHub's test machines, not yet on ordinary computers. [Details](docs/platforms.md) |
 | **Cost** | Atlas needs no account, no subscription and no model. It sends no telemetry. |
-| **Local AI** | Optional. On macOS, Atlas can hand work to a model on your own computer. |
+| **Local AI** | Optional. Atlas can hand work to a model on your own computer, on macOS and on Linux. |
 | **Needs** | [uv](https://docs.astral.sh/uv/), or Python 3.12 to 3.14 |
 
 **Trying it on Windows?** Start with [docs/windows.md](docs/windows.md); the [evaluation guide](docs/windows-evaluation.md) says what to look at.
+
+**Trying it on Linux?** Start with [docs/linux.md](docs/linux.md): what to install, what is protected, and what is still refused.
 
 ## Why
 
@@ -81,13 +83,13 @@ The [five-minute tutorial](docs/quickstart.md) goes on with an agent, a skill, a
 |---|---|---|
 | Claude Code | yes, tested | built in; not tested with the real service |
 | Codex | yes, tested | built in; not tested with the real service |
-| Pi | yes, tested | yes, with a model on your computer, tested |
+| Pi | yes, tested | yes, with a model on your computer, tested; works on Linux too |
 | OpenCode | yes; skills not tested | no |
 | Antigravity | built in, not tested when signed in | built in; not tested with the real service |
 | Cursor, other MCP clients | [by hand](docs/harnesses.md#cursor-and-other-mcp-clients), not tested | no |
 | Anything that runs shell commands | through the `atlas` command | no |
 
-"Tested" means on macOS, with the versions in [docs/compatibility.md](docs/compatibility.md). On Windows and Linux no tool has been connected yet.
+"Tested" means on macOS, with the versions in [docs/compatibility.md](docs/compatibility.md). On Windows and Linux no tool has been connected yet. On Linux, Atlas runs only local workers with Pi and a model on your computer, in a bubblewrap sandbox: [docs/linux.md](docs/linux.md).
 
 ```sh
 atlas install claude --dry-run     # shows what would change, and changes nothing
@@ -100,8 +102,8 @@ flowchart LR
   T["Your AI tools<br/>and terminal"] <--> A["<b>Atlas</b><br/>permissions, approvals,<br/>sandbox, history"]
   H[("Your home<br/>agents, skills,<br/>settings")] <--> A
   A --> S["Your MCP servers"]
-  A -- macOS --> V["Your project's checks<br/>(sandboxed)"]
-  A -- macOS --> L["Local worker<br/>(sandboxed)"] --> M["Your model server"]
+  A -- macOS and Linux --> V["Your project's checks<br/>(sandboxed)"]
+  A -- macOS and Linux --> L["Local worker<br/>(sandboxed)"] --> M["Your model server"]
   A -- macOS --> C["Cloud worker<br/>(your own login)"]
 ```
 
@@ -112,7 +114,7 @@ An update replaces Atlas. It never replaces your home, `~/.atlas`.
 | **Agent** | A role: instructions, permissions and limits. It is not a model. |
 | **Skill** | A reusable instruction for one kind of task (`SKILL.md`). |
 | **Load** | Bring an agent into the session you are in. It uses that tool's model. |
-| **Run** | Start a separate worker with the agent's limits. macOS only for now. |
+| **Run** | Start a separate worker with the agent's limits. Local workers run on macOS and Linux; cloud workers on macOS only. |
 
 ## Models
 
@@ -120,7 +122,7 @@ Atlas brings no model and chooses none. Do you have only a coding tool, only a l
 
 ## Security
 
-Changes made through Atlas that widen access need you, at a terminal or in the local web page. On macOS, local workers and project checks run in a kernel sandbox. On other systems Atlas has no equal limit yet, so it does not start them, and no setting changes that. Keys are stored as references, and common key formats are masked in output.
+Changes made through Atlas that widen access need you, at a terminal or in the local web page. On macOS, local workers and project checks run in a kernel sandbox. On Linux they run confined with bubblewrap; see [docs/linux.md](docs/linux.md). On Windows Atlas has no equal limit yet, so it does not start them, and no setting changes that. Keys are stored as references, and common key formats are masked in output.
 
 Atlas does not protect you from programs that you let run freely under your account, and an agent that you *load* has the rights of the tool you load it into. Read the [security model](docs/security-model.md) before you give a worker write access. Report problems as [SECURITY.md](SECURITY.md) says.
 

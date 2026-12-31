@@ -9,7 +9,8 @@ from xml.sax.saxutils import escape
 from .. import platforms
 
 NAME = "atlas-scheduler"
-LIMITED = "Agents, checks and your own commands need a sandbox, which Atlas has only on macOS. Here a schedule can run only the commands that Atlas itself brings."
+LIMITED = {"linux": "Agents, checks and your own commands need a working bubblewrap. Without it a schedule can run only the commands that Atlas itself brings.",
+           "windows": "Agents, checks and your own commands need a sandbox, which Atlas does not have on Windows yet. A schedule can run only the commands that Atlas itself brings."}
 SYSTEMS = ("macos", "linux", "windows", "foreground")
 
 
@@ -64,11 +65,11 @@ def plan(system: str, program: str, home: str, user_home: str, search_path: str 
 </Task>
 """
         enable, disable = [f'schtasks /Create /TN "Atlas scheduler" /XML "{f}"', 'schtasks /Run /TN "Atlas scheduler"'], [*([stop] if stop else []), 'schtasks /Delete /TN "Atlas scheduler"']
-        notes += ["Save the file as UTF-16.", LIMITED]
+        notes += ["Save the file as UTF-16."]
     else:
         raise ValueError(f"unknown system '{system}'; one of {', '.join(SYSTEMS)}")
-    if system == "linux":
-        notes.append(LIMITED)
+    if system in LIMITED:
+        notes.append(LIMITED[system])
     return {"system": system, "file": str(f), "content": content, "enable": enable, "disable": disable, "notes": notes, "checked": "the text only; it was never registered on a real system"}
 
 

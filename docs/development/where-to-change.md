@@ -168,9 +168,9 @@ Paths are below `core/atlas_core/` unless they start with another folder.
 
 ## 16 A platform capability
 
-- **Module:** `platforms.py`: one function with an answer for macOS, Linux and Windows. Services: `sched.serviceplan`, `sched.launchagent`.
+- **Module:** `platforms.py`: one function with an answer for macOS, Linux and Windows. Services: `sched.serviceplan`, `sched.launchagent`. Sandbox: `fence.py` says what must hold, `bubble.py` (Linux) and `cage.py` (Windows) keep it, `staging.py` brings changes back.
 - **Existing:** `platforms.memory`, `platforms.make_link`
-- **Call:** ask what the system can do, not what it is called.
+- **Call:** ask what the system can do, not what it is called. A new demand on the sandbox is a new field of `Fence` that every backend keeps or refuses.
 - **Tests:** `tests/test_platforms_25d.py`, `tests/portable`, `tests/platform_simulation.py`
 - **Documents:** [platforms.md](../platforms.md)
 - **Not here:** `sys.platform` or `os.name` in another module.

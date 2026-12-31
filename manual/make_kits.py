@@ -2,6 +2,7 @@
 """Builds one verification kit per system from COMMITTED files. usage: make_kits.py OUT_FOLDER [--previous WHEEL] [--online]"""
 import argparse
 import hashlib
+import runpy
 import subprocess
 import tempfile
 import zipfile
@@ -22,6 +23,7 @@ with tempfile.TemporaryDirectory() as t:
     subprocess.run(["uv", "export", "-q", *offline, "--frozen", "--no-hashes", "--no-emit-project", "--all-groups", "-o", Path(t, "constraints.txt")], cwd=tree, check=True, stdout=subprocess.DEVNULL)
     version = next(l.split('"')[1] for l in (tree / "pyproject.toml").read_text(encoding="utf-8").splitlines() if l.startswith("version"))
     wheel = a.out / f"atlas_core-{version}-py3-none-any.whl"
+    TRIALS = runpy.run_path(tree / "manual" / "verify.py")["TRIALS"]
     for system in ("macos", "linux", "windows"):
         top, kit = f"atlas-verify-{system}", a.out / f"atlas-verify-{system}-{version}.zip"
         with zipfile.ZipFile(kit, "w", zipfile.ZIP_DEFLATED) as z:
@@ -41,6 +43,8 @@ with tempfile.TemporaryDirectory() as t:
                 for f in sorted((tree / folder).rglob("*")):
                     if f.is_file():
                         put(f, f.relative_to(tree).as_posix())
+            for name in TRIALS[system]:
+                put(tree / "tests" / name, f"tests/sandbox/{name}")
 sums = "".join(f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}\n" for f in sorted(a.out.iterdir()) if f.suffix in (".whl", ".gz", ".zip"))
 (a.out / "SHA256SUMS").write_text(sums, encoding="utf-8")
 print(sums, end="")

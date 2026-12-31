@@ -35,13 +35,15 @@ import yaml
 
 from .owned import Keeper, Marked as _Members, SandboxUnavailable, new_mark
 from .errors import fail
+from .fence import Fence
 from .paths import canonical, is_within, opened_path
-from . import owned, platforms
+from . import bubble, owned, platforms, staging
 from .platforms import is_link
 
 SANDBOX_EXEC = platforms.SANDBOX_EXEC
 BROKERS = ("unity_licensing",)
-RUN_TMP = "/private/tmp"          # short on purpose: tools put Unix sockets here, whose paths are limited to 104 bytes
+MACOS = platforms.NAME == "macos"
+RUN_TMP = "/private/tmp" if MACOS else "/tmp"          # short on purpose: tools put Unix sockets here, whose paths are limited to 104 bytes
 METAL_COMPILER = "com.apple.MTLCompilerService"
 UNITY_TEAM = "9QW8UQUTAA"
 NETWORKS = ("none", "ports", "loopback", "outbound")
@@ -49,6 +51,12 @@ DEVICES = ("none", "adb", "simulator")
 LIST_KEYS = ("executables", "toolchains", "read", "project_writes", "mach", "own_mach_services", "shared_writes", "socket_prefixes", "list_folders", "xpc")
 KEYS = {*LIST_KEYS, "description", "tested", "extends", "needs_grant", "project_executables", "network", "devices",
         "gui", "env", "limits", "loopback_ports", "launchers", "workspace", "list_parents", "broker", "gpu"}
+# How the Linux sandbox treats every key: refused, without meaning, or kept. The three sets are exactly KEYS, without overlap.
+LINUX_REFUSES = frozenset({"gui", "gpu", "broker", "socket_prefixes", "list_folders", "list_parents", "shared_writes"})
+LINUX_WITHOUT_MEANING = frozenset({"mach", "xpc", "own_mach_services"})      # services of macOS
+LINUX_KEEPS = frozenset({"executables", "toolchains", "read", "project_writes", "description", "tested", "extends", "needs_grant",
+                         "project_executables", "network", "devices", "env", "limits", "loopback_ports", "launchers", "workspace"})
+# "network" is kept: "none" and "ports" are given by the sandbox; `_fenced` refuses "loopback" and "outbound" as it does now.
 LIMITS = {"timeout_s": 900, "cpu_s": 1800, "memory_mb": 8192, "file_mb": 1024, "output_mb": 8}
 SYSTEM_READ = ("/usr", "/bin", "/sbin", "/System", "/private/etc", "/private/var/db/timezone", "/private/var/db/dyld",
                "/private/var/select", "/dev/fd")
@@ -235,7 +243,8 @@ def disposable_copy(project_root: str, inside: dict | None = None) -> Path:
             if not is_link(child) and any(is_within(x, child) for x in shut):
                 fill(child, b / child.name, False)
                 continue
-            r = subprocess.run(["/bin/cp", "-cRpP", "--", str(child), str(b) + "/"], capture_output=True, text=True, timeout=900, encoding="utf-8")
+            flags = ("-cRpP",) if MACOS else ("-a",)          # -c is macOS copy-on-write; Linux cp has no such option, and one argument, never splatted
+            r = subprocess.run(["/bin/cp", *flags, "--", str(child), str(b) + "/"], capture_output=True, text=True, timeout=900, encoding="utf-8")
             if r.returncode != 0:
                 raise SandboxUnavailable(f"could not copy the project for verification: {r.stderr.strip()[:200]}")
     try:
@@ -385,6 +394,75 @@ def _resolve_argv0(cap: dict, argv0: str, cwd: Path, project: Path, env: dict) -
     return found
 
 
+def _staged_writes(cap: dict, project: Path, inside: dict | None, area: Path) -> list[tuple[Path, Path, Path, list[Path]]]:
+    """Every declared write folder of the project, copied into the private `area`, its manifest beside it. The check
+    writes on the copies at the place of the folders; Atlas brings the changes back after the run. The `area` and the
+    manifests never reach the sandbox. Folders the path passes through are created when missing and remembered, so a
+    failed run leaves none behind."""
+    closed = [canonical(x) for x in (inside or {}).get("closed", ())]
+    read_only = [canonical(x) for x in (inside or {}).get("read_only", ())]
+    staged, made = [], []
+    try:
+        for i, rel in enumerate(cap["project_writes"]):
+            folder = _project_write(project, rel)
+            here, cur = [], project
+            try:
+                for part in folder.relative_to(project).parts:
+                    cur = cur / part
+                    if os.path.lexists(cur):
+                        if is_link(cur) or not cur.is_dir():
+                            raise SandboxUnavailable(f"project write folder '{rel}' passes through {cur}, which is not a real folder")
+                    else:
+                        os.mkdir(cur)
+                        here.append(cur)
+                        made.append(cur)
+                copy, manifest = area / f"w{i}", area / f"w{i}.json"
+                staging.make(folder, copy, manifest, closed=closed, read_only=read_only)
+            except OSError as e:
+                raise SandboxUnavailable(f"a write folder could not be copied: {e.strerror}: {e.filename}") from e
+            staged.append((folder, copy, manifest, here))
+    except BaseException:
+        for q in reversed(made):
+            with contextlib.suppress(OSError):
+                os.rmdir(q)
+        raise
+    return staged
+
+
+def _fenced(cap: dict, project: Path, where: Path, scratch: Path, evidence: Path, token: str, inside: dict | None,
+            staged: list) -> Fence:
+    """The same capability profile as a Fence, for the Linux sandbox. Every key bubblewrap cannot keep is a refusal."""
+    denied = []
+    if cap["network"] in ("loopback", "outbound"):
+        denied.append("network")
+    for key in sorted(LINUX_REFUSES):
+        if cap.get(key):
+            denied.append(key)
+    if denied:
+        raise SandboxUnavailable("this system's sandbox cannot give a check: " + ", ".join(denied))
+    hidden = re.compile(SECRET_FILES)          # a name that does not say what it holds, so no filter may mask its use
+    toolchains = _roots([*cap["toolchains"], *cap["read"]])
+    closed = [canonical(x) for x in (inside or {}).get("closed", ())]
+    for root in toolchains:                    # secret files below the toolchains, before the project joins them
+        for dirpath, _dirs, files in os.walk(root, followlinks=False):
+            for name in files:
+                q = Path(dirpath) / name
+                if hidden.search(str(q)):
+                    closed.append(q)
+    read = [x for x in toolchains if not is_within(x, Path("/usr"))]
+    if cap["workspace"] != "copy":
+        read.append(project)
+    write = [scratch, evidence] + ([project] if cap["workspace"] == "copy" else [])
+    shown, writable = {}, set()
+    for folder, copy, _manifest, _made in staged:
+        shown[folder] = copy                   # the check writes on the copy, at the place of the folder
+        writable.add(folder)
+    programs = None if cap["project_executables"] else (*_roots(cap["toolchains"]), scratch)
+    return Fence(mark=token, cwd=where, read=tuple(read), write=tuple(write), shown_as=shown,
+                 writable_views=frozenset(writable), closed=tuple(closed),
+                 read_only=tuple(canonical(x) for x in (inside or {}).get("read_only", ())), programs=programs)
+
+
 # ------------------------------------------------------------------ running
 
 @contextlib.contextmanager
@@ -442,8 +520,8 @@ def _run(argv: list[str], *, cap: dict, project_root: str, evidence_dir: Path, c
          inside: dict | None = None):
     """Run one command in the sandbox. Returns returncode/stdout/stderr plus `stopped`
     (None, 'timeout', 'memory', 'output' or 'cleanup'). Raises SandboxUnavailable instead of running open."""
-    if (why := platforms.sandbox_refusal()) or not os.access(SANDBOX_EXEC, os.X_OK):
-        raise SandboxUnavailable(why or "sandbox-exec is not available on this system")
+    if why := platforms.sandbox_refusal():
+        raise SandboxUnavailable(why)
     project, evidence = canonical(project_root), canonical(evidence_dir)
     where = canonical(cwd or project)
     if not is_within(where, project):
@@ -451,19 +529,31 @@ def _run(argv: list[str], *, cap: dict, project_root: str, evidence_dir: Path, c
     lim = cap["limits"]
     limit_s = min(float(timeout or lim["timeout_s"]), float(lim["timeout_s"]))
     scratch = Path(tempfile.mkdtemp(prefix="av-", dir=RUN_TMP)).resolve()
+    area = staged = None
     try:
         for d in ("home", "tmp"):
             (scratch / d).mkdir()
         env = _environment(cap, scratch)
         token = new_mark("verify")
         members = _Members(token)
-        sbpl, params = build_profile(cap, project, scratch, evidence, token, inside)
-        cmd = [SANDBOX_EXEC, "-p", sbpl]
-        for i, v in enumerate(params):
-            cmd += ["-D", f"P{i}={v}"]
+        fence = None
+        if platforms.sandbox()["mechanism"] == "bubblewrap":
+            if cap["workspace"] != "copy" and cap["project_writes"]:
+                area = Path(tempfile.mkdtemp(prefix="avs-", dir=RUN_TMP))
+                staged = _staged_writes(cap, project, inside, area)
+            fence = _fenced(cap, project, where, scratch, evidence, token, inside, staged or [])
+        else:
+            sbpl, params = build_profile(cap, project, scratch, evidence, token, inside)
         if argv[0] in cap["launchers"]:          # start a tool directly when its own wrapper would write to the SDK
             argv = [re.sub(r"\{([A-Z_]+)\}", lambda m: env[m.group(1)], a) for a in cap["launchers"][argv[0]]] + list(argv[1:])
-        cmd += [_resolve_argv0(cap, argv[0], where, project, env), *(a.replace("{scratch}", str(scratch)) for a in argv[1:])]
+        target = [_resolve_argv0(cap, argv[0], where, project, env), *(a.replace("{scratch}", str(scratch)) for a in argv[1:])]
+        if fence is not None:
+            cmd = bubble.command(fence, target)
+        else:
+            cmd = [SANDBOX_EXEC, "-p", sbpl]
+            for i, v in enumerate(params):
+                cmd += ["-D", f"P{i}={v}"]
+            cmd += target
         stopped = None
         with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
             keeper = Keeper(mark=token)          # ends the run if this process is killed
@@ -503,9 +593,20 @@ def _run(argv: list[str], *, cap: dict, project_root: str, evidence_dir: Path, c
             for f in (out, err):
                 f.seek(0)
                 texts.append(f.read(lim["output_mb"] << 20).decode("utf-8", "replace"))
+        if fence is not None and fence.programs is not None and rc == 126 and texts[1].startswith("onlyrun: cannot limit programs"):
+            raise SandboxUnavailable(texts[1].splitlines()[0])          # the limit itself failed: never report the run as a check
+        if staged and gone and stopped is None:
+            for _folder, _copy, manifest, _made in staged:
+                staging.apply(manifest)          # conflicts are ignored for these folders: they hold build results, and apply never overwrites
         return SimpleNamespace(returncode=None if stopped else rc, stdout=texts[0], stderr=texts[1], stopped=stopped,
                                leftover_processes=leftovers)
     finally:
+        made = [q for _folder, _copy, _manifest, m in staged or () for q in m]
+        for q in reversed(made):                 # one list over all entries together, so a parent made first is removed after its children
+            with contextlib.suppress(OSError):
+                os.rmdir(q)                  # folders that did not exist before the run and are still empty
+        if area is not None:
+            remove_tree(area)
         remove_tree(scratch)
 
 

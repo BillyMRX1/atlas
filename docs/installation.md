@@ -5,7 +5,9 @@
 | Need | For |
 |---|---|
 | macOS | everything. Tested on macOS 27 on Apple silicon. |
-| Linux or Windows | all but workers and sandboxed checks; see [platforms.md](platforms.md) |
+| Linux | everything, including local workers and checks in a bubblewrap sandbox; see [linux.md](linux.md) |
+| Windows | all but workers and sandboxed checks; see [platforms.md](platforms.md) |
+| bubblewrap 0.8 or later | workers and checks on Linux only; `atlas doctor --system` says whether it works on this computer |
 | [uv](https://docs.astral.sh/uv/), or Python 3.12 to 3.14 | installing. uv brings Python if you have none. |
 | Git | getting the source, project status, `atlas review` |
 | Claude Code, Codex, Antigravity, Pi or OpenCode | optional: connecting that tool, or using it as a worker |
@@ -19,7 +21,7 @@ cd atlas
 sh install.sh
 ```
 
-On Windows `.\install.cmd`: [windows.md](windows.md). Without Git, take *Source code (zip)* from the [release page](https://github.com/BillyMRX1/atlas/releases).
+On Windows `.\install.cmd`: [windows.md](windows.md). On Linux, what workers and checks need besides this: [linux.md](linux.md). Without Git, take *Source code (zip)* from the [release page](https://github.com/BillyMRX1/atlas/releases).
 
 | | |
 |---|---|

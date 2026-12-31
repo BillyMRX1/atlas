@@ -51,6 +51,7 @@ class Launch:
     prompt: str
     stdin: bool                             # True: the prompt arrives on standard input; False: as the last argument
     env: dict[str, str] = field(default_factory=dict)
+    stage: Path | None = None               # the list of a staged copy, whose changes the engine brings into the project when the worker has ended
 
 
 class Adapter:

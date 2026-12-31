@@ -34,7 +34,7 @@ from .capture import GAP, Capture
 from . import config
 from . import policy as _policy
 from . import resolver
-from . import delivery, dependencies, restrictions, context_bundle, workers
+from . import delivery, dependencies, restrictions, context_bundle, staging, vsandbox, workers
 from .workers import contract as _contract
 from . import skills as _skills
 from .events import log_event, now_iso
@@ -510,6 +510,9 @@ def _close_job(paths: AtlasPaths, job_id: str, status: str, category: str, error
         f = _job_file(paths, job_id)
         rec = read_json(f, {}) or {}
         if rec.get("status") in ACTIVE:
+            changes = paths.jobs / job_id / "stage" / "project"
+            if changes.exists():
+                error = f"{error}; its changes are in {changes}, and some of them may already be in the project"
             rec.update(status=status, error_category=category, error=error, ended_at=now_iso())
             write_json(f, rec, 0o600)
             finished = True
@@ -522,6 +525,35 @@ def _close_job(paths: AtlasPaths, job_id: str, status: str, category: str, error
         except (OSError, ValueError):
             log_event(paths, "contribution.unavailable", job=job_id)
     return rec
+
+
+def _bring_back(spec: dict, *, clean: bool, gone: bool) -> tuple[str | None, str | None, list[str]]:
+    """(category, error, notes) once the worker has ended: what the staged copy's changes mean for the project.
+    The project is still locked when this runs."""
+    stage = spec.get("stage")
+    if not stage:
+        return (None, None, [])
+    folder = Path(stage).parent / "stage"
+    copy = folder / "project"
+    if not gone:
+        return (None, None, [f"the changes were not brought into the project, because processes may still be running; they are in {copy}"])
+    if not clean:
+        return (None, None, [f"the worker did not finish, so its changes were not brought into the project; they are in {copy}"])
+    try:
+        r = staging.apply(Path(stage))
+    except (ValueError, OSError) as e:
+        return ("workspace_conflict", f"the worker's changes could not be brought into the project: {e.__class__.__name__}; they are in {copy}", [])
+    notes: list[str] = []
+    if r["refused"]:
+        notes.append(f"{len(r['refused'])} change(s) were not brought into the project: "
+                     + "; ".join(f"{item['path']} ({item['why']})" for item in r["refused"][:5]))
+    if r["conflicts"]:
+        return ("workspace_conflict",
+                f"{', '.join(r['conflicts'][:5])} changed in the project while the worker ran; "
+                f"the project keeps its version, the worker's is in {copy}", notes)
+    vsandbox.remove_tree(folder)
+    Path(stage).unlink(missing_ok=True)
+    return (None, None, notes)
 
 
 def _finish(paths: AtlasPaths, spec: dict, *, rc, stdout: str, stderr: str, timed_out: bool, duration: float,
@@ -557,6 +589,12 @@ def _finish(paths: AtlasPaths, spec: dict, *, rc, stdout: str, stderr: str, time
         notes.append("processes the worker may have detached could not be looked for")
     if not (left or {"gone": True})["gone"]:
         category, parsed["error"] = "cleanup_failed", "processes of this worker may still be running and changing files"
+    back, back_error, back_notes = _bring_back(
+        spec, clean=rc == 0 and not timed_out and not cancelled and error_category is None and not spawn_error,
+        gone=(left or {"gone": True})["gone"])
+    notes.extend(back_notes)
+    if back and category in (None, "no_output"):
+        category, parsed["error"] = back, back_error
     if category in (None, "no_output"):
         if why := _unfinished(worker, parsed, stdout, output or {}):
             category, parsed["error"] = "incomplete_output", why
@@ -635,7 +673,7 @@ def _public(rec: dict) -> dict:
     keys = ("job_id", "status", "agent", "provider", "requested_model", "observed_model", "model_verification", "visual_image_read",
             "caller", "cwd", "write", "account_mode", "isolation", "timeout_s", "created_at", "started_at",
             "ended_at", "duration_s", "queued_s", "exit_code", "error_category", "error", "notes", "depth", "pid", "pgid",
-            "cancel_requested", "argv", "worker_policy", "client_ref", "output", "delivery", "restrictions")
+            "cancel_requested", "argv", "worker_policy", "client_ref", "output", "delivery", "restrictions", "compact")
     out = {k: rec.get(k) for k in keys if k in rec}
     if rec.get("handle"):
         out["result"] = {"compact": rec.get("compact", ""), "handle": rec["handle"], "truncated": rec.get("truncated"),
@@ -730,8 +768,8 @@ def _reach_model(paths: AtlasPaths, prov: dict, model: str | None, harness: work
             extra_env[harness.key_env] = key
         else:
             extra_env[harness.key_env] = "atlas-local"
-    if harness.confined and not os.access(resolver.SANDBOX_EXEC, os.X_OK):
-        _refuse(paths, "isolation_unavailable", "sandbox-exec not available", **ctx)
+    if harness.confined and (why := platforms.sandbox_refusal()):
+        _refuse(paths, "isolation_unavailable", why, **ctx)
     if harness.local_only:
         if prov.get("endpoint") and not switch:
             # When the primary is intentionally unloaded, the existing slot/hold
@@ -869,6 +907,8 @@ def start(paths: AtlasPaths, agent: str | None = None, task: str = "", cwd: str 
     executor = prov.get("executor", "none")
     if executor not in workers.HARNESSES:
         _refuse(paths, "provider_unavailable", f"provider '{pid}' has no executor", **ctx)
+    if reason := resolver.untested_here(executor):
+        _refuse(paths, "isolation_unavailable", reason, **ctx)
     harness, worker = workers.facts(executor), workers.adapter(executor)
     if no_tools and not harness.without_tools:              # never drop a restriction silently
         able = ", ".join(name for name, h in workers.HARNESSES.items() if h.without_tools)
@@ -1034,6 +1074,7 @@ def start(paths: AtlasPaths, agent: str | None = None, task: str = "", cwd: str 
                 "retain_raw_trace": retain_raw_trace,
                 "project_cwd": str(cwdp),
                 "context_dir": str(context_dir) if context_dir is not None else None,
+                "stage": str(launch.stage) if launch.stage else None,
                 "continuity_auto": pol.get("continuity", {}).get("mode") == "auto"}
         log_event(paths, "run.start", job=job_id, agent=agent, provider=pid, requested_model=res["requested_model"],
                   account_mode=resolver.auth_label(prov), caller=res["caller"], depth=depth,

@@ -141,7 +141,7 @@ def system_checks() -> list[dict]:
                 continue
             live = resolver.provider_live(pid, prov)
             add(f"provider {pid}", "ok" if live["state"] == "ready" else "problem",
-                {"ready": "ready", "binary_missing": f"the program '{live['binary']}' is not on PATH", "sandbox_missing": "sandbox-exec is missing",
+                {"ready": "ready", "binary_missing": f"the program '{live['binary']}' is not on PATH", "sandbox_missing": platforms.sandbox_refusal() or "the sandbox is missing",
                  "endpoint_down": f"no healthy answer from {live.get('endpoint')}; start the model server or set health_path"}[live["state"]])
         n = len(_config.projects(p))
         add("projects", "ok" if n else "info", f"{n} registered" if n else "none registered; workers may use no folder until you run `" + p.command("projects set") + "`")
@@ -191,7 +191,7 @@ def _shareable(p: AtlasPaths, data):
     import platform
     from .redact import impersonal
     words = [os.environ.get("USERNAME", ""), os.environ.get("USER", ""), p.home.name, platform.node(), platform.node().split(".")[0]]
-    folders = {str(p.home): "~", str(platforms.user_home()): "~"} | ({} if is_within(p.root, p.home) else {str(p.root): "<atlas home>"})
+    folders = {str(p.home): "~", str(platforms.user_home()): "~", str(Path.home()): "~"} | ({} if is_within(p.root, p.home) else {str(p.root): "<atlas home>"})
     return impersonal(data, folders, words)
 
 

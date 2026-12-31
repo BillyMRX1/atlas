@@ -48,6 +48,8 @@ def _num(text: str, cast):
 def read(disk_path: Path, now: float) -> Reading:
     """Sample memory pressure, free memory, load, GPU use, free disk and idle time; unreadable values are None."""
     pressure = _num(_run(["/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level"]) or "", int)
+    if pressure is None and platforms.NAME != "macos":
+        pressure = platforms.memory_pressure()
     memory_free = _num(_run(["/usr/sbin/sysctl", "-n", "kern.memorystatus_level"]) or "", float)
     if memory_free is None and platforms.NAME != "macos" and (m := platforms.memory())["total"] and m["available"] is not None:
         memory_free = 100 * m["available"] / m["total"]

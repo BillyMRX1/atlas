@@ -8,8 +8,9 @@ import shutil
 from collections.abc import Mapping
 from pathlib import Path
 
-from .. import config, context_bundle, owned, platforms, vsandbox
+from .. import bubble, config, context_bundle, owned, platforms, staging, vsandbox
 from ..errors import fail
+from ..fence import Fence
 from ..fsutil import atomic_write
 from ..paths import AtlasPaths, canonical, program_root
 from ..platforms import is_link
@@ -67,12 +68,12 @@ def models_file(prov: dict, *, target_model: str | None = None,
 
 def agent_dir_for(paths: AtlasPaths, prov: dict, *, job_dir: Path | None = None,
                   target_model: str | None = None, max_output_tokens: int | None = None,
-                  reasoning_effort_override: str | None = None) -> Path:
+                  reasoning_effort_override: str | None = None, own: bool = False) -> Path:
     """Atlas-owned Pi agent dir (state/pi-agent, or isolated job_dir/agent when narrowed per job)."""
     src = paths.providers / "pi-agent" / "settings.json"
     if not src.is_file():
         fail(f"missing Pi agent template {src}", "provider_unavailable")
-    if max_output_tokens is not None or reasoning_effort_override is not None:
+    if own or max_output_tokens is not None or reasoning_effort_override is not None:
         if job_dir is None:
             fail("job_dir required for narrowed Pi model settings", "invalid")
         dst = job_dir / "agent"
@@ -107,6 +108,15 @@ def install_folder(program: Path) -> Path:
         if n < len(parts):
             return Path(*parts[:n])
     return program.parent.parent / "install"
+
+
+def options(program_file: str, *, model, write, fs, no_tools: bool = False, thinking: str = "low") -> list[str]:
+    """Pi's own options, from the program and '-p' to the last '--'; the prompt follows as the last argument."""
+    argv = [program_file, "-p", "--mode", "json", "--no-session", "--offline", "--no-extensions", "--no-skills",
+            "--no-prompt-templates", "--no-themes", "--no-mcp", "--no-approve",
+            "--provider", PROVIDER_ID, "--model", model, "--thinking", thinking]
+    argv += ["--no-tools"] if (fs == "none" or no_tools) else ["--tools", WRITE if write else READ]
+    return [*argv, "--"]
 
 
 def build(program_file: str, *, model, write, fs, job_dir: Path, cwd, paths: AtlasPaths,
@@ -156,11 +166,72 @@ def build(program_file: str, *, model, write, fs, job_dir: Path, cwd, paths: Atl
             "-D", f"JOB_DIR={job_dir.resolve()}", "-D", f"AGENT_DIR={ad}",
             "-D", f"AGENT_DIR_RE={regex_escape(str(ad))}", "-D", f"ATLAS_ROOT={paths.root.resolve()}",
             "-D", f"ATLAS_SOURCE={program}", "-D", f"WORK_DIR_RE={regex_escape(str(work.resolve()))}", "-D", f"LLM={llm}", *guard_params,
-            program_file, "-p", "--mode", "json", "--no-session", "--offline", "--no-extensions", "--no-skills",
-            "--no-prompt-templates", "--no-themes", "--no-mcp", "--no-approve",
-            "--provider", PROVIDER_ID, "--model", model, "--thinking", thinking]
-    argv += ["--no-tools"] if (fs == "none" or no_tools) else ["--tools", WRITE if write else READ]
-    return [*argv, "--"]
+            ]
+    return [*argv, *options(program_file, model=model, write=write, fs=fs, no_tools=no_tools, thinking=thinking)]
+
+
+def fenced(run: Run, agent_dir: Path) -> tuple[list[str], Path | None]:
+    """The bubblewrap command around Pi on Linux, and the manifest of the staged copy (None when there is no project
+    to stage). A writing worker changes a copy of the project; the engine brings the allowed changes back once the
+    worker has ended. Nothing here follows a link in the stage."""
+    job_dir = run.job_dir
+    program = Path(run.program).resolve()
+    read: list[Path] = [program]
+    install = install_folder(program)
+    if install.is_dir():
+        read.append(install.resolve())
+    node = shutil.which("node", path=run.env.get("PATH"))
+    if node:
+        read += [Path(node), Path(node).resolve()]
+    if run.context_dir is not None:
+        read.append(canonical(run.context_dir))
+    write = [(job_dir / "work").resolve(), (job_dir / "tmp").resolve(), Path(agent_dir).resolve()]
+    closed = [canonical(p) for p in config.protected_paths(run.paths)]
+    read_only: list[Path] = []
+    project = canonical(run.cwd) if run.filesystem != "none" else None
+    manifest = None
+    shown_as: dict[Path, Path] = {}
+    writable_views: frozenset[Path] = frozenset()
+    if project is not None:
+        closed += [canonical(p) for p in (run.closed_inside.get("closed") or ())]
+        read_only = [canonical(p) for p in (run.closed_inside.get("read_only") or ())]
+        if not run.write:
+            read.append(project)
+        else:
+            stage = job_dir / "stage"
+            stage.mkdir(mode=0o700)
+            copy = stage / "project"
+            manifest = job_dir / "stage.json"          # in job_dir, among no folders the worker sees
+            copied = False
+            try:
+                staging.make(project, copy, manifest, closed=closed, read_only=read_only)
+                copied = True
+            except owned.SandboxUnavailable as e:
+                fail(str(e), "isolation_unavailable")
+            except OSError as e:
+                fail(f"the project could not be copied: {e.strerror}: {e.filename}", "isolation_unavailable")
+            finally:
+                if not copied:                         # never a half made stage folder
+                    vsandbox.remove_tree(stage)
+            shown_as = {project: copy.resolve()}
+            writable_views = frozenset({project})
+
+    def once(items: list[Path]) -> tuple[Path, ...]:
+        return tuple(dict.fromkeys(items))
+
+    at = config.local_endpoint(run.provider.get("endpoint"))
+    keep = Fence(mark=run.mark or owned.new_mark("run"),
+                 cwd=(project if project is not None else job_dir / "work").resolve(),
+                 read=once(read), write=once(write), shown_as=shown_as, writable_views=writable_views,
+                 closed=once(closed), read_only=once(read_only), model_port=at[1] if at else None)
+    try:
+        argv = bubble.command(keep, options(str(program), model=run.model, write=run.write,
+                                            fs=run.filesystem, no_tools=run.no_tools))
+    except owned.SandboxUnavailable as e:
+        if manifest is not None:
+            vsandbox.remove_tree(job_dir / "stage")
+        fail(str(e), "isolation_unavailable")
+    return argv, manifest
 
 
 def parse(stdout: str, *, context_dir: Path | None = None, worker_cwd: Path | None = None) -> dict:
@@ -215,12 +286,17 @@ def parse(stdout: str, *, context_dir: Path | None = None, worker_cwd: Path | No
 class Pi(Adapter):
     def launch(self, run: Run) -> Launch:
         # `--append-system-prompt` also accepts a file path, so agent text never goes there: it stands before the task
-        folder = agent_dir_for(run.paths, dict(run.provider), job_dir=run.job_dir, target_model=run.model,
+        inside = platforms.sandbox()["mechanism"] == "bubblewrap"
+        folder = agent_dir_for(run.paths, dict(run.provider), job_dir=run.job_dir, target_model=run.model, own=inside,
                                max_output_tokens=run.max_output_tokens, reasoning_effort_override=run.effort)
-        argv = build(run.program, model=run.model, write=run.write, fs=run.filesystem, job_dir=run.job_dir, cwd=run.cwd, paths=run.paths,
-                     agent_dir=folder, endpoint=run.provider.get("endpoint"), child_path=run.env.get("PATH"), no_tools=run.no_tools,
-                     mark=run.mark, inside=run.closed_inside, context_dir=run.context_dir)
-        return Launch(argv, run.prompt(), stdin=False,
+        if inside:
+            argv, stage = fenced(run, folder)
+        else:
+            stage = None
+            argv = build(run.program, model=run.model, write=run.write, fs=run.filesystem, job_dir=run.job_dir, cwd=run.cwd, paths=run.paths,
+                         agent_dir=folder, endpoint=run.provider.get("endpoint"), child_path=run.env.get("PATH"), no_tools=run.no_tools,
+                         mark=run.mark, inside=run.closed_inside, context_dir=run.context_dir)
+        return Launch(argv, run.prompt(), stdin=False, stage=stage,
                       env={"PI_CODING_AGENT_DIR": str(folder.resolve()), "PI_OFFLINE": "1", "PI_SKIP_VERSION_CHECK": "1", "PI_TELEMETRY": "0",
                            "TMPDIR": str((run.job_dir / "tmp").resolve())})
 

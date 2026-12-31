@@ -15,7 +15,7 @@ import pytest
 
 from atlas_core import contribution, coordination, fsutil, paths as atlas_paths, platforms
 
-WINDOWS, MAC = sys.platform == "win32", sys.platform == "darwin"
+WINDOWS = sys.platform == "win32"
 NAMES = ["plain", "with space", "日本語 フォルダ", "Proyek Ñandú é"]
 
 
@@ -90,8 +90,9 @@ def test_doctor_tells_this_system_and_an_honest_sandbox_state(atlas):
     rows = {r["check"]: r for r in atlas("doctor", "--system", js=True)}
     assert platforms.NAME in rows["platform"]["detail"]
     state = platforms.sandbox()["state"]
-    assert state == platforms.VERIFIED if MAC else state == platforms.UNSUPPORTED
-    assert (rows["sandbox"]["state"] == "ok") is MAC
+    tried = (platforms.VERIFIED, platforms.UNVERIFIED, platforms.MISCONFIGURED, platforms.UNAVAILABLE)          # Linux: as bubblewrap turned out here
+    assert state in {"macos": (platforms.VERIFIED,), "linux": tried}.get(platforms.NAME, (platforms.UNSUPPORTED,))
+    assert (rows["sandbox"]["state"] == "ok") is (state == platforms.VERIFIED)
     assert rows["code_mode_runtime"]["state"] == "ok", rows["code_mode_runtime"]
 
 
@@ -136,8 +137,8 @@ def test_a_worker_is_never_started_without_a_sandbox(atlas):
     project = atlas.base / "p"
     atlas.project("p", project)
     said = atlas("run", "code-reviewer", "--task", "say hi", "--provider", "pi-local", "--model", "m", "--cwd", project, ok=False)
-    if not MAC:
-        assert "isolation_unavailable" in said and "no sandbox for" in said
+    if platforms.sandbox()["state"] != platforms.VERIFIED:
+        assert "isolation_unavailable" in said and "so Atlas does not start workers" in said
     assert not [j for j in atlas("jobs", js=True) if j.get("status") in ("running", "succeeded")]
 
 

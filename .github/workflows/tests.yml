@@ -1,6 +1,6 @@
 name: tests
 on:
-  push: {branches: [main]}
+  push: {branches: [main, 'testing/**']}
   pull_request:
   workflow_dispatch:
 # Read-only. No secret is used, nothing is published, no AI service is called.
@@ -75,6 +75,42 @@ jobs:
           python -m zipfile -e "$RUNNER_TEMP"/kits/atlas-verify-$system-*.zip .
           code=0; uv run --no-project --python ${{ matrix.python }} atlas-verify-$system/verify.py --out "$RUNNER_TEMP" || code=$?
           test $code -eq 0 -o $code -eq 3      # 3: nothing failed, something could not be checked here
+
+  # a skipped trial shows nothing: dev/sandbox_gate.py reads pytest's own record, not its last line
+  sandbox:
+    name: sandbox, ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      ATLAS_VM: "1"
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {persist-credentials: false}
+      - run: pipx install uv
+      - name: bubblewrap
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+      - run: uv sync --frozen --python 3.12
+      - name: The sandboxes on a real machine
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            files="tests/test_bubble.py tests/test_linux_*.py tests/test_only_run.py tests/test_owned_linux.py tests/test_staging.py tests/test_relay.py tests/test_sandbox_review*.py"
+          else
+            files="tests/test_cage*.py tests/test_staging.py"
+          fi
+          uv run --frozen --no-sync python -m pytest -rs --junitxml="$RUNNER_TEMP/sandbox.xml" $files
+      - name: Did every required sandbox test really run and pass?
+        if: always()
+        run: uv run --frozen --no-sync python dev/sandbox_gate.py "$RUNNER_TEMP/sandbox.xml" "$(echo "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')" --json "$RUNNER_TEMP/sandbox.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with: {name: "sandbox-${{ matrix.os }}", path: "${{ runner.temp }}/sandbox.*", retention-days: 14}
 
   install:
     name: install as a user, ${{ matrix.os }}, ${{ matrix.method }}

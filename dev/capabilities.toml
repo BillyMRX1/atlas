@@ -1,0 +1,158 @@
+# What Atlas can do, and on which systems that is known. `python3 dev/check.py` fails if a command or MCP tool is missing here,
+# if a claim names no test, or if docs/platforms.md says something else. Rules: docs/development/parity.md.
+#
+# class:  native          it ran on an ordinary computer of this system
+#         ci              it ran on a virtual machine of this system (GitHub's, or one that a developer started)
+#         unverified      it is built, and nobody has seen it work on this system
+#         simulated       only its logic was tried, on another system
+#         blocked         something outside Atlas prevents it
+#         unsupported     Atlas refuses, or it does not exist there
+#         not_applicable  this system has no such thing
+# native and ci need `by`: tests, as file::function. All others need `why`. `note` is shown in the table.
+systems = ["macos", "linux", "windows"]
+
+[[capability]]
+id = "install"
+name = "The installer, with uv and without; replacing; removing"
+commands = ["version", "setup", "init"]
+tools = ["atlas_status"]
+macos = {class = "native", by = ["tests/test_installer.py", "tests/test_setup.py"]}
+linux = {class = "ci", by = ["tests/portable/test_portable.py::test_programs_are_installed_next_to_python", "tests/test_setup.py"]}
+windows = {class = "ci", by = ["tests/portable/test_portable.py::test_programs_are_installed_next_to_python", "tests/test_setup.py"]}
+
+[[capability]]
+id = "content"
+name = "Home, agents, skills, loading an agent"
+commands = ["agents", "skills", "starter", "import", "status", "doctor", "activity", "backups", "rollback"]
+tools = ["atlas_list", "atlas_get_agent", "atlas_load_agent", "atlas_get_skill", "atlas_draft_agent", "atlas_update_draft", "atlas_validate_agent", "atlas_stage_agent"]
+macos = {class = "native", by = ["tests/test_core.py"]}
+linux = {class = "ci", by = ["tests/portable/test_portable.py::test_agents_can_be_added_loaded_and_changes_are_noticed", "tests/portable/test_portable.py::test_skills_can_be_imported"]}
+windows = {class = "ci", by = ["tests/portable/test_portable.py::test_agents_can_be_added_loaded_and_changes_are_noticed", "tests/portable/test_portable.py::test_skills_can_be_imported"]}
+
+[[capability]]
+id = "projects"
+name = "Projects; refusing access without a person"
+commands = ["projects", "policy", "worker-policy", "models", "resolve", "tools"]
+tools = ["atlas_worker_policy", "atlas_set_worker_policy", "atlas_resolve"]
+macos = {class = "native", by = ["tests/test_project_permissions.py"]}
+linux = {class = "ci", by = ["tests/portable/test_portable.py::test_projects_and_handoffs"]}
+windows = {class = "ci", by = ["tests/portable/test_portable.py::test_projects_and_handoffs"]}
+
+[[capability]]
+id = "approval"
+name = "Approving as a person, with the code"
+commands = ["changes"]
+tools = ["atlas_apply_change"]
+macos = {class = "native", by = ["tests/test_nested_and_approval.py"]}
+linux = {class = "unverified", why = "nobody has typed a code in a terminal there yet"}
+windows = {class = "unverified", why = "nobody has typed a code in a terminal there yet"}
+
+[[capability]]
+id = "gateway"
+name = "MCP gateway, handoffs, contribution records, `atlas review`"
+commands = ["mcp", "handoff", "contribution", "review", "context", "delegation", "deliverable"]
+tools = ["atlas_project_context", "atlas_handoff_update", "atlas_context_preview"]
+macos = {class = "native", by = ["tests/test_gateway.py", "tests/test_handoff.py", "tests/test_codereview_25d.py"]}
+linux = {class = "ci", by = ["tests/portable/test_portable.py::test_the_mcp_server_answers_over_stdio", "tests/portable/test_portable.py::test_a_review_of_a_diff_names_files_in_any_language"]}
+windows = {class = "ci", by = ["tests/portable/test_portable.py::test_the_mcp_server_answers_over_stdio", "tests/portable/test_portable.py::test_a_review_of_a_diff_names_files_in_any_language"]}
+
+[[capability]]
+id = "continuity"
+name = "Shared plan of a project (continuity)"
+commands = ["checkpoint"]
+tools = ["atlas_checkpoint", "atlas_continuity_claim", "atlas_handoff_resume"]
+macos = {class = "native", by = ["tests/test_continuity.py", "tests/test_continuity_mcp.py"]}
+linux = {class = "unverified", why = "its tests have not run there"}
+windows = {class = "unverified", why = "its tests have not run there"}
+
+[[capability]]
+id = "connect"
+name = "Connecting an AI tool"
+commands = ["install", "sync", "uninstall", "discover"]
+tools = []
+macos = {class = "native", by = ["tests/test_harness.py"], note = "with the tools in [compatibility.md](compatibility.md)"}
+linux = {class = "unverified", why = "no AI tool was connected there"}
+windows = {class = "unverified", why = "only what would change was seen (CI)"}
+
+[[capability]]
+id = "gui"
+name = "Web page (`atlas gui`)"
+commands = ["gui"]
+tools = []
+macos = {class = "native", by = ["tests/test_gui_e2e.py", "tests/test_gui_security.py"]}
+linux = {class = "ci", by = ["tests/portable/test_portable.py::test_the_web_page_opens_for_its_owner_only"], note = "starts and answers; not seen in a browser"}
+windows = {class = "ci", by = ["tests/portable/test_portable.py::test_the_web_page_opens_for_its_owner_only"], note = "starts and answers; not seen in a browser"}
+
+[[capability]]
+id = "scheduler"
+name = "Scheduler in the foreground"
+commands = ["schedule", "scheduler", "quota"]
+tools = ["atlas_schedule_history", "atlas_schedule_list", "atlas_schedule_show", "atlas_stage_schedule"]
+macos = {class = "native", by = ["tests/test_sched_daemon.py", "tests/test_sched_kinds.py"]}
+linux = {class = "ci", by = ["tests/portable/test_portable.py::test_the_scheduler_runs_in_the_foreground_and_stops_when_asked", "tests/test_sched_runs.py::test_a_local_agent_run_is_completed_unverified_and_never_logs_the_task", "tests/test_sched_kinds.py::test_check_step_passes_and_fails_for_the_right_reason"], note = "local workers and checks from a schedule: on one emulated Ubuntu 26.04 machine"}
+windows = {class = "ci", by = ["tests/portable/test_portable.py::test_the_scheduler_runs_in_the_foreground_and_stops_when_asked"], note = "for commands that Atlas itself brings"}
+
+[[capability]]
+id = "autostart"
+name = "Scheduler at login"
+commands = []
+tools = []
+macos = {class = "unsupported", why = "text only: `atlas scheduler plan`"}
+linux = {class = "unsupported", why = "text only"}
+windows = {class = "unsupported", why = "text only"}
+
+[[capability]]
+id = "local-workers"
+name = "**Workers with a local model** (`atlas run`, Pi)"
+harness = "pi"
+commands = ["run", "jobs", "cancel", "result", "resources", "loops"]
+tools = ["atlas_run_agent", "atlas_job", "atlas_cancel", "atlas_result"]
+macos = {class = "native", by = ["tests/test_runner.py", "tests/test_runner_recovery.py"]}
+linux = {class = "ci", by = ["tests/test_linux_worker.py"], note = "on one emulated Ubuntu 26.04 machine, also with the real Pi and a local model; see [linux.md](linux.md)"}
+windows = {class = "unsupported", why = "the sandbox is not proven there"}
+
+[[capability]]
+id = "cloud-workers"
+name = "**Workers with Codex or Claude** (`atlas run`)"
+harness = "codex"
+commands = []
+tools = []
+macos = {class = "native", by = ["tests/test_worker_adapters.py"]}
+linux = {class = "unsupported", why = "their own isolation was not tested there"}
+windows = {class = "unsupported", why = "their own isolation was not tested there"}
+
+[[capability]]
+id = "checks"
+name = "**Checks in a sandbox** (`atlas verify`), `run --verify`"
+commands = ["verify"]
+tools = []
+macos = {class = "native", by = ["tests/test_verification_sandbox.py", "tests/test_verify_loop.py"]}
+linux = {class = "ci", by = ["tests/test_linux_checks.py"], note = "on one emulated Ubuntu 26.04 machine; see [linux.md](linux.md)"}
+windows = {class = "unsupported", why = "the sandbox is not proven there"}
+
+[[capability]]
+id = "app-checks"
+name = "Checks of running games and apps (`atlas qa`), experimental"
+commands = ["qa", "qa-review"]
+tools = []
+macos = {class = "native", by = ["tests/test_qa_player.py", "tests/test_mobile_runtime_qa.py"]}
+linux = {class = "unsupported", why = "it needs the macOS sandbox"}
+windows = {class = "unsupported", why = "it needs the macOS sandbox"}
+
+[[capability]]
+id = "runtime"
+name = "Several versions side by side (`atlas runtime`)"
+commands = ["runtime"]
+tools = []
+macos = {class = "native", by = ["tests/test_release.py"]}
+linux = {class = "unverified", why = "in a container only (ARM)"}
+windows = {class = "unsupported", why = "one environment per version"}
+
+[[capability]]
+id = "code-mode"
+name = "Code mode of the gateway"
+commands = []
+tools = []
+macos = {class = "native", by = ["tests/test_gateway.py"]}
+linux = {class = "unverified", why = "in a container only (ARM)"}
+windows = {class = "unverified", why = "not tried; there is no package for Windows on ARM"}

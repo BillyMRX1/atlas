@@ -65,11 +65,11 @@ Cursor and others: [by hand](harnesses.md#cursor-and-other-mcp-clients).
 
 ## What needs a model, and what does not
 
-| Without any model | With the model of the AI tool you work in | With a provider that you authorize (macOS only) |
+| Without any model | With the model of the AI tool you work in | With a provider that you authorize (macOS; on Linux with Pi and a local model) |
 |---|---|---|
-| agents, skills, projects, approvals, schedules, `atlas review`, `atlas verify` (macOS) | using a loaded agent | `atlas run`: a separate worker |
+| agents, skills, projects, approvals, schedules, `atlas review`, `atlas verify` (macOS, Linux) | using a loaded agent | `atlas run`: a separate worker |
 
-## Run a check in the sandbox (macOS)
+## Run a check in the sandbox (macOS, Linux)
 
 Atlas can run a project's tests without network access and with little to read beyond the project. Make a small project and register it:
 

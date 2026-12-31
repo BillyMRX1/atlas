@@ -3,10 +3,12 @@
 A process group is not enough: a program can leave it (setsid, a double fork) and go on writing after its run was
 reported as finished. Atlas recognises the processes of a run in one of two ways.
 
-* Marked runs: everything in a sandbox that Atlas made (local workers, checks, scheduled commands). The profile names
-  one random service that nothing else on the machine knows. The kernel answers for any process whether its sandbox
-  allows that name. A sandbox is inherited by every child and can never be taken off, so leaving the group, being
-  re-parented or clearing the environment changes nothing, and nothing outside the run can match.
+* Marked runs: everything in a sandbox that Atlas made (local workers, checks, scheduled commands). On macOS the
+  profile names one random service that nothing else on the machine knows, the kernel answers for any process whether
+  its sandbox allows that name, and a sandbox is inherited by every child and can never be taken off. On Linux every
+  run has its own process-number namespace, made by bubblewrap, whose command line carries the mark as
+  `--hostname MARK`; the processes of the run are found by that namespace, and the kernel ends them all when its first
+  process ends.
 * Unmarked runs: programs with a sandbox of their own (the cloud harnesses), which cannot run inside another one.
   Atlas follows their children by parent process and process group while they run. This is best effort: a process that
   detaches twice within a few milliseconds is not seen, and one that cannot be proven to belong to the run is left alone.
@@ -28,6 +30,7 @@ import signal
 import subprocess
 import sys
 import time
+import weakref
 from pathlib import Path
 
 from . import platforms
@@ -150,7 +153,7 @@ def new_mark(kind: str) -> str:
     return f"atlas.{kind}.{secrets.token_hex(16)}"
 
 
-class Marked:
+class _BySandbox:
     """All processes whose sandbox carries the mark. A second random name excludes processes without a sandbox and
     those whose sandbox answers every name alike."""
 
@@ -187,10 +190,164 @@ class Marked:
         return len(stopped), clean >= 2
 
 
+def _close_namespaces(namespaces: dict) -> None:
+    """Close every held namespace descriptor and empty the dict. It never refers to the object that owns them."""
+    for fd in namespaces.values():
+        with contextlib.suppress(OSError):
+            os.close(fd)
+    namespaces.clear()
+
+
+class _ByNamespace:
+    """All processes of the run's own process-number namespace. On Linux bubblewrap is started with the mark as
+    `--hostname MARK`; every process of the run is in that namespace, and the kernel ends every process of a
+    namespace when its first process ends. A remembered namespace is held open by an open descriptor, because
+    the kernel gives the number of a namespace to the next one only once nobody holds it open any more."""
+
+    def __init__(self, mark: str):
+        self.mark, self.namespaces = mark, {}
+        weakref.finalize(self, _close_namespaces, self.namespaces)
+
+    def _carries(self, pid: int) -> bool:
+        """Whether ONE process carries the mark: `--hostname MARK` among its arguments, before the first `--` that
+        separates bubblewrap's own arguments from the command it runs. Another program with the mark in its
+        arguments is no carrier, because its exe is not bwrap."""
+        try:
+            if os.stat(f"/proc/{pid}").st_uid != os.getuid():
+                return False
+            exe = os.readlink(f"/proc/{pid}/exe")
+            if exe.endswith(" (deleted)"):
+                exe = exe[: -len(" (deleted)")]
+            if os.path.basename(exe) != "bwrap":
+                return False
+            args = Path(f"/proc/{pid}/cmdline").read_text(encoding="utf-8", errors="replace").split("\0")
+        except (OSError, ValueError):
+            return False
+        for i, arg in enumerate(args):
+            if arg == "--":
+                break
+            if arg == "--hostname" and args[i + 1:i + 2] == [self.mark]:
+                return True
+        return False
+
+    def _carriers(self) -> set[int]:
+        """Every number in /proc that now carries the mark."""
+        found = set()
+        for entry in os.listdir("/proc"):
+            if entry.isdigit() and self._carries(int(entry)):
+                found.add(int(entry))
+        return found
+
+    @staticmethod
+    def _namespace(pid: int) -> str | None:
+        try:
+            return os.readlink(f"/proc/{pid}/ns/pid")
+        except OSError:
+            return None
+
+    def pids(self) -> dict[int, int]:
+        """pid -> resident memory in kB: the carriers and every process of this user in their namespaces. The
+        namespaces are remembered, so a run whose carrier has already ended is still found. A process that cannot
+        be read is left out, and never this process itself."""
+        carriers, uid, self_pid = self._carriers(), os.getuid(), os.getpid()
+        self_ns = self._namespace(self_pid)
+        pending: dict[int, tuple[str, int]] = {}
+        for pid in carriers:
+            fd = None
+            try:
+                fd = os.open(f"/proc/{pid}/ns/pid", os.O_RDONLY | os.O_CLOEXEC)
+                ns = os.readlink(f"/proc/self/fd/{fd}")
+            except OSError:
+                if fd is not None:
+                    with contextlib.suppress(OSError):
+                        os.close(fd)
+                continue
+            if ns == self_ns or ns in self.namespaces:
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+                continue
+            pending[pid] = (ns, fd)
+        if pending:                                  # read the carriers again, once: a carrier that has ended may have handed its number to a stranger
+            alive = self._carriers()
+            for pid, (ns, fd) in pending.items():
+                if pid not in alive or ns in self.namespaces:
+                    with contextlib.suppress(OSError):
+                        os.close(fd)
+                else:
+                    self.namespaces[ns] = fd
+        out = {}
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit():
+                continue
+            pid = int(entry)
+            if pid == self_pid:
+                continue
+            try:
+                if os.stat(f"/proc/{entry}").st_uid != uid:
+                    continue
+                state = Path(f"/proc/{entry}/stat").read_text(encoding="utf-8", errors="replace").rpartition(")")[2].split()[0]
+                if state in ("Z", "X"):
+                    continue
+                if self._namespace(pid) not in self.namespaces and not self._carries(pid):
+                    continue
+                rss = 0
+                for line in Path(f"/proc/{entry}/status").read_text(encoding="utf-8", errors="replace").splitlines():
+                    if line.startswith("VmRSS:"):
+                        rss = int(line.split()[1])
+                        break
+            except (OSError, IndexError, ValueError):
+                continue
+            out[pid] = rss
+        return out
+
+    def has(self, pid: int) -> bool:
+        return pid in self.pids()
+
+    def rss_kb(self) -> int:
+        return sum(self.pids().values())
+
+    def kill(self, seconds: float = 10.0) -> tuple[int, bool]:
+        """(processes stopped, all gone). The kernel ends every process of a namespace with its first process, so
+        freezing is not needed: two passes in a row that find nothing mean the run is gone."""
+        stopped, clean, deadline = set(), 0, time.monotonic() + seconds
+        while clean < 2 and time.monotonic() < deadline:
+            found = self.pids()
+            clean = 0 if found else clean + 1
+            for pid in found:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                    stopped.add(pid)
+                except (ProcessLookupError, PermissionError):
+                    pass
+            time.sleep(0.03)
+        return len(stopped), clean >= 2
+
+
+Marked = _ByNamespace if platforms.NAME == "linux" else _BySandbox
+
+
 # ---------------------------------------------------------------- unmarked runs
 
 def _table() -> dict[int, tuple[int, int, str]]:
     """pid -> (parent, group, start time) of this user's processes that still run."""
+    if platforms.NAME == "linux":
+        out, uid = {}, os.getuid()
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit():
+                continue
+            try:
+                if os.stat(f"/proc/{entry}").st_uid != uid:
+                    continue
+                fields = Path(f"/proc/{entry}/stat").read_text(encoding="utf-8", errors="replace").rpartition(")")[2].split()
+                if not fields or fields[0] in ("Z", "X"):
+                    continue
+                start = platforms.started(int(entry))
+                if start is None:
+                    continue
+                out[int(entry)] = (int(fields[1]), int(fields[2]), start)
+            except (OSError, IndexError, ValueError):
+                continue
+        return out
     out = _ps("-axo", "pid=,ppid=,pgid=,uid=,stat=,lstart=")
     rows = [ln.split() for ln in out.splitlines()]
     return {int(r[0]): (int(r[1]), int(r[2]), " ".join(r[5:])) for r in rows if len(r) == 10 and int(r[3]) == os.getuid() and "Z" not in r[4]}
@@ -226,7 +383,13 @@ class Followed:
         """A program of the harness that left the run's group and was handed to the system: its shared background service."""
         if not self.harness or pid not in table or table[pid][0] != 1 or table[pid][1] == self.root:
             return False
-        exe = _ps("-o", "comm=", "-p", str(pid)).strip()
+        if platforms.NAME == "linux":
+            try:
+                exe = os.readlink(f"/proc/{pid}/exe")
+            except OSError:
+                return False
+        else:
+            exe = _ps("-o", "comm=", "-p", str(pid)).strip()
         return bool(exe) and os.path.realpath(exe) == os.path.realpath(self.harness)
 
     def kill(self, seconds: float = 10.0) -> tuple[int, bool]:
@@ -347,35 +510,60 @@ def keep() -> int:
     for s in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
         signal.signal(s, signal.SIG_IGN)              # it leaves when its run has ended, not before
     buf, marked, followed, info, order = b"", None, None, {}, None
-    events, watched = select.kqueue(), set()
-    events.control([select.kevent(0, select.KQ_FILTER_READ, select.KQ_EV_ADD)], 0)
+    events = select.kqueue() if hasattr(select, "kqueue") else None      # the queue of events exists only on macOS
+    watched = set()
+    if events is not None:
+        events.control([select.kevent(0, select.KQ_FILTER_READ, select.KQ_EV_ADD)], 0)
+
+    def waited() -> bool:
+        """One wait for the watcher: the queue of events where there is one, else a poll of the standard input. The
+        poll is short for a followed run, so that its children are looked at after every wait; a marked run waits
+        without a limit, because nothing of it can appear unseen."""
+        if events is not None:
+            return any(e.filter == select.KQ_FILTER_READ for e in events.control(None, 16, LOOK if followed else None))
+        return bool(select.select([0], [], [], 0.05 if followed else None)[0])
+
+    def orders() -> str | None:
+        """Wait for the watcher and read what it says: the order when it gave one, None while it has not."""
+        nonlocal buf, marked, followed, order
+        if not waited():
+            return None
+        data = os.read(0, 65536)
+        if not data:
+            return "watcher died"
+        *lines, buf = (buf + data).split(b"\n")
+        for line in lines:
+            said = json.loads(line)
+            info.update(said)
+            if said.get("gone"):
+                return "gone"
+            if said.get("end"):
+                order = "end"
+            if said.get("mark"):
+                marked = Marked(said["mark"])
+            elif "mark" in said:
+                print("watching", flush=True)
+            if said.get("pid") and said.get("start") and marked is None:
+                followed = Followed(said["pid"], said["start"], harness=info.get("harness"), others=_nested(info.get("jobs"), info.get("job")))
+        return order
+
     while order is None:
-        if any(e.filter == select.KQ_FILTER_READ for e in events.control(None, 16, LOOK if followed else None)):
-            data = os.read(0, 65536)
-            if not data:
-                order = "watcher died"
-                break
-            *lines, buf = (buf + data).split(b"\n")
-            for line in lines:
-                said = json.loads(line)
-                info.update(said)
-                if said.get("gone"):
-                    return 0
-                if said.get("end"):
-                    order = "end"
-                if said.get("mark"):
-                    marked = Marked(said["mark"])
-                elif "mark" in said:
-                    print("watching", flush=True)
-                if said.get("pid") and said.get("start") and marked is None:
-                    followed = Followed(said["pid"], said["start"], harness=info.get("harness"), others=_nested(info.get("jobs"), info.get("job")))
+        said = orders()
+        if said == "gone":
+            return 0
+        if said == "watcher died":
+            order = "watcher died"
         if followed:
-            with contextlib.suppress(OSError, subprocess.SubprocessError):
-                while new := followed.look().keys() - watched:           # again after each registration: it may have forked just before
-                    watched |= new
-                    for p in new:
-                        with contextlib.suppress(OSError):               # it has ended meanwhile
-                            events.control([select.kevent(p, select.KQ_FILTER_PROC, select.KQ_EV_ADD | select.KQ_EV_CLEAR, select.KQ_NOTE_FORK)], 0)
+            if events is not None:
+                with contextlib.suppress(OSError, subprocess.SubprocessError):
+                    while new := followed.look().keys() - watched:           # again after each registration: it may have forked just before
+                        watched |= new
+                        for p in new:
+                            with contextlib.suppress(OSError):               # it has ended meanwhile
+                                events.control([select.kevent(p, select.KQ_FILTER_PROC, select.KQ_EV_ADD | select.KQ_EV_CLEAR, select.KQ_NOTE_FORK)], 0)
+            else:
+                with contextlib.suppress(OSError, subprocess.SubprocessError):
+                    followed.look()
     if order != "end" and info.get("pid"):
         with contextlib.suppress(OSError, subprocess.SubprocessError):
             end_group(info["pid"], info.get("start"))

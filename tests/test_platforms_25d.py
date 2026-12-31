@@ -64,12 +64,12 @@ def test_simulated_first_steps(tmp_path, system):
     (tmp_path / "project").mkdir()
     (tmp_path / "home ä日本" / "config" / "projects.yaml").write_text(json.dumps({"schema_version": 1, "projects": [{"id": "p", "path": str(tmp_path / "project"), "access": "read_only"}]}))
     said = atlas("run", "code-reviewer", "--task", "x", "--provider", "pi-local", "--model", "m", "--cwd", str(tmp_path / "project"), code=(2,))
-    assert "isolation_unavailable" in said and f"no sandbox for {system}" in said, said
+    assert "isolation_unavailable" in said and "so Atlas does not start workers" in said, said
 
 
 @pytest.fixture
 def no_sandbox(monkeypatch):
-    monkeypatch.setattr(platforms, "NAME", "linux")
+    monkeypatch.setattr(platforms, "NAME", "windows")
 
 
 def test_no_setting_starts_a_worker_where_there_is_no_sandbox(atlas_env, no_sandbox, monkeypatch):
@@ -78,7 +78,7 @@ def test_no_setting_starts_a_worker_where_there_is_no_sandbox(atlas_env, no_sand
         got = resolver.delegation(atlas_env, pid, prov, sandbox_required=False)
         assert not got["eligible"] and got["blockers"][0]["code"] == "isolation_unavailable"
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("a process was started"))
-    with pytest.raises(vsandbox.SandboxUnavailable, match="no sandbox for linux"):
+    with pytest.raises(vsandbox.SandboxUnavailable, match="no sandbox for windows"):
         vsandbox._run(["true"], cap={}, project_root=str(atlas_env.root), evidence_dir=atlas_env.root)
     with pytest.raises(api.AtlasError) as e:
         api.qa("any")
@@ -92,8 +92,10 @@ def test_the_sandbox_state_never_flatters(monkeypatch, name):
         assert platforms.sandbox()["state"] == platforms.UNAVAILABLE
     else:
         monkeypatch.setattr(platforms, "NAME", name)
-        monkeypatch.setattr(platforms.shutil, "which", lambda n: "/usr/bin/" + n)      # bubblewrap being there changes nothing
-        assert platforms.sandbox()["state"] == platforms.UNSUPPORTED
+        monkeypatch.setattr(platforms.shutil, "which", lambda n: "/nonexistent/" + n)      # a program of that name is no proof: it must work
+        platforms.bubblewrap_trial.cache_clear()
+        assert platforms.sandbox()["state"] in ((platforms.UNSUPPORTED,) if name == "windows" else (platforms.UNAVAILABLE, platforms.UNVERIFIED))
+        platforms.bubblewrap_trial.cache_clear()
     assert platforms.sandbox_refusal()
 
 
