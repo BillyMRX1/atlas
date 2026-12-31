@@ -473,13 +473,13 @@ def _cannot(cap: dict) -> None:
 def _secret_files(roots) -> list[Path]:
     """The secret files below these roots, as they are seen from inside: a name that does not say what it holds,
     so no filter may mask its use."""
-    hidden = re.compile(SECRET_FILES)
+    hidden = re.compile(SECRET_FILES, re.IGNORECASE if platforms.WINDOWS else 0)       # Windows opens a name in any letter case
     out = []
     for root in roots:
         for dirpath, _dirs, files in os.walk(root, followlinks=False):
             for name in files:
                 q = Path(dirpath) / name
-                if hidden.search(str(q)):
+                if hidden.search(q.as_posix()):             # the pattern is written with /
                     out.append(q)
     return out
 

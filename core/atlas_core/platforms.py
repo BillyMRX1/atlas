@@ -418,7 +418,7 @@ def appcontainer_trial() -> dict:
                 'if exist "%ATLAS_TRIAL_SHUT%\\out.txt" echo open-shut',
                 f'"{root}\\System32\\curl.exe" --version >nul 2>nul || echo open-curl-control',
                 f'"{root}\\System32\\curl.exe" -s -m 3 http://127.0.0.1:{port}/ >nul 2>nul',
-                "echo closed", ""]) + "\r\n")
+                "echo closed", "exit /b 0", ""]) + "\r\n")          # echo keeps the exit code of curl
         argv = [getattr(sys, "_base_executable", None) or sys.executable, "-I", cage, description, "--",
                 os.path.join(root, "System32", "cmd.exe"), "/d", "/q", "/c", script]
         try:

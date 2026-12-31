@@ -58,8 +58,9 @@ def test_roots_which_and_up(tmp_path, monkeypatch):
     # a folder named Scripts keeps its steps
     assert vsandbox._roots([{"which": "b", "up": 1}]) == [paths.canonical(scripts)]
     assert vsandbox._roots([{"which": "b", "up": 2}]) == [paths.canonical(tmp_path / "venv")]
-    # not Windows: every step is taken
-    monkeypatch.setattr(platforms, "WINDOWS", False)
+    if sys.platform == "win32":
+        return                              # the rest is about the other systems, whose calls do not exist here
+    monkeypatch.setattr(platforms, "WINDOWS", False)          # every step is taken
     assert vsandbox._roots([{"which": "a", "up": 1}]) == [paths.canonical(direct)]
     assert vsandbox._roots([{"which": "b", "up": 2}]) == [paths.canonical(tmp_path / "venv")]
     monkeypatch.setattr(vsandbox.shutil, "which", lambda name, **kw: None)
@@ -326,3 +327,9 @@ def test_real_a_pytest_run_of_a_project(box):
             "'no:cacheprovider', 'test_x.py']).returncode)")
     r = box.py(code, toolchains=[str(sys.base_prefix), str(site)], env={"PYTHONPATH": str(site)})
     assert r.returncode == 1 and "1 failed, 1 passed" in r.stdout
+
+
+def test_secret_files_in_any_letter_case_on_windows(tmp_path, monkeypatch):
+    (tmp_path / "ID_RSA").write_text("x")
+    monkeypatch.setattr(platforms, "WINDOWS", True)
+    assert vsandbox._secret_files([tmp_path]) == [tmp_path / "ID_RSA"]
