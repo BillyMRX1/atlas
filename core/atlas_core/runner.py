@@ -1138,7 +1138,7 @@ def _spawn_supervisor(paths: AtlasPaths, spec: dict, slot_fh, project_lock: list
         err.close()
     _update_job(paths, job_id, supervisor_pid=sup.pid, supervisor_start_time=owned.process_started(sup.pid))
     if platforms.WINDOWS:                     # a lock cannot be handed over: the child takes it again from the name
-        handed = {"slot_path": platforms.path_of(slot_fh), "lock_paths": [platforms.path_of(fh) for fh in project_lock]}
+        handed = {"slot_path": platforms.path_of(slot_fh.fileno()), "lock_paths": [platforms.path_of(fh.fileno()) for fh in project_lock]}
         slot_fh.close()
         for fh in project_lock:
             fh.close()

@@ -28,7 +28,8 @@ Each row is decided in one module. Others call it; a front door or an adapter ma
 | Locks | `platforms` for the system call, `fsutil` for a lock file, `coordination` for shared resources | `platforms.locked`, `fsutil.file_lock`, `coordination.acquire` | `tests/test_coordination.py` |
 | Which processes are ours, and ending them | `owned` | `owned.keep`, `owned.kill_group`, `owned.same_process` | `tests/test_owned_processes.py` |
 | Which system this is, and what it can do | `platforms` | `platforms.sandbox_refusal`, `platforms.memory` | `tests/test_platforms_25d.py` |
-| What a sandbox on Linux or Windows must keep | `fence`; how: `bubble` (Linux), `cage` (Windows) | `fence.Fence`, `bubble.command` | `tests/test_bubble.py`, `tests/test_cage.py` |
+| What a sandbox on Linux or Windows must keep | `fence`; how: `bubble` (Linux), `cage` (Windows) | `fence.Fence`, `bubble.command`, `winfence.prepare`, `cage`, `winjob` | `tests/test_bubble.py`, `tests/test_cage.py` |
+| Which sandbox tests must have run | `dev/sandbox_gate.py` | the list `dev/sandbox-tests.toml` | `tests/test_sandbox_gate.py` |
 | What a worker's copy may change in the project | `staging` | `staging.make`, `staging.apply` | `tests/test_staging.py` |
 | Installing and removing the program | `scripts/install.py`; the launchers only find a Python | | `tests/test_installer.py`, the workflow `tests` |
 | Does an installation work | `selfcheck` | `selfcheck.run` | `tests/test_setup.py` |

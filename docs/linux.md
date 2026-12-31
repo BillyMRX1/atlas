@@ -79,6 +79,8 @@ A project over 200,000 files or 4 GB is refused before anything is copied.
 
 ## 6. What has not been tried
 
-WSL counts as Linux for Atlas, and nobody has tried Atlas under WSL. Everything here was tried on Ubuntu 26.04 in an emulated x86-64 machine, not yet on an ordinary Linux computer. If you try it on a real one, please [say what you found](https://github.com/BillyMRX1/atlas/issues/new?template=8-evaluation.yml).
+WSL counts as Linux for Atlas, and nobody has tried Atlas under WSL. On GitHub's own x86-64 machine with Ubuntu, a clean virtual machine, the sandbox tests run on every push. There these passed: the files and the network of the sandbox, a worker that reads and writes, cancelling, a correction round after a failed check, a worker started by a schedule and cancelled there, and the real Pi 1.12.0 against a stand-in model server. Before that, a real local model ran with the real Pi on Ubuntu 26.04 in an emulated x86-64 machine. ARM64 was tried in a container on a developer's computer, not on a machine of its own.
+
+Not tried: an ordinary Linux desktop computer, other distributions, and WSL. If you try Atlas on one, please [say what you found](https://github.com/BillyMRX1/atlas/issues/new?template=8-evaluation.yml).
 
 More: the [security model](security-model.md) and [troubleshooting.md](troubleshooting.md).

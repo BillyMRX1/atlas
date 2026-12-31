@@ -17,4 +17,6 @@ python3 dev/check.py                             # structure and documents
 
 Simulated systems (`tests/platform_simulation.py`) show that code takes the right branch. They are no proof that Atlas works on Windows or Linux; only a run there is.
 
+Sandbox tests need the real system: a skipped sandbox test shows nothing. On GitHub `sandboxes.yml` runs them; `dev/sandbox_gate.py` reads pytest's JUnit file and fails when a required test was skipped, blocked or is missing. A new test named `test_real_*` belongs in `dev/sandbox-tests.toml`. The real Pi runs with `ATLAS_REAL_PI=1`.
+
 A harness that exists only in the tests, `tests/fixtures/synthetic_harness.py`, shows that a new one needs no change of the engine.

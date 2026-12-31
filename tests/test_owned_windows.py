@@ -262,7 +262,7 @@ def test_real_a_lock_is_found_again_by_the_path_of_its_open_file(tmp_path):
     path.parent.mkdir()
     fh = os.fdopen(platforms.open_nofollow(path, os.O_RDWR | os.O_CREAT), "a+", encoding="utf-8")       # as coordination opens it: by number
     platforms.lock(fh, blocking=False)
-    name = platforms.path_of(fh)
+    name = platforms.path_of(fh.fileno())
     assert os.path.samefile(name, path)
     fh.close()
     held = runner._take_again([name])

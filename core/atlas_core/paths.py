@@ -187,6 +187,8 @@ def opened_path(fd: int) -> Path | None:
     """The path of the file that is really open, whatever name led to it. None where the system cannot tell."""
     getpath = getattr(platforms.fcntl, "F_GETPATH", None)
     try:
+        if platforms.WINDOWS:
+            return Path(platforms.path_of(fd))
         if getpath is None:             # Linux keeps the answer in /proc
             return Path(os.readlink(f"/proc/self/fd/{fd}"))
         return Path(os.fsdecode(platforms.fcntl.fcntl(fd, getpath, bytes(1024)).split(b"\0", 1)[0]))

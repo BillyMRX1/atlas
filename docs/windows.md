@@ -2,7 +2,7 @@
 
 For Windows 10 and 11 with PowerShell. You need no administrator rights and no WSL. WSL counts as Linux: [platforms.md](platforms.md).
 
-**What you get:** agents, skills, project permissions, approvals, the MCP server for your AI tools, handoffs, code review without a model, the web page, and schedules while you keep the scheduler open. **What you do not get yet:** `atlas run` (delegated workers) and `atlas verify` (checks in a sandbox). Atlas refuses them, because it cannot confine a worker on Windows as it does on macOS. You can still load every agent into your own AI tool.
+**What you get:** agents, skills, project permissions, approvals, the MCP server for your AI tools, handoffs, code review without a model, the web page, and schedules while you keep the scheduler open. **Workers and checks:** `atlas run` with Pi and a model server on 127.0.0.1, and `atlas verify`. They are [Workers and checks](#workers-and-checks) below, and nobody has seen them on an ordinary Windows computer. Codex, Claude and Antigravity as workers stay refused. You can still load every agent into your own AI tool.
 
 ## 1. What you need
 
@@ -59,6 +59,42 @@ atlas uninstall --apply
 ```
 
 The first is only needed if you connected an AI tool. Your home stays until you delete `%USERPROFILE%\.atlas` yourself.
+
+## Workers and checks
+
+`atlas run` works with Pi, installed with npm (`npm install -g @earendil-works/pi-coding-agent`, which needs Node.js 22.19 or later), and a model server on 127.0.0.1. `atlas verify` runs the checks of your project there. Codex, Claude and Antigravity as workers stay refused.
+
+Ask what your own computer can do:
+
+```powershell
+atlas doctor --system
+```
+
+Atlas tries the sandbox once per program start, with a harmless command. Only when it can write in its own folder, and cannot read or write a closed folder, list the user folder, or reach a port of 127.0.0.1, does it say verified. Otherwise Atlas refuses workers and checks and says why. No setting changes that.
+
+### How it is held
+
+You need no administrator rights, no service and nothing extra to install: the sandbox uses Windows' own AppContainer, and a job object ends the run.
+
+The program sees one folder of its own. Atlas puts a copy of the project in it, also for a worker that only reads, and a copy of Pi and of the tools a check needs. Atlas gives rights only inside this folder, and never changes the rights of your own folders.
+
+There is no network but the one port of the model. A check has no network at all.
+
+When the run ends, is cancelled, or the Atlas process that watches it ends, Windows ends every process of it.
+
+Changes come back as on Linux: [how changes come back](linux.md#5-how-changes-come-back). Refused as well on Windows: links, and names that Windows opens as another file, such as `VENDOR~1` or `con.txt`, or a name that ends with a dot or a space. Letter case does not count for closed folders.
+
+### What is hard
+
+- The start is slower than on Linux, because of the copies: seconds to about half a minute for the first one.
+- A container may not open the device `nul`, so tools that need it fail. Atlas helps Python; it does not help other tools.
+- Pi's command tool needs a bash, and a container usually cannot start one. So a worker reads and edits files, but may not run commands.
+- A check that uses more memory than its limit shows as an error in the program, not as a stopped run.
+- A check that must listen on a port is refused.
+
+### What has been seen
+
+Only on GitHub's own Windows Server 2025 machine. Nobody has seen it work on an ordinary Windows 10 or 11 computer. If you try it, please [say what you found](https://github.com/BillyMRX1/atlas/issues/new?template=8-evaluation.yml), or take part in the [evaluation](windows-evaluation.md).
 
 ## Good to know
 

@@ -26,6 +26,18 @@ Local workers and checks use [bubblewrap](linux.md) there instead of `sandbox-ex
 
 What you install, what runs and what is refused: [linux.md](linux.md).
 
+## Windows
+
+Local workers and checks use AppContainer, which belongs to Windows itself, with a job object to end the run. You need no administrator rights, no service and nothing to install, and only Pi works there as a worker.
+
+- The program sees one folder of its own. Atlas copies the project into it, also for a worker that only reads, and copies Pi and the tools a check needs. Atlas gives rights only inside that folder and never changes the rights of the user's folders.
+- There is no network but the port of the model. A check has no network at all.
+- When the run ends, is cancelled, or the Atlas process that watches it ends, Windows ends every process of it.
+- Atlas tries the sandbox once per program start with a harmless command. Only when it can write in its own folder, and cannot read or write a closed folder, list the user folder, or reach a port of 127.0.0.1, does it say verified. Otherwise Atlas refuses workers and checks, and says why. No setting changes that.
+- Changes come back as on Linux. Refused as well on Windows: links, and names that Windows opens as another file, such as `VENDOR~1` or `con.txt`, or a name that ends with a dot or a space. Letter case does not count for closed folders.
+
+The evidence is GitHub's Windows Server 2025 machine only; nobody has seen it on an ordinary Windows 10 or 11 computer. What runs, what is refused and how to try it: [windows.md](windows.md).
+
 ## What an approval protects
 
 Some changes give more access or remove something: registering a folder, letting an agent write, adding an MCP server, loosening a limit, connecting a tool, activating a schedule. Atlas stages them, shows them, and applies them only after you confirm, usually with a short code.

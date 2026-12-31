@@ -343,3 +343,18 @@ def test_secret_files_in_any_letter_case_on_windows(tmp_path, monkeypatch):
     (tmp_path / "ID_RSA").write_text("x")
     monkeypatch.setattr(platforms, "WINDOWS", True)
     assert vsandbox._secret_files([tmp_path]) == [tmp_path / "ID_RSA"]
+
+
+def test_a_file_of_atlas_beside_the_evidence_and_what_is_read_from_it(tmp_path):
+    """On every system: a link under the name is replaced, never followed, and reading says which file was really open."""
+    ev, other = tmp_path / "ev", tmp_path / "other"
+    ev.mkdir()
+    other.write_text("mine")
+    try:
+        (ev / "out.txt").symlink_to(other)
+    except OSError:
+        (ev / "out.txt").write_text("old")               # Windows without the right to make links
+    assert vsandbox.safe_write(ev, "out.txt", "new") == ev / "out.txt"
+    assert other.read_text() == "mine" and (ev / "out.txt").read_text() == "new"
+    assert vsandbox.safe_read(ev / "out.txt", [ev]) == "new"
+    assert vsandbox.safe_read(other, [ev]) is None

@@ -42,7 +42,7 @@ Do the [five-minute tutorial](quickstart.md). It has what the automatic part can
 | `atlas gui` | a page opens on your computer only; it can do most of what the commands do |
 | `atlas install <your tool> --dry-run` | you see which files would change, and nothing changes |
 | The same with `--apply`, then a new session: *"list my Atlas agents"* | your agents are listed. `atlas uninstall <your tool> --apply` takes it back |
-| `atlas run code-reviewer --provider codex --task "hello"` | a refusal that explains itself. No setting should get around it |
+| `atlas run code-reviewer --provider codex --task "hello"` | a refusal that explains itself: Codex is not allowed as a worker on Windows, and no setting gets around it. With Pi and a model server on 127.0.0.1 a worker runs instead: [windows.md](windows.md#workers-and-checks) |
 
 ## 4. Upgrade and remove (3 minutes)
 
@@ -56,7 +56,7 @@ Run it in the folder that you downloaded. The first replaces Atlas with itself, 
 
 ## 5. The sandbox trial (10 minutes, for those who received the kit)
 
-Atlas has a sandbox for Windows that nobody has seen work on a real Windows computer. It is switched off until somebody has. The kit `atlas-verify-windows-VERSION.zip` tries it. It is not on the release page yet.
+Atlas has a sandbox for Windows that nobody has seen work on a real Windows computer. Atlas no longer keeps it switched off: it turns itself on only after a trial on your own computer closes it, and it refuses workers and checks if that trial fails ([windows.md](windows.md#workers-and-checks)). The kit `atlas-verify-windows-VERSION.zip` tries it for us. It is not on the release page yet.
 
 Unpack it, open its folder in PowerShell, and run it with Python 3.12 or later:
 

@@ -364,7 +364,7 @@ def build_profile(cap: dict, project: Path, scratch: Path, evidence: Path, token
 
 
 # A Windows container may not open the device nul, which pytest and subprocess.DEVNULL need. Python loads this at its
-# start and takes empty files of the run's own folder instead. It gives the program nothing that it could not do itself.
+# start and takes empty files of the run's own folder instead. It also lets pathlib say no where it may not look. It gives the program nothing that it could not do itself.
 NO_NUL = '''import os
 try:
     os.close(os.open("nul", os.O_RDWR))
@@ -380,6 +380,13 @@ except OSError:
             self._devnull = os.open(name, os.O_RDWR | getattr(os, "O_TEMPORARY", 0))
         return self._devnull
     subprocess.Popen._get_devnull = _get_devnull
+    # a container may not look at the folders above its own; "is there a file?" is then answered with no, as Python 3.14 does
+    for name in ("pathlib", "pathlib._abc"):
+        try:
+            module = __import__(name, fromlist=["x"])
+            module._IGNORED_WINERRORS = (*module._IGNORED_WINERRORS, 5)
+        except (ImportError, AttributeError):
+            pass
 '''
 
 
@@ -787,6 +794,15 @@ def safe_write(folder: Path, name: str, text: str) -> Path:
     that name is removed, never followed or reused; the new file must be created by this call."""
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}", name):
         raise OSError(f"invalid file name {name!r}")
+    if platforms.WINDOWS:            # the program wrote in a copy and has ended: nothing of it is here to swap a name meanwhile
+        if is_link(folder):
+            raise OSError(f"{folder} is a link")
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(folder / name)
+        fd = platforms.open_nofollow(folder / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+        with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as fh:
+            fh.write(text)
+        return folder / name
     dfd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
         try:
