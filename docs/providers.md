@@ -1,6 +1,6 @@
 # Providers
 
-A provider is a way to start a worker. You need one only for `atlas run`, `--verify` repairs and scheduled agent steps. Loading agents, sharing skills, MCP and `atlas verify` work without any.
+A provider is a way to start a worker. You need one only for `atlas run`, `--verify` repairs and scheduled agent steps. Loading agents, sharing skills and MCP work without any, and so does `atlas verify` on macOS.
 
 ## Which case is yours
 

@@ -5,7 +5,7 @@ It shows its plan and asks before it does anything. It uses uv if you have it, o
 Your Atlas home (~/.atlas) is never touched, neither by installing nor by removing.
 
   install.py --plan        only show what would happen
-  install.py               install, or replace an Atlas that this script installed before
+  install.py               install, or replace the Atlas that is installed with uv or by this script; the plan says which
   install.py --uninstall   remove the program, keep your home
 Exit code: 0 done; 1 something failed; 2 not done, and why; 3 something is missing on this computer."""
 import argparse
@@ -42,7 +42,7 @@ def answers(program: Path) -> str | None:
     try:
         r = subprocess.run([str(program), "--json", "version"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, stdin=subprocess.DEVNULL)
         said = json.loads(r.stdout)
-        return said["version"] if "interface" in said else None
+        return said["version"] if {"interface", "installed_as"} & set(said) else None        # 0.1.0a1 knew only the second
     except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
         return None
 
@@ -61,7 +61,10 @@ class Uv:
 
     def __init__(self, program: str):
         self.uv = program
-        self.bin = Path(run([program, "tool", "dir", "--bin"], quiet=True).stdout.strip() or BIN)
+        said = run([program, "tool", "dir", "--bin"], quiet=True).stdout.strip()
+        if not said:
+            raise Stop(f"{program} does not say where it puts programs; update uv, or use --method venv", 3)
+        self.bin = Path(said)
 
     @property
     def atlas(self) -> Path: return self.bin / f"atlas{EXE}"
@@ -102,8 +105,8 @@ class Venv:
         BIN.mkdir(parents=True, exist_ok=True)
         for name in ("atlas", "atlas-mcp"):
             link = BIN / name
-            if link.is_symlink() and not link.exists():
-                link.unlink()                    # a link that leads nowhere
+            if link.is_symlink() and not link.exists() and OWN in Path(os.readlink(link)).parents:
+                link.unlink()                    # one of ours that leads nowhere
             if not os.path.lexists(link):
                 link.symlink_to(self.bin / name)
             elif not (link.is_symlink() and link.resolve() == (self.bin / name).resolve()):
@@ -126,7 +129,7 @@ class Venv:
 
 def choose(wanted: str):
     uv = shutil.which("uv")
-    ways = [Uv(uv)] if uv else []
+    ways = [Uv(uv)] if uv and wanted != "venv" else []
     ways += [Venv()] if sys.version_info >= TESTED[0] or Venv().present() else []
     have = [w for w in ways if w.present()]
     if wanted != "auto":
@@ -178,8 +181,7 @@ def install(a) -> int:
         print(f"note: Atlas was not tested with Python {sys.version_info[0]}.{sys.version_info[1]}; if something fails, use 3.12 to 3.14, or uv")
     for other in on_path():
         if not (way.atlas.exists() and os.path.samefile(other, way.atlas)):
-            v = answers(other)
-            print(f"note: {other} is " + (f"another Atlas ({v}). It stays." if v else "a different program with the same name. It stays.") + " The one that comes first in PATH is started.")
+            print(f"note: {other} is another program called atlas. It stays, and it was not started. The one that comes first in PATH answers to the short name.")
     print("Your home ~/.atlas, your shell and your AI tools are not changed. Commands:")
     show(steps)
     if a.plan:
@@ -209,7 +211,7 @@ def uninstall(a) -> int:
     uv = shutil.which("uv")
     have = [w for w in ([Uv(uv)] if uv else []) + [Venv()] if w.present() and a.method in ("auto", w.name)]
     if not have:
-        raise Stop("no Atlas that this script installed was found; nothing was done")
+        raise Stop("no Atlas installed with uv or by this script was found; nothing was done")
     print("Removes the Atlas program, installed with " + " and ".join(w.name for w in have) + ". Your home ~/.atlas stays.")
     print("If AI tools are connected to it, run `atlas uninstall --dry-run`, then `atlas uninstall --apply` first: it removes Atlas's entries from them.")
     show([s for w in have for s in w.removal()] + [["delete", OWN] for w in have if w.name == "venv"])
@@ -243,6 +245,9 @@ def main() -> int:
         return e.code
     except KeyboardInterrupt:
         return 2
+    except OSError as e:
+        print(f"install: {e}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

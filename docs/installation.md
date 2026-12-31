@@ -27,9 +27,9 @@ On Windows `.\install.cmd`: [windows.md](windows.md). Without Git, take *Source 
 | `sh install.sh` | shows the plan, asks, installs. Run from a newer release, it replaces the older Atlas |
 | `sh install.sh --yes` | does not ask |
 | `sh install.sh --uninstall` | removes the program and keeps your home |
-| `--method uv`, `--method venv` | with uv; or into an environment of its own in `~/.local/share/atlas-app` (Windows: `%LOCALAPPDATA%\atlas-app`), with a link in `~/.local/bin`. Without this, uv is used if you have it |
+| `--method uv`, `--method venv` | with uv; or into an environment of its own in `~/.local/share/atlas-app` (Windows: `%LOCALAPPDATA%\atlas-app`), on macOS and Linux with links in `~/.local/bin`. Without this, uv is used if you have it |
 
-It installs for your account, in the package versions that were tested ([`scripts/constraints.txt`](../scripts/constraints.txt)). It never changes your shell, your `PATH`, your home or an AI tool, and it does not replace a program that it did not install. Packages are downloaded from PyPI.
+It installs for your account, in the package versions that were tested ([`scripts/constraints.txt`](../scripts/constraints.txt)). It never changes your shell, your `PATH`, your home or an AI tool, and it leaves other programs called `atlas` alone. If Atlas is already installed with uv, it replaces that one, and the plan says so. Packages are downloaded from PyPI.
 
 Then:
 
@@ -69,6 +69,8 @@ On a computer of the same kind and with the same Python version, collect the pac
 uv export --frozen --no-dev --no-emit-project --no-hashes -o constraints.txt
 python3.14 -m pip download -d wheels -c constraints.txt dist/atlas_core-<version>-py3-none-any.whl
 ```
+
+Write the Python version of the other computer instead of 3.14. Atlas's own wheel must be in `wheels` too.
 
 ```sh
 uv tool install atlas-core --python 3.14 --prerelease allow --no-index --find-links wheels

@@ -29,7 +29,7 @@ It tries all of this in a throwaway home: starting, help, creating a home, an ag
 
 "A worker that could not be confined is refused: `PASSED`" means that the protection works. Workers themselves are `UNSUPPORTED`.
 
-The report stays on your computer. It has no keys, and your user name, computer name and folders are replaced. Please read it before you pass it on.
+The report stays on your computer. Atlas replaces no file: a second run needs another file name. It has no keys, and your user name, computer name and folders are replaced. Please read it before you pass it on.
 
 ## 3. The part that needs you (15 minutes)
 

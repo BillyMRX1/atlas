@@ -20,6 +20,8 @@ The last two show and repair harness entries. That is needed when the program's 
 
 ## Managed releases
 
+Not on Windows: use the installer there.
+
 ```sh
 atlas runtime install <repository> --ref <tag>
 atlas runtime activate <release-id>

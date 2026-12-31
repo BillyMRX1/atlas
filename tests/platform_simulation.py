@@ -23,7 +23,7 @@ if which=="windows":
             if name in gone: raise ModuleNotFoundError(name)
     sys.meta_path.insert(0,Block())
     fake=types.ModuleType("msvcrt"); fake.get_osfhandle=lambda fd:fd; sys.modules["msvcrt"]=fake
-    for n in ("getuid","geteuid","getgid","killpg","fork","setsid","getpgid","fchmod","getloadavg","O_NOFOLLOW","O_NONBLOCK","O_CLOEXEC","O_DIRECTORY","sysconf","uname"):
+    for n in ("getuid","geteuid","getgid","killpg","fork","setsid","getpgid","fchmod","getloadavg","O_NOFOLLOW","O_CLOEXEC","O_DIRECTORY","sysconf","uname"):
         if hasattr(os,n): delattr(os,n)
     for n in ("SIGKILL","SIGHUP","SIGSTOP"): delattr(signal,n)
     shutil._winapi=types.SimpleNamespace(NeedCurrentDirectoryForExePath=lambda c: False)

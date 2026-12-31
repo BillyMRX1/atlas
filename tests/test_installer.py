@@ -93,3 +93,11 @@ def test_the_pinned_packages_are_those_of_the_lock_file():
 
 def test_windows_launcher_has_windows_line_ends():
     assert "*.cmd text eol=crlf" in (REPO / ".gitattributes").read_text()
+
+
+def test_the_first_version_is_recognised_too(inst, monkeypatch):
+    """0.1.0a1 has no `interface` in its answer; it must not be called damaged when it is replaced."""
+    said = {"0.1.0a1": '{"version": "0.1.0a1", "installed_as": "package"}', None: '{"version": "9"}'}
+    for want, text in said.items():
+        monkeypatch.setattr(inst.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout=text))
+        assert inst.answers(Path("atlas")) == want

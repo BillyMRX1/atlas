@@ -91,6 +91,15 @@ jobs:
           atlas starter add code-reviewer --yes
           if (Select-String -Quiet -SimpleMatch $env:USERPROFILE.Replace('\','\\') "$env:RUNNER_TEMP\report.json") { Write-Host 'the report names the user folder'; exit 1 }
           Get-Content "$env:RUNNER_TEMP\report.json"
+          # docs/quickstart.md, without the step that only a person can do
+          foreach ($line in 'skills import examples/skills/meeting-summary --yes',
+              'agents create notes-helper --file AGENT.md=examples/first-steps/agent/AGENT.md --file profile.yaml=examples/first-steps/agent/profile.yaml',
+              'agents apply notes-helper --yes', 'agents load notes-helper', 'agents dependencies', 'projects list', 'doctor', 'install claude --dry-run', 'install codex --dry-run') {
+            atlas ($line -split ' ') | Out-Host
+            if ($LASTEXITCODE -ne 0) { Write-Host "failed: atlas $line"; exit 1 }
+          }
+          atlas projects set first-steps --path examples/first-steps/project --access read_only --reason "trying Atlas"
+          if ($LASTEXITCODE -ne 2) { Write-Host 'access was given without a person'; exit 1 }
           .\install.cmd --yes
           if ($LASTEXITCODE -ne 0) { exit 1 }
           atlas agents load code-reviewer | Out-Null

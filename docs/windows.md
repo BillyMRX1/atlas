@@ -27,7 +27,7 @@ It shows its plan and asks. To only look, use `.\install.cmd --plan`.
 
 There is no `.ps1` file on purpose. Windows blocks PowerShell scripts by default, and you should not have to change that.
 
-**`atlas` is not found?** The installer prints what to do, and the full path that works at once. With uv, run `uv tool update-shell`. Then open a new terminal.
+**`atlas` is not found?** The installer prints what to do, and the full path that works at once. With uv, run `uv tool update-shell`. Without uv, add `%LOCALAPPDATA%\atlas-app\Scripts` to your user `Path` (Windows settings, search for *environment variables*). Then open a new terminal.
 
 ## 3. Set up
 

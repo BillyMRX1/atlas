@@ -195,7 +195,8 @@ def test_the_mcp_server_answers_over_stdio(atlas):
             p.stdin.flush()
         assert found.wait(60), got
         assert json.loads(got[-1])["result"]["tools"]
-        assert all(b"\r" not in line for line in got)
+        # one message on each line and nothing else. The MCP library ends lines with \r\n on Windows; to JSON that is a space
+        assert all(line.count(b"\r") == line.endswith(b"\r\n") and "jsonrpc" in json.loads(line) for line in got)
         p.stdin.close()
         p.wait(30)                                              # it ends with its client
     finally:
