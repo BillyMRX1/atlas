@@ -18,7 +18,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from atlas_core import coordination
+from atlas_core import coordination, platforms
 from atlas_core.workers import codex, pi
 
 FAKE = textwrap.dedent('''\
@@ -142,7 +142,7 @@ def env(atlas_env, tmp_path, monkeypatch):
         f = fb / n
         f.write_text(FAKE.format(python="/usr/bin/python3" if n == "pi" else sys.executable))
         f.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{fb}:/usr/bin:/bin:/usr/sbin:/sbin")
+    monkeypatch.setenv("PATH", os.pathsep.join([str(fb), *([os.environ["PATH"]] if os.name == "nt" else ["/usr/bin", "/bin", "/usr/sbin", "/sbin"])]))
     monkeypatch.delenv("CLAUDECODE", raising=False)
     monkeypatch.setenv("UNRELATED_TOKEN", "ATLAS_DUMMY_SECRET_parentenv")
     dirs = {k: (tmp_path / k) for k in ("proj", "ro", "nev", "elsewhere")}
@@ -196,6 +196,8 @@ def wait_status(job_id, statuses, timeout=15):
 
 
 def alive(pid):
+    if platforms.WINDOWS:
+        return platforms.alive(pid)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:

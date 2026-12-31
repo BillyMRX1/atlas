@@ -87,7 +87,7 @@ def test_good(win):
     assert argv[4] == "--"
     assert argv[5] == os.path.join(os.environ["SystemRoot"], "System32", "cmd.exe")
     assert argv[6:9] == ["/d", "/q", "/c"]
-    assert os.path.dirname(argv[9]) == os.path.join(win.folder, "work")
+    assert argv[9] == "trial.cmd"                                 # a full path is refused inside: cmd looks at every parent
     assert kw["timeout"] == 60 and kw["capture_output"] and kw["text"]
     assert kw["creationflags"] == 0x08000000
     assert kw["cwd"] == win.folder
@@ -101,7 +101,7 @@ def test_description(win):
     assert re.fullmatch(r"atlas\.run\.[0-9a-f]{32}", d["mark"])
     assert os.path.basename(d["area"]).startswith("atlas-trial-")
     assert d["area"] == os.path.dirname(os.path.realpath(win.description_path))
-    assert d["cwd"] == "work" and d["read"] == [] and d["data"] == []
+    assert d["cwd"].endswith("work") and os.path.isabs(d["cwd"]) and d["read"] == [] and d["data"] == []
     assert d["write"] == [os.path.realpath(os.path.join(d["area"], "work"))]
     assert d["model_port"] is None and d["inside_port"] is None
     assert d["memory_mb"] == 512 and d["processes"] == 16 and d["cpu_s"] == 20

@@ -171,6 +171,20 @@ def build(program_file: str, *, model, write, fs, job_dir: Path, cwd, paths: Atl
     return [*argv, *options(program_file, model=model, write=write, fs=fs, no_tools=no_tools, thinking=thinking)]
 
 
+# Node asks Windows for the real name of a path by looking at every parent folder, and a container may not see those.
+# Pi's edit and write tools stop at that error. Loaded first, this leaves a path as it is where the system forbids the
+# look. What the worker can reach is decided by the container, never by this name.
+REAL_NAMES = """'use strict';
+const fs = require('fs'), path = require('path');
+const kept = (e, p) => { if (e && (e.code === 'EPERM' || e.code === 'EACCES')) { fs.lstatSync(p); return path.resolve(String(p)); } throw e; };
+const sync = fs.realpathSync, later = fs.promises.realpath;
+fs.realpathSync = Object.assign((p, o) => { try { return sync(p, o); } catch (e) { return kept(e, p); } }, { native: (p, o) => fs.realpathSync(p, o) });
+fs.promises.realpath = async (p, o) => { try { return await later(p, o); } catch (e) { return kept(e, p); } };
+fs.realpath = Object.assign((p, o, done) => { const cb = done || o; fs.promises.realpath(p).then((r) => cb(null, r), cb); }, { native: (p, o, done) => fs.realpath(p, o, done) });
+require('module').syncBuiltinESMExports();
+"""
+
+
 def script_of(program: Path, search_path: str | None = None) -> list[Path]:
     """What npm's start file runs: for a `.cmd` shim, the node and the script its text names beside it; for any
     other file, the file itself. A shim that names no script, or no node to run it, is a refusal."""
@@ -285,6 +299,10 @@ def boxed(run: Run, agent_dir: Path, *, inside: int | None = None) -> tuple[winf
     program = Path(run.program)
     start = script_of(program, run.env.get("PATH"))
     read = [install_folder(start[1]).resolve(), start[0]] if len(start) > 1 else [program]
+    if len(start) > 1:
+        names = Path(agent_dir).resolve() / "real-names.cjs"
+        names.write_text(REAL_NAMES, encoding="utf-8")
+        start[1:1] = ["--preserve-symlinks", "--preserve-symlinks-main", "--require", names]
     keep, manifest = _fence(run, agent_dir, read, always_stage=True)
     at = config.local_endpoint(run.provider.get("endpoint"))
     if inside is None:

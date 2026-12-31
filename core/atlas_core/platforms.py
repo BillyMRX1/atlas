@@ -404,7 +404,7 @@ def appcontainer_trial() -> dict:
 
         description = os.path.join(folder, "trial.json")
         with open(description, "w", encoding="utf-8") as f:
-            json.dump({"mark": "atlas.run." + secrets.token_hex(16), "area": folder, "cwd": "work", "read": [], "write": [work],
+            json.dump({"mark": "atlas.run." + secrets.token_hex(16), "area": folder, "cwd": work, "read": [], "write": [work],
                        "data": [], "model_port": None, "inside_port": None, "memory_mb": 512, "processes": 16,
                        "parent": os.getpid(), "cpu_s": 20}, f)
         script = os.path.join(work, "trial.cmd")
@@ -420,7 +420,7 @@ def appcontainer_trial() -> dict:
                 f'"{root}\\System32\\curl.exe" -s -m 3 http://127.0.0.1:{port}/ >nul 2>nul',
                 "echo closed", "exit /b 0", ""]) + "\r\n")          # echo keeps the exit code of curl
         argv = [getattr(sys, "_base_executable", None) or sys.executable, "-I", cage, description, "--",
-                os.path.join(root, "System32", "cmd.exe"), "/d", "/q", "/c", script]
+                os.path.join(root, "System32", "cmd.exe"), "/d", "/q", "/c", "trial.cmd"]      # by name: cmd wants to look at every parent of a full path
         try:
             t = subprocess.run(argv, capture_output=True, text=True, timeout=60, cwd=folder,
                                creationflags=0x08000000,

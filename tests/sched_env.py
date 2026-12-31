@@ -79,7 +79,7 @@ def sched(env, tmp_path):  # noqa: F811
     for f in env.paths.jobs.glob("j_*.json"):
         pg = json.loads(f.read_text()).get("pgid")
         if pg and alive(pg):
-            os.killpg(pg, 9)
+            owned.signal_group(pg, owned.KILL)
     srv.shutdown()
 
 

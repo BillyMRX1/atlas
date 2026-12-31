@@ -5,6 +5,7 @@ The first part runs on every system with folders in tmp_path and the sandbox ans
 import json
 import os
 import signal
+import shutil
 import subprocess
 import sys
 import threading
@@ -68,6 +69,23 @@ def test_script_of_reads_the_tilde_spelling(tmp_path):
     (tmp_path / "pi.cmd").write_text(PI_CMD_TILDE)
     (tmp_path / "node.exe").write_bytes(b"MZ")
     assert pi.script_of(tmp_path / "pi.cmd") == [tmp_path / "node.exe", tmp_path / "node_modules/@x/pi/dist/cli.js"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+@pytest.mark.parametrize("code", ["EPERM", "EIO"])
+def test_a_name_that_windows_does_not_show_stays_as_it_is(tmp_path, code):
+    """Only the refusal of the container is passed over; a missing file and any other error stay errors."""
+    deny = ("const no = () => { throw Object.assign(new Error('no'), {code: '" + code + "'}); };"
+            "require('fs').realpathSync = no; require('fs').promises.realpath = async () => no();")
+    (tmp_path / "first.cjs").write_text(deny + pi.REAL_NAMES.replace("'use strict';", ""))
+    (tmp_path / "ask.mjs").write_text(
+        "import {realpath} from 'node:fs/promises'; import {realpathSync, realpath as old} from 'node:fs';"
+        "const out = []; for (const f of [() => realpath('.'), async () => realpathSync('.'), async () => realpathSync.native('.'),"
+        " () => new Promise((y, n) => old('.', (e, r) => e ? n(e) : y(r))), () => realpath('./nope')])"
+        " { try { out.push(await f() === process.cwd()); } catch (e) { out.push(e.code); } } console.log(JSON.stringify(out));")
+    r = subprocess.run(["node", "--preserve-symlinks", "--preserve-symlinks-main", "--require", str(tmp_path / "first.cjs"), str(tmp_path / "ask.mjs")],
+                       capture_output=True, text=True, cwd=tmp_path)
+    assert json.loads(r.stdout) == ([True] * 4 + ["ENOENT"] if code == "EPERM" else [code] * 5), r.stderr
 
 
 def test_script_of_a_plain_program_is_itself(tmp_path):
@@ -194,7 +212,6 @@ def test_child_env_keeps_only_what_the_system_allows(env, monkeypatch):
 
 @pytest.fixture
 def box(env, monkeypatch):
-    monkeypatch.setenv("PATH", os.pathsep.join([str(env.fb), os.environ.get("PATH", "")]))
     (env.fb / "pi").unlink(missing_ok=True)
     dist = env.fb / "node_modules" / "@x" / "pi" / "dist"
     dist.mkdir(parents=True)
