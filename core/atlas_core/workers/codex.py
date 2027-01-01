@@ -9,7 +9,7 @@ import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 
-from .. import owned
+from .. import owned, platforms
 from ..errors import fail
 from . import PROJECT_ONLY
 from .contract import Adapter, Launch, Run, answer, json_lines
@@ -72,12 +72,33 @@ def isolation(program: str, cwd: Path, env: Mapping[str, str]) -> tuple[str, ...
     return tuple(options)
 
 
+def _program_folder(program: str) -> Path:
+    """The folder of Codex's own program, which must stay readable: Codex starts itself again inside its sandbox, so
+    every command fails without it. Of the resolved program file the nearest parent named "@openai" if there is one,
+    else the parent folder of the file."""
+    p = Path(program).resolve()
+    return next((d for d in p.parents if d.name == "@openai"), p.parent)
+
+
 def project_only(run: Run) -> list[str]:
     """Options that let Codex's own kernel sandbox read only the project, instead of the whole disk as with `-s`. Before each run Codex
     itself shows that they work here: a command in this sandbox must be able to start, and must be explicitly denied reading or changing a file
     outside the project (or listing shared temporary folders). `:minimal`, the system folders, would also open the shared temporary folders,
     even for writing: the job gets its own instead."""
-    rules = {":minimal": "read", **dict.fromkeys(TOOL_FOLDERS, "read"), **dict.fromkeys(SHARED_TEMPORARY, "deny"), str((run.job_dir / "tmp").resolve()): "write"}
+    linux = platforms.NAME == "linux"
+    shared = ("/tmp", "/var/tmp") if linux else SHARED_TEMPORARY
+    tools = () if linux else TOOL_FOLDERS                     # ":minimal" has /usr; only /usr/local is added, when it exists
+    if linux and Path("/usr/local").exists():
+        tools = ("/usr/local",)
+    rules = {":minimal": "read", **dict.fromkeys(tools, "read"), **dict.fromkeys(shared, "deny"), str((run.job_dir / "tmp").resolve()): "write"}
+    if linux:
+        folder = _program_folder(run.program)
+        home = platforms.user_home().resolve()
+        own = Path(run.env.get("CODEX_HOME") or home / ".codex").resolve()          # with its login
+        if any(folder == private or folder in private.parents for private in (home, own)):
+            fail(f"Codex needs its own program folder {folder} readable to start itself again inside its sandbox, but it holds your home "
+                 "folder or Codex's login, so a worker could read them", "isolation_unavailable")
+        rules[str(folder)] = "read"
     if run.context_dir is not None:
         rules[str(Path(run.context_dir).resolve())] = "read"
     more = "".join(f",{json.dumps(d)}={json.dumps(access)}" for d, access in rules.items())
@@ -87,20 +108,34 @@ def project_only(run: Run) -> list[str]:
     canary = run.job_dir / "outside.txt"
     canary.write_text(canary_text, encoding="utf-8", newline="\n")
 
+    shown = run.job_dir / "tmp" / "shown.txt"          # Linux says "no such file" for a hidden file and for a missing `cat`: first it must read one
+    shown.write_text("shown\n", encoding="utf-8", newline="\n")
+
     def probe(*command: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run([run.program, "sandbox", *options, "--", *command], cwd=str(run.cwd), env=dict(run.env), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=ANSWER_SECONDS, encoding="utf-8")
 
-    def denied(*command: str) -> bool:
+    read_more = re.compile(r"no such file or directory", re.I) if linux else None
+    write_more = re.compile(r"read-only file system", re.I) if linux else None
+
+    def refused(*command: str, another: "re.Pattern[str] | None" = None) -> bool:
+        """The command failed, the canary's text was not shown, and the error is one this sandbox gives when it refuses.
+        On Linux reading outside says "No such file or directory" (the file is not shown at all) and changing it says
+        "Read-only file system"; listing a shared temporary folder counts only as a permission refusal, on both systems."""
         r = probe(*command)
-        return r.returncode != 0 and canary_text.strip() not in (r.stdout + r.stderr) and bool(_DENIED.search(r.stderr))
+        return (r.returncode != 0 and canary_text.strip() not in (r.stdout + r.stderr)
+                and bool(_DENIED.search(r.stderr) or (another is not None and another.search(r.stderr))))
 
     try:
         held = (probe("/usr/bin/true").returncode == 0
-                and denied("/bin/cat", str(canary))
-                and denied("/usr/bin/touch", str(canary))
-                and all(denied("/bin/ls", d) for d in SHARED_TEMPORARY))
+                and (not linux or probe("/bin/cat", str(shown.resolve())).stdout == "shown\n")
+                and refused("/bin/cat", str(canary), another=read_more)
+                and refused("/usr/bin/touch", str(canary), another=write_more)
+                and canary.read_text(encoding="utf-8") == canary_text          # changing it failed: the file itself keeps its content
+                and all(refused("/bin/ls", d) for d in shared))
     except (OSError, subprocess.SubprocessError):
         held = False
+    finally:
+        shown.unlink(missing_ok=True)
     if not held:
         fail("Codex could not show that its sandbox keeps a worker inside the project (`read_project_only`, `write_project_only`)", "isolation_unavailable")
     return options
@@ -117,7 +152,7 @@ class Codex(Adapter):
 
     def launch(self, run: Run) -> Launch:
         sandbox, env = ["-s", "workspace-write" if run.write else "read-only"], {}
-        if PROJECT_ONLY & run.demands:
+        if PROJECT_ONLY & run.demands or platforms.NAME == "linux":       # on Linux `-s` was not tried: the proof runs for every run
             sandbox, env = project_only(run), {"TMPDIR": str((run.job_dir / "tmp").resolve())}
         argv = [run.program, "exec", "--json", "--color", "never", *sandbox, "-C", str(run.cwd), "--skip-git-repo-check", "--ephemeral", *run.prepared]
         if "no_network" in run.demands:          # its sandbox closes the network to commands, but the web search runs at the provider

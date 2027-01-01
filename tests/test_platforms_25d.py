@@ -80,9 +80,14 @@ def test_no_setting_starts_a_worker_where_there_is_no_sandbox(atlas_env, no_sand
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("a process was started"))
     with pytest.raises(vsandbox.SandboxUnavailable, match="no sandbox for windows"):
         vsandbox._run(["true"], cap={}, project_root=str(atlas_env.root), evidence_dir=atlas_env.root)
-    with pytest.raises(api.AtlasError) as e:
-        api.qa("any")
-    assert e.value.code == "isolation_unavailable"
+    # atlas qa: an app in an emulator is only spoken to through adb; a program of the project would run on this computer
+    program = atlas_env.root / "game"
+    program.write_text("x")
+    (atlas_env.config / "qa_scenarios.yaml").write_text(json.dumps({
+        "schema_version": 1, "builds": {"game": {"executable": str(program)}}, "scenarios": {"play": {"build": "game", "steps": [{"op": "sleep"}]}}}))
+    with pytest.raises(Exception) as e:
+        api.qa("play")
+    assert e.value.code == "approval_required" and "desktop QA is blocked" in str(e.value)
 
 
 @pytest.mark.parametrize("name", ["sandbox-exec missing", "linux", "windows"])

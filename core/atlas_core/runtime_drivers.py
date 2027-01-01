@@ -5,6 +5,7 @@ preflight, lifecycle, UI action, log/dumpsys, screenshot integrity, and cleanup.
 """
 from __future__ import annotations
 
+import os
 import re
 import shlex
 import shutil
@@ -15,6 +16,7 @@ import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
+from . import platforms
 from .platforms import is_link
 
 PNG_SIG = b"\x89PNG\r\n\x1a\n"
@@ -113,7 +115,33 @@ def _host_free_ram_gb() -> float | None:
             return round((int(free_m.group(1)) + (int(inact_m.group(1)) if inact_m else 0)) * ps / (1024**3), 2)
     except Exception:
         pass
+    if (free := platforms.memory().get("available")) is not None:
+        return round(free / (1024**3), 2)
     return None
+
+
+def _android_sdk_default() -> Path:
+    """The usual place of the Android SDK on this system."""
+    if platforms.WINDOWS:
+        local = os.environ.get("LOCALAPPDATA")
+        return Path(local) / "Android" / "Sdk" if local else Path.home() / "AppData" / "Local" / "Android" / "Sdk"
+    if platforms.NAME == "linux":
+        return Path.home() / "Android" / "Sdk"
+    return Path.home() / "Library" / "Android" / "sdk"
+
+
+def _find_android_tool(name: str, subdir: str) -> str:
+    """Where adb or the emulator is: on the PATH, then in the SDK folder that ANDROID_HOME or ANDROID_SDK_ROOT names,
+    then the usual place of this system."""
+    exe = f"{name}.exe" if platforms.WINDOWS else name
+    if found := shutil.which(exe):
+        return found
+    for var in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        if root := os.environ.get(var):
+            cand = Path(root) / subdir / exe
+            if cand.is_file():
+                return str(cand)
+    return str(_android_sdk_default() / subdir / exe)
 
 
 @dataclass
@@ -165,8 +193,8 @@ class AndroidAdbDriver:
         self.run = run
         self.popen = popen
         self.sleep = sleep
-        self._adb = shutil.which("adb") or str(Path.home() / "Library/Android/sdk/platform-tools/adb")
-        self._emulator = shutil.which("emulator") or str(Path.home() / "Library/Android/sdk/emulator/emulator")
+        self._adb = _find_android_tool("adb", "platform-tools")
+        self._emulator = _find_android_tool("emulator", "emulator")
         self._owned_avd_proc: Any = None
         self._owned_serial: str | None = None
         self._target_package: str | None = target_package
@@ -247,12 +275,11 @@ class AndroidAdbDriver:
             if chosen_port is None:
                 return {"status": "blocked", "reason": "no free Android emulator console port (5554-5584)"}
             expected_serial = f"emulator-{chosen_port}"
-            self._owned_avd_proc = self.popen(
-                [self._emulator, "-avd", self.avd_name, "-port", str(chosen_port),
-                 "-no-snapshot-save", "-gpu", "swiftshader_indirect"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+            args = [self._emulator, "-avd", self.avd_name, "-port", str(chosen_port),
+                    "-no-snapshot-save", "-gpu", "swiftshader_indirect"]
+            if platforms.NAME == "linux" and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+                args.append("-no-window")   # a headless Linux session has no window server for the emulator
+            self._owned_avd_proc = self.popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             owned: str | None = None
             for _ in range(90):
                 if self._owned_avd_proc.poll() is not None:

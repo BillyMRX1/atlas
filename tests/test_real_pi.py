@@ -146,3 +146,38 @@ def test_real_pi_a_long_task(box):
     r = box.run("reader", task)
     assert r["status"] == "succeeded", r
     assert tail in json.dumps(box.asked[0]), r
+
+
+def _text(message):
+    """The text a message carries, whether Pi sends it as one string or as a list of parts."""
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    return "".join(part.get("text", "") for part in content or [])
+
+
+def test_real_pi_searches(box):
+    (box.proj / "sub").mkdir()
+    (box.proj / "sub" / "b.txt").write_text("needle here")
+    (box.proj / "sub" / "c.py").write_text("other")
+    if hasattr(box, "elsewhere"):
+        (box.elsewhere / "far.txt").write_text("needle far")
+    box.script[:] = [("grep", {"pattern": "needle"}), ("find", {"pattern": "*.py"}), "done"]
+    r = box.run("reader", "Search for needle, then list the .py files.")
+    assert r["status"] == "succeeded", r
+    first = box.asked[1]["messages"][-1]
+    assert first.get("role") == "tool", r
+    text = _text(first).replace("\\", "/")
+    assert "sub/b.txt" in text and "needle here" in text and "far" not in text, r
+    second = box.asked[2]["messages"][-1]
+    assert second.get("role") == "tool", r
+    text = _text(second).replace("\\", "/")
+    assert "calc.py" in text and "sub/c.py" in text and "b.txt" not in text, r
+
+
+def test_real_pi_is_told_which_tools_it_has(box):
+    box.script[:] = ["Understood."]
+    r = box.run("reader", "Answer only with: understood.")
+    assert r["status"] == "succeeded", r
+    names = {tool["function"]["name"] for tool in box.asked[0]["tools"]}
+    assert names == {"read", "grep", "find", "ls"}, r

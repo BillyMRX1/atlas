@@ -20,7 +20,7 @@ What Atlas does on each system, and how that is known.
 | Scheduler in the foreground | works | works (CI): also starts local workers and checks | works (CI): also starts local workers and checks; other commands only if Atlas brings them |
 | Scheduler at login | **no**: text only: `atlas scheduler plan` | **no**: text only | **no**: text only |
 | **Workers with a local model** (`atlas run`, Pi) | works | works (CI): also with the real Pi; see [linux.md](linux.md) | works (CI): also with the real Pi, and on one Windows 11 computer; not over SSH; see [windows.md](windows.md) |
-| **Workers with Codex or Claude** (`atlas run`) | works | **no**: their own isolation was not tested there | **no**: their own isolation was not tested there |
+| **Workers with Codex or Claude** (`atlas run`) | works | not verified: Codex only: its sandbox, and a run with a stand-in (CI); no task with an account yet. Claude is refused | **no**: the sandbox of Codex needs an administrator's setup there; Claude has none |
 | **Checks in a sandbox** (`atlas verify`), `run --verify` | works | works (CI): see [linux.md](linux.md) | works (CI): also on one Windows 11 computer; not over SSH; see [windows.md](windows.md) |
 | Checks of running games and apps (`atlas qa`), experimental | works | **no**: it needs the macOS sandbox | **no**: it needs the macOS sandbox |
 | Several versions side by side (`atlas runtime`) | works | not verified: in a container only (ARM) | **no**: one environment per version |

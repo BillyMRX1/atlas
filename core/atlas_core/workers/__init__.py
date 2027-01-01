@@ -46,8 +46,10 @@ HARNESSES: dict[str, Harness] = {
         keeps={"read_project_only": "harness", "write_project_only": "harness", "no_shell": "harness", "no_network": "harness", "no_mcp": "harness"}),
     "codex": Harness(
         binary="codex", isolation="native_sandbox", callers={"codex": "codex"}, env_keep=("CODEX_HOME",), project_only_on_demand=True,
+        systems=("macos", "linux"),
         keeps={"read_project_only": "kernel", "write_project_only": "kernel", "no_shell": "none", "no_network": "kernel", "no_mcp": "harness"},
-        # Without the demand every file can be read, the shared temporary folder can be written, the provider's own web search is offered.
+        # On macOS without the demand every file can be read, the shared temporary folder can be written, the provider's own
+        # web search is offered; on Linux the project-only options are used for every run.
         without_demand={"read_project_only": "none", "write_project_only": "partly", "no_network": "partly"}),
     "antigravity": Harness(
         binary="agy", isolation="native_permissions", callers={"antigravity": "antigravity", "agy": "antigravity"}),

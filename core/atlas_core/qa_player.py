@@ -23,6 +23,7 @@ from typing import Any, Callable
 
 import yaml
 
+from . import platforms
 from .fsutil import atomic_write, parse_yaml
 
 KEY_CODES = {"f9": 101}  # allowlisted function keys (macOS virtual key codes)
@@ -362,7 +363,11 @@ def run_scenario(state_dir: Path, config_dir: Path, scenario_id: str,
         raise QAError(f"scenario '{scenario_id}' names unregistered build '{bid}'", "scope")
     sc = {**sc, "build": bid}
     platform = sc.get("platform") or build.get("platform")
-    if platform in ("android", "ios"):
+    if platform == "android":  # the app runs in an emulator or phone; Atlas only talks to it through adb
+        return run_mobile_scenario(state_dir, sc, build, scenario_id, bid, driver_factory=driver_factory)
+    if platform == "ios":      # the app runs in the iOS Simulator, which only macOS has
+        if platforms.NAME != "macos":
+            raise QAError("an iOS scenario needs macOS with Xcode", "unsupported_system")
         return run_mobile_scenario(state_dir, sc, build, scenario_id, bid, driver_factory=driver_factory)
     if scenario_file is not None:
         reg_builds = (load_config(config_dir).get("builds") or {}) if (config_dir / "qa_scenarios.yaml").is_file() else {}

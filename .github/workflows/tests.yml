@@ -67,6 +67,12 @@ jobs:
         run: |
           uv sync --frozen --python ${{ matrix.python }}
           uv run --frozen --no-sync python -m pytest -rs tests/portable tests/test_setup.py tests/test_release.py tests/test_release_real.py tests/test_evidence.py tests/test_qa_systems.py tests/test_try_autostart.py tests/test_kit_desktop.py
+      - name: The shared plan of a project, and the gateway with its code mode
+        run: |      # left out by name: four tests that start a worker through a stand-in for a tool that is a worker on macOS only
+          t=tests/test_continuity.py
+          uv run --frozen --no-sync python -m pytest -rs tests/test_continuity*.py tests/test_handoff.py tests/test_gateway.py \
+            --deselect $t::test_dispatched_run_never_self_claims_received --deselect $t::test_scenario_j_atlas_runs_without_continuity_module \
+            --deselect $t::test_scenario_b_and_c_interrupted_planner_and_finished_worker --deselect $t::test_duplicate_client_ref_prevented_independently_of_lease
       - name: The package, installed, damaged, removed (manual/verify.py)
         run: |
           uv run --frozen --no-sync python manual/make_kits.py "$RUNNER_TEMP/kits" --online

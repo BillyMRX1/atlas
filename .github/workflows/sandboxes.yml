@@ -84,6 +84,15 @@ jobs:
       - run: pipx install uv
       - run: uv sync --frozen --python 3.12
       - run: npm install -g --ignore-scripts @earendil-works/pi-coding-agent@1.12.0
+      - name: the search programs that Pi uses
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          mkdir -p "$RUNNER_TEMP/search" && cd "$RUNNER_TEMP/search"
+          gh release download 16.0.0 -R BurntSushi/ripgrep -p 'ripgrep-*-x86_64-pc-windows-msvc.zip'
+          gh release download v10.5.2 -R sharkdp/fd -p 'fd-*-x86_64-pc-windows-msvc.zip'
+          for z in *.zip; do 7z e -y "$z" rg.exe fd.exe -r > /dev/null; done
+          ls -l rg.exe fd.exe
+          cygpath -w "$PWD" >> "$GITHUB_PATH"
       - name: a server for this machine only, with a key that lives as long as the job
         shell: pwsh
         run: |

@@ -118,8 +118,8 @@ harness = "codex"
 commands = []
 tools = []
 macos = {class = "native", by = ["tests/test_worker_adapters.py"]}
-linux = {class = "unsupported", why = "their own isolation was not tested there"}
-windows = {class = "unsupported", why = "their own isolation was not tested there"}
+linux = {class = "unverified", why = "Codex only: its sandbox, and a run with a stand-in (CI); no task with an account yet. Claude is refused"}
+windows = {class = "unsupported", why = "the sandbox of Codex needs an administrator's setup there; Claude has none"}
 
 [[capability]]
 id = "checks"

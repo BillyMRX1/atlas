@@ -55,10 +55,10 @@ def test_a_new_command_needs_an_entry(repo):
 
 def test_the_code_and_the_list_agree_about_harnesses(repo):
     """A harness that may start on a system must not be called unsupported there, and the other way round."""
-    old = re.search(r'id = "cloud-workers".*?^(linux = .*?)$', (repo / "dev/capabilities.toml").read_text(encoding="utf-8"), re.M | re.S)[1]
-    found = parity(repo, old, 'linux = {class = "ci", by = ["tests/test_worker_adapters.py"]}')
-    assert any("cloud-workers claims ci on linux, but codex is not started there" in x for x in found), found
-    parity(repo, 'linux = {class = "ci", by = ["tests/test_worker_adapters.py"]}', old)
+    old = re.search(r'id = "cloud-workers".*?^(windows = .*?)$', (repo / "dev/capabilities.toml").read_text(encoding="utf-8"), re.M | re.S)[1]
+    found = parity(repo, old, 'windows = {class = "ci", by = ["tests/test_worker_adapters.py"]}')
+    assert any("cloud-workers claims ci on windows, but codex is not started there" in x for x in found), found
+    parity(repo, 'windows = {class = "ci", by = ["tests/test_worker_adapters.py"]}', old)
     f = repo / "core/atlas_core/workers/__init__.py"
     s = f.read_text(encoding="utf-8")
     assert 'systems=("macos", "linux", "windows")' in s
@@ -78,7 +78,8 @@ def test_the_page_says_the_same(repo):
     row = next(ln for ln in table.splitlines() if ln.startswith("| Web page"))
     assert row == "| Web page (`atlas gui`) | works | works (CI): starts and answers; not seen in a browser | works (CI): starts and answers; not seen in a browser |"
     row = next(ln for ln in table.splitlines() if "Workers with Codex" in ln)
-    assert row.endswith("| works | **no**: their own isolation was not tested there | **no**: their own isolation was not tested there |")
+    assert row.split(" | ")[1:3] == ["works", "not verified: Codex only: its sandbox, and a run with a stand-in (CI); no task with an account yet. Claude is refused"]
+    assert row.split(" | ")[3].startswith("**no**: ")
     row = next(ln for ln in table.splitlines() if ln.startswith("| Several versions"))
     assert row.split(" | ")[2] == "not verified: in a container only (ARM)"
 

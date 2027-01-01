@@ -11,6 +11,8 @@ required = [
     "tests/test_bubble.py::test_real_no_network_no_processes_no_rights",
     "tests/test_bubble.py::test_real_no_trace_of_closed_files_in_the_copy",
     "tests/test_bubble.py::test_real_the_model_port_and_no_other",
+    "tests/test_codex_linux.py::test_a_whole_run_through_atlas",
+    "tests/test_codex_linux.py::test_the_real_codex_keeps_the_worker_inside_the_project",
     "tests/test_linux_check_keys.py::test_declared_ports_work_inside",
     "tests/test_linux_check_keys.py::test_folders_that_were_not_used_go_again",
     "tests/test_linux_checks.py::test_a_planted_link_is_refused",
@@ -64,7 +66,9 @@ required = [
     "tests/test_real_pi.py::test_real_pi_cannot_leave_the_project",
     "tests/test_real_pi.py::test_real_pi_edits",
     "tests/test_real_pi.py::test_real_pi_is_cancelled",
+    "tests/test_real_pi.py::test_real_pi_is_told_which_tools_it_has",
     "tests/test_real_pi.py::test_real_pi_reads",
+    "tests/test_real_pi.py::test_real_pi_searches",
     "tests/test_sandbox_review.py::test_real_the_relay_still_works_and_its_folder_is_closed",
     "tests/test_sandbox_review_engine.py::test_a_number_that_went_to_a_stranger_is_not_ended",
 ]
@@ -84,6 +88,7 @@ required = [
     "tests/test_cage.py::test_real_the_model_port_and_no_other",
     "tests/test_cage.py::test_real_the_profile_of_a_killed_run_goes_with_the_next_one",
     "tests/test_cage.py::test_real_the_run_ends_with_its_watcher",
+    "tests/test_cage_desktop.py::test_a_program_that_needs_a_desktop_starts_in_a_session_without_one",
     "tests/test_owned_windows.py::test_real_a_lock_is_found_again_by_the_path_of_its_open_file",
     "tests/test_owned_windows.py::test_real_end_process",
     "tests/test_owned_windows.py::test_real_started_of_an_ended_process",
@@ -96,7 +101,9 @@ required = [
     "tests/test_real_pi.py::test_real_pi_cannot_leave_the_project",
     "tests/test_real_pi.py::test_real_pi_edits",
     "tests/test_real_pi.py::test_real_pi_is_cancelled",
+    "tests/test_real_pi.py::test_real_pi_is_told_which_tools_it_has",
     "tests/test_real_pi.py::test_real_pi_reads",
+    "tests/test_real_pi.py::test_real_pi_searches",
     "tests/test_windows_checks.py::test_real_a_pytest_run_of_a_project",
     "tests/test_windows_checks.py::test_real_closed_folders",
     "tests/test_windows_checks.py::test_real_control",
@@ -133,3 +140,5 @@ required = [
 "tests/test_staging.py::test_the_right_to_run_a_file_is_kept_and_other_bits_are_not" = "modes and links of Unix"
 "tests/test_staging.py::test_a_folder_may_take_the_place_of_a_link" = "modes and links of Unix"
 "tests/test_windows_worker.py::test_the_result_is_stored_before_the_copies_are_deleted" = "its stand-in for Pi is a shell script"
+"tests/test_pi_search.py::test_offer_search_copies_an_executable_and_names_the_tools" = "modes of Unix"
+"tests/test_pi_search.py::test_a_failed_copy_leaves_no_half_behind" = "modes of Unix"

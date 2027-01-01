@@ -1153,8 +1153,6 @@ def verified_runs(limit: int = 20) -> list[dict]:
 def qa(scenario_id: str) -> dict:
     """Run one registered standalone-player QA scenario (host-side, real OS input)."""
     from . import qa_player
-    if reason := platforms.sandbox_refusal():
-        raise AtlasError(reason, "isolation_unavailable")
     return qa_player.run_scenario(P().state, P().config, scenario_id)
 
 

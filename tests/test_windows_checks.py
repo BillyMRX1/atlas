@@ -349,22 +349,25 @@ def test_real_a_pytest_run_of_a_project(box):
 
 @WIN
 def test_real_node_in_a_check_answers_at_once(box):
-    """Node asks for its pipes by a name that a container may not use, and asked again for ever. A program without pipes does start."""
+    """Node asks for its pipes by a name that a container may not use, and asked again for ever. Atlas gives it files instead; only a
+    channel between two programs is refused, and at once."""
     node = shutil.which("node")
     if node is None:
         pytest.skip("needs node")
     (box.project / "t.cjs").write_text(
         "const cp = require('child_process'), cmd = process.env.ComSpec; const out = [];"
-        "out.push(cp.spawnSync(cmd, ['/d', '/c', 'echo hi']).error.code);"
-        "try { cp.execFileSync(cmd, ['/d', '/c', 'echo hi']); } catch (e) { out.push(e.code); }"
-        "try { cp.spawn(cmd, ['/d', '/c', 'echo hi']); } catch (e) { out.push(e.code); }"
+        "out.push(String(cp.spawnSync(cmd, ['/d', '/c', 'echo one']).stdout).trim());"
+        "out.push(String(cp.execFileSync(cmd, ['/d', '/c', 'echo two'])).trim());"
+        "try { cp.fork('t.cjs'); out.push('open'); } catch (e) { out.push(e.code); }"
         "out.push(cp.spawnSync(cmd, ['/d', '/c', 'exit 3'], {stdio: 'inherit'}).status);"
-        "out.push(require('fs').realpathSync('t.cjs').endsWith('t.cjs')); console.log(JSON.stringify(out));")
+        "out.push(require('fs').realpathSync('t.cjs').endsWith('t.cjs'));"
+        "const c = cp.spawn(cmd, ['/d', '/c', 'echo three']); let said = ''; c.stdout.on('data', d => said += d);"
+        "c.on('close', code => { out.push(said.trim(), code); console.log(JSON.stringify(out)); });")
     cap = vsandbox.capability(CAPS, "python")
     cap["executables"] = [*cap["executables"], "node"]
     cap["toolchains"] = [str(Path(node).resolve().parent)]
     r = vsandbox.run(["node", "--preserve-symlinks", "--preserve-symlinks-main", "t.cjs"], cap=cap, project_root=str(box.project), evidence_dir=box.ev, timeout=60)
-    assert r.returncode == 0 and json.loads(r.stdout.strip().splitlines()[-1]) == ["EACCES", "EACCES", "EACCES", 3, True], r.stdout + r.stderr
+    assert r.returncode == 0 and json.loads(r.stdout.strip().splitlines()[-1]) == ["one", "two", "EACCES", 3, True, "three", 0], r.stdout + r.stderr
 
 
 def test_secret_files_in_any_letter_case_on_windows(tmp_path, monkeypatch):
