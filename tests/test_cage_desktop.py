@@ -46,14 +46,14 @@ def test_the_flags_of_the_station_stay():
 
 class Session:
     """A session with a station (7) and a desktop (8); what is written goes into `put`."""
-    def __init__(self, monkeypatch, visible=0, wait=0x80, broken=None):
+    def __init__(self, monkeypatch, visible=0, wait=0x80, broken=None, answers=1):
         from types import SimpleNamespace
         self.now, self.put = {7: "D:(A;;GA;;;BA)", 8: "D:(A;;GR;;;BA)"}, []
         say = self.put.append
 
         def flags(station, which, at, size, got):
             at._obj.dwFlags = visible
-            return 1
+            return answers
 
         def write(u, api, k, handle, sddl):
             if handle == broken and SID in sddl:
@@ -95,7 +95,7 @@ def test_at_the_desktop_of_a_person_nothing_is_changed(monkeypatch):
 
 
 def test_where_the_rights_cannot_be_given_the_run_is_refused_and_nothing_stays(monkeypatch):
-    for how in ({"broken": 8}, {"wait": 0x102}):
+    for how in ({"broken": 8}, {"wait": 0x102}, {"answers": 0}):
         s = Session(monkeypatch, **how)
         before = dict(s.now)
         with pytest.raises(cage.Refused), cage.desktop(SID):
@@ -162,4 +162,6 @@ def test_the_rights_are_given_and_taken_back_in_this_very_session():
     with cage.desktop(one):
         assert [one in x for x in now()] == [bool(cage._places(u, api.kernel32))] * 2          # at the desktop of a person: no change
     after = now()
+    if os.environ.get("SSH_CONNECTION"):
+        assert cage._places(u, api.kernel32)                            # no person sees a session over SSH
     assert all(one not in x for x in after) and [x.count("(") for x in after] == [x.count("(") for x in before]

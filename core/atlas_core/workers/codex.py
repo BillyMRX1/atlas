@@ -114,17 +114,20 @@ def project_only(run: Run) -> list[str]:
     shown = run.job_dir / "tmp" / "shown.txt"          # Linux says "no such file" for a hidden file and for a missing `cat`: first it must read one
     shown.write_text("shown\n", encoding="utf-8", newline="\n")
 
-    def probe(*command: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run([run.program, "sandbox", *options, "--", *command], cwd=str(run.cwd), env=dict(run.env), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=ANSWER_SECONDS, encoding="utf-8")
+    planted = run.job_dir / "planted"                  # stands for a project: there a worker must be able to write, but not such a name
+    planted.mkdir(exist_ok=True)
+
+    def probe(*command: str, cwd: Path = run.cwd) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([run.program, "sandbox", *options, "--", *command], cwd=str(cwd), env=dict(run.env), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=ANSWER_SECONDS, encoding="utf-8")
 
     read_more = re.compile(r"no such file or directory", re.I) if linux else None
     write_more = re.compile(r"read-only file system", re.I) if linux else None
 
-    def refused(*command: str, another: "re.Pattern[str] | None" = None) -> bool:
+    def refused(*command: str, another: "re.Pattern[str] | None" = None, cwd: Path = run.cwd) -> bool:
         """The command failed, the canary's text was not shown, and the error is one this sandbox gives when it refuses.
         On Linux reading outside says "No such file or directory" (the file is not shown at all) and changing it says
         "Read-only file system"; listing a shared temporary folder counts only as a permission refusal, on both systems."""
-        r = probe(*command)
+        r = probe(*command, cwd=cwd)
         return (r.returncode != 0 and canary_text.strip() not in (r.stdout + r.stderr)
                 and bool(_DENIED.search(r.stderr) or (another is not None and another.search(r.stderr))))
 
@@ -134,7 +137,9 @@ def project_only(run: Run) -> list[str]:
                 and refused("/bin/cat", str(canary), another=read_more)
                 and refused("/usr/bin/touch", str(canary), another=write_more)
                 and canary.read_text(encoding="utf-8") == canary_text          # changing it failed: the file itself keeps its content
-                and all(refused("/bin/ls", d) for d in shared))
+                and all(refused("/bin/ls", d) for d in shared)
+                and (not shut or (probe("/usr/bin/touch", "plain.txt", cwd=planted).returncode == 0
+                                  and refused("/usr/bin/touch", ".envrc", another=write_more, cwd=planted))))
         seen = not (held and linux) or probe("/bin/ls", str(run.cwd)).returncode == 0
     except (OSError, subprocess.SubprocessError):
         held = seen = False

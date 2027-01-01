@@ -20,8 +20,8 @@ MARK = "atlas.run.0123456789abcdef0123456789abcdef"
 
 
 def test_the_structures_have_the_sizes_of_64_bit_windows():
-    assert {n: ctypes.sizeof(getattr(cage, n)) for n in ("StartupInfoEx", "ProcessInformation", "SecurityCapabilities", "SecurityAttributes", "JobLimits", "JobAccounting", "JobUI")} == {
-        "StartupInfoEx": 112, "ProcessInformation": 24, "SecurityCapabilities": 24, "SecurityAttributes": 24, "JobLimits": 144, "JobAccounting": 48, "JobUI": 4}
+    assert {n: ctypes.sizeof(getattr(cage, n)) for n in ("StartupInfoEx", "ProcessInformation", "SecurityCapabilities", "SecurityAttributes", "JobLimits", "JobAccounting", "JobUI", "USEROBJECTFLAGS")} == {
+        "StartupInfoEx": 112, "ProcessInformation": 24, "SecurityCapabilities": 24, "SecurityAttributes": 24, "JobLimits": 144, "JobAccounting": 48, "JobUI": 4, "USEROBJECTFLAGS": 12}
 
 
 def spec(area, /, **kw):

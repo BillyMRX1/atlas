@@ -43,6 +43,7 @@ if [ "$1" = sandbox ]; then
   esac
   case "$mode/$tool" in
     strange/*) echo "weird malfunction" >&2; exit 1 ;;
+    plantable//usr/bin/touch) case "$target" in .envrc) exit 0 ;; esac ;;
     leaky//bin/cat) cat "$target"; exit 0 ;;
     changed//usr/bin/touch) : > "$target" ;;
     listable//bin/ls) exit 0 ;;
@@ -50,6 +51,7 @@ if [ "$1" = sandbox ]; then
   case "$tool" in
     /bin/cat) echo "cat: $target: No such file or directory" >&2; exit 1 ;;
     /usr/bin/touch)
+      if [ "$target" = plain.txt ]; then exit 0; fi
       if [ "$mode" = touch-noent ]; then
         echo "touch: cannot touch $target: No such file or directory" >&2
       else
@@ -166,6 +168,14 @@ def test_a_program_folder_that_holds_the_login_is_refused(env, monkeypatch, tmp_
     with pytest.raises(AtlasError) as e:
         codex.project_only(run)
     assert e.value.code == "isolation_unavailable" and "login" in str(e.value)
+
+
+def test_codex_must_show_that_it_closes_such_a_name(env, fake):
+    (env.fb / "mode").write_text("plantable")
+    with pytest.raises(AtlasError) as e:
+        codex.project_only(fake(write=True))
+    assert e.value.code == "isolation_unavailable"
+    codex.project_only(fake())                                              # a reader writes nowhere: nothing to show
 
 
 def test_a_project_that_codex_cannot_see_is_named(env, fake):

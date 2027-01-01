@@ -44,7 +44,7 @@ class SecurityAttributes(ctypes.Structure):
 
 class USEROBJECTFLAGS(ctypes.Structure):
     """USEROBJECTFLAGS: the flags of a window station or desktop. WSF_VISIBLE (1) marks the station of a real desktop session of a person."""
-    _fields_ = [("dwFlags", c_uint32), ("fInherit", c_int)]
+    _fields_ = [("fInherit", c_int), ("fReserved", c_int), ("dwFlags", c_uint32)]
 
 
 class JobLimits(ctypes.Structure):
@@ -344,7 +344,8 @@ def container(name):
         api.advapi32.FreeSid(sid)
 
 
-# What a container gets in a session that no person sees: start there, make windows, list them. No clipboard (0x4), no screen (0x200), no hooks (0x8 of a desktop).
+# What a container gets in a session that no person sees: start there, make windows, list them. No clipboard (0x4), no screen (0x200), no hooks (0x8 of a desktop);
+# windows of other programs, the clipboard and the atoms are closed by the job of the run as well (JobUI).
 _STATION, _DESKTOP = "0x20123", "0x200c3"
 
 
@@ -393,7 +394,9 @@ def _places(u, k):
     """The window station and the desktop of this session, each with the rights that a container needs there. None at the desktop of a person (the station
     shows WSF_VISIBLE): Windows itself admits containers there, and Atlas changes nothing."""
     station, flags = u.GetProcessWindowStation(), USEROBJECTFLAGS()
-    if not station or not u.GetUserObjectInformationW(station, 1, byref(flags), ctypes.sizeof(flags), None) or flags.dwFlags & 1:
+    if not station or not u.GetUserObjectInformationW(station, 1, byref(flags), ctypes.sizeof(flags), None):
+        raise OSError(ctypes.get_last_error(), "ask whether a person sees this session")
+    if flags.dwFlags & 1:
         return []
     return [(station, _STATION), (u.GetThreadDesktop(k.GetCurrentThreadId()), _DESKTOP)]
 
@@ -425,8 +428,7 @@ def _rights(api, change):
 @contextmanager
 def desktop(sid_text):
     """Over SSH and in a service the session's own desktop, which no person sees, admits no container: every program that loads user32.dll would die at
-    once with 0xC0000142. For the time of the run this one container gets the few rights it needs there. A new desktop does not help: a container cannot
-    open one by its name, it can only inherit that of its parent (tried on Windows Server 2025)."""
+    once with 0xC0000142. For the time of the run this one container gets the few rights it needs there."""
     api = _api()
     try:
         try:
