@@ -56,7 +56,7 @@ Run it in the folder that you downloaded. The first replaces Atlas with itself, 
 
 ## 5. The sandbox trial (20 minutes, mostly waiting, for those who received the kit)
 
-Atlas has a sandbox for Windows. It turns itself on only where a short trial on your own computer shows that it closes; otherwise Atlas refuses workers and checks ([windows.md](windows.md#workers-and-checks)). It was tried on GitHub's machines and on one Windows 11 computer, not yet by a person at the desktop of an ordinary one. The kit `atlas-verify-windows-VERSION.zip` does that. It is not on the release page yet.
+Atlas has a sandbox for Windows. It turns itself on only where a short trial on your own computer shows that it closes; otherwise Atlas refuses workers and checks ([windows.md](windows.md#workers-and-checks)). It was tried on GitHub's machines and on one Windows 11 computer, there also in the desktop session, but on no other ordinary computer yet. The kit `atlas-verify-windows-VERSION.zip` tries it on yours. It is not on the release page yet.
 
 Unpack the whole ZIP, open the new folder and double-click **`START-HERE.cmd`**. The window stays open at the end.
 

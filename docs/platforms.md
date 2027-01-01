@@ -3,7 +3,7 @@
 What Atlas does on each system, and how that is known.
 
 - **works**: used there by the real program, in the tests, on a real Mac
-- **works (CI)**: the same on GitHub's Windows Server 2025, Ubuntu 26.04 and macOS 26 machines, with Python 3.12 and 3.14. These are clean machines without AI tools, a desktop or a person. On Windows also one Windows 11 computer over SSH; nobody has used Atlas at the desktop of an ordinary Windows or Linux computer yet.
+- **works (CI)**: the same on GitHub's Windows Server 2025, Ubuntu 26.04 and macOS 26 machines, with Python 3.12 and 3.14. These are clean machines without AI tools, a desktop or a person. On Windows also one Windows 11 computer, over SSH and in the desktop session of its owner, where the verification kit ran by itself; no person has worked with Atlas at a Windows or Linux desktop yet.
 - **no**: Atlas refuses and says why
 
 <!-- parity: written by `python3 dev/check.py --write-parity` from dev/capabilities.toml -->

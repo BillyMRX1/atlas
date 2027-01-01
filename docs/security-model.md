@@ -37,7 +37,7 @@ Local workers and checks use AppContainer, which belongs to Windows itself, with
 - Over SSH, and in a service, the session has no desktop of a person. There Atlas gives the container of the run a few rights to that invisible session, and takes them back at the end: to start and to make windows, but not the clipboard, the screen, or the keys of others. In an ordinary desktop session nothing changes. If the trial still fails, Atlas refuses as before.
 - Changes come back as on Linux. Refused as well on Windows: links, and names that Windows opens as another file, such as `VENDOR~1` or `con.txt`, or a name that ends with a dot or a space. Letter case does not count for closed folders.
 
-The evidence is GitHub's Windows Server 2025 machine and one Windows 11 computer (x86-64, Home, a preview build), controlled over SSH with the rights of an ordinary user; nobody has used it at the desktop of an ordinary computer yet. What runs, what is refused and how to try it: [windows.md](windows.md).
+The evidence is GitHub's Windows Server 2025 machine and one Windows 11 computer (x86-64, Home, a preview build), with the rights of an ordinary user, over SSH and in its owner's desktop session, where the tests ran by themselves; no person has worked with it there yet. What runs, what is refused and how to try it: [windows.md](windows.md).
 
 ## What an approval protects
 
