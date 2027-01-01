@@ -1,6 +1,6 @@
 [project]
 name = "atlas-core"
-version = "0.5.0a2.dev1"
+version = "0.5.0a2.dev2"
 description = "Shared specialist agents, skills, MCP tools and sandboxed delegated runs for the AI coding tools on your computer"
 readme = "README.md"
 requires-python = ">=3.12"
