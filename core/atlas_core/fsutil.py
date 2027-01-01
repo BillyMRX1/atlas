@@ -93,14 +93,14 @@ def write_json(path: Path, obj: Any, mode: int = 0o600) -> None:
 
 def read_json(path: Path, default: Any = None) -> Any:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(platforms.read_text(path))
     except FileNotFoundError:
         return default
 
 
 def read_yaml(path: Path, default: Any = None) -> Any:
     try:
-        text = path.read_text(encoding="utf-8")
+        text = platforms.read_text(path)
     except FileNotFoundError:
         return default
     data = parse_yaml(text, path)

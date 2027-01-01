@@ -128,3 +128,8 @@ def test_a_real_process_of_the_folder_is_found(tmp_path):
     finally:
         child.kill()
         child.wait()
+
+
+def test_only_a_program_that_lies_in_the_folder_is_ours_to_end(tmp_path):
+    assert own.runs_from(tmp_path, f"{tmp_path / 'venv' / 'python'} -c x") and own.runs_from(tmp_path, f'"{tmp_path / "venv" / "python"}" -c x')
+    assert not own.runs_from(tmp_path, f"tail -f {tmp_path / 'log.txt'}") and not own.runs_from(tmp_path, f"{tmp_path}x{os.sep}python")

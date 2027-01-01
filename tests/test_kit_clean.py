@@ -28,6 +28,9 @@ class FakeOwn:
     def own_processes(self, base, listing=None):
         return list(self.processes)
 
+    def runs_from(self, base, text):
+        return text.startswith("atlas-check")
+
     def profiles(self):
         return set(self.profiles_found)
 
@@ -103,7 +106,7 @@ def test_the_folder_that_stayed_is_said(tmp_path, monkeypatch, capsys):
 
 
 def test_keep_says_it_was_kept(tmp_path, monkeypatch):
-    fake = FakeOwn(processes=[(99, "x")])
+    fake = FakeOwn(processes=[(99, "atlas-check x")])
     code, killed = run_finish(tmp_path, monkeypatch, fake, keep=True)
     row = clean_row()
     assert row["state"] == "PASSED" and row["detail"] == "kept on request: the folder"
@@ -172,3 +175,9 @@ def test_a_command_at_its_limit_ends_with_its_children_and_keeps_what_it_said(tm
     size = beat.stat().st_size
     time.sleep(0.5)
     assert size and beat.stat().st_size == size
+
+
+def test_a_process_that_only_names_the_folder_is_told_and_not_ended(tmp_path, monkeypatch):
+    fake = FakeOwn(processes=[(4321, "tail -f the-folder/log.txt")])
+    code, killed = run_finish(tmp_path, monkeypatch, fake)
+    assert code == 1 and not killed and "not ended: 4321" in next(r["detail"] for r in verify.rows if r["check"] == "the check left nothing behind")

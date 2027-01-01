@@ -105,7 +105,7 @@ jobs:
         run: |
           if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) { Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0 | Out-Null }
           New-Item -ItemType Directory -Force "$env:ProgramData\ssh" | Out-Null
-          Set-Content "$env:ProgramData\ssh\sshd_config" "ListenAddress 127.0.0.1`nPasswordAuthentication no`nAuthorizedKeysFile __PROGRAMDATA__/ssh/administrators_authorized_keys"
+          Set-Content "$env:ProgramData\ssh\sshd_config" "ListenAddress 127.0.0.1`nPasswordAuthentication no`nAuthorizedKeysFile __PROGRAMDATA__/ssh/administrators_authorized_keys __PROGRAMDATA__/ssh/ordinary_keys`nSyslogFacility LOCAL0`nLogLevel DEBUG3"
           ssh-keygen -q -t ed25519 -N '' -f "$env:RUNNER_TEMP\key"
           Copy-Item "$env:RUNNER_TEMP\key.pub" "$env:ProgramData\ssh\administrators_authorized_keys"
           icacls "$env:ProgramData\ssh\administrators_authorized_keys" /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F' | Out-Null
@@ -120,12 +120,15 @@ jobs:
             New-Item -ItemType Directory -Force 'C:\atlas-search' | Out-Null
             Copy-Item "$env:RUNNER_TEMP\search\rg.exe", "$env:RUNNER_TEMP\search\fd.exe" 'C:\atlas-search'
             icacls $root /grant "${who}:(OI)(CI)M" /T /Q | Out-Null
-            icacls "$env:ProgramData\ssh\administrators_authorized_keys" /grant "${who}:R" | Out-Null
+            $keys = "$env:ProgramData\ssh\ordinary_keys"            # as its own authorized_keys would be: only the system and the account itself
+            Copy-Item "$env:RUNNER_TEMP\key.pub" $keys
+            icacls $keys /inheritance:r /grant "${who}:F" /grant 'SYSTEM:F' /grant 'Administrators:F'
+            icacls $keys /setowner $who
             $env:PATH = "C:\atlas-search;$env:PATH"
           }
           "ATLAS_WHO=$who", "ATLAS_OUT=$out", "ATLAS_ROOT=$root" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           Start-Service sshd
-          Set-Content "$root\inside.cmd" @"
+          Set-Content "$out\inside.cmd" @"
           @echo off
           cd /d "$root"
           set "PATH=$env:PATH"
@@ -140,8 +143,10 @@ jobs:
       - name: The sandboxes in that session
         shell: pwsh
         run: |
-          ssh -i "$env:RUNNER_TEMP\key" -o StrictHostKeyChecking=accept-new -o BatchMode=yes "$env:ATLAS_WHO@127.0.0.1" "$env:ATLAS_ROOT\inside.cmd"
-          exit $LASTEXITCODE
+          ssh -i "$env:RUNNER_TEMP\key" -o StrictHostKeyChecking=accept-new -o BatchMode=yes "$env:ATLAS_WHO@127.0.0.1" "$env:ATLAS_OUT\inside.cmd"
+          $code = $LASTEXITCODE
+          if ($code -eq 255) { Get-Content "$env:ProgramData\ssh\logs\sshd.log" -Tail 400 | Select-String 'ordinary|permission|owner|denied|fail|token|logon|error' | Select-Object -Last 60 }
+          exit $code
       # The kit, started over this connection, for the desktop where the same account is logged in. Nobody is logged in as the ordinary user: that has to be said, and nothing may run.
       - name: The kit from this session at the desktop
         if: always() && env.ATLAS_ROOT != ''

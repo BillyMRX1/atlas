@@ -23,7 +23,6 @@ import own  # verify.py put its own folder at the front of sys.path
 
 CMD = (REPO / "manual/windows/START-HERE.cmd").read_bytes().decode("ascii")
 READ_ME = (REPO / "manual/windows/READ-ME-FIRST.txt").read_text(encoding="utf-8")
-SSH_DETAIL = "this is a connection from another computer; start the kit at the desktop"
 
 
 def test_start_here_is_ascii_and_runs_the_kit():
@@ -98,18 +97,7 @@ def test_the_row_about_the_real_pi_says_why_when_node_is_missing():
     assert "Node.js is not installed; the rest was checked" in (REPO / "manual/verify.py").read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("environ, got", [
-    ({"SSH_CONNECTION": "1 2 3 4"}, ("BLOCKED", SSH_DETAIL)),
-    ({"SSH_CLIENT": "1 2 3"}, ("BLOCKED", SSH_DETAIL)),
-    ({}, ("PASSED", "")),
-])
-def test_seat_on_windows(environ, got):
-    assert verify.seat("windows", environ) == got
-
-
-def test_seat_has_no_row_on_other_systems():
-    assert verify.seat("linux", {"SSH_CONNECTION": "1 2 3 4"}) is None
-    assert verify.seat("macos", {}) is None
+# The seat now asks Windows itself (desktop_session and seat, as the contract says); its tests live in tests/test_kit_seat.py.
 
 
 def kit(tmp_path, monkeypatch) -> None:

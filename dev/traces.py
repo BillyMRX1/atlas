@@ -197,7 +197,7 @@ def _profile() -> dict[str, str]:
                 out[f"profile:packages/{p.name}"] = "folder" if p.is_dir() and not p.is_symlink() else _one(p)
         except OSError as e:
             out["profile:packages"] = _cannot(e)
-    return out
+    return {k: v for k, v in out.items() if "atlas" in (k + v).lower() or v.startswith("cannot be read")}          # Windows installs packages of its own at any time
 
 
 def _tasks() -> dict[str, str]:

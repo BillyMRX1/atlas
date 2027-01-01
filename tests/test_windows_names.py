@@ -7,6 +7,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -248,3 +249,27 @@ def test_a_link_that_windows_refuses_is_left_out_and_never_replaced(p, monkeypat
     out = staging.apply(manifest)
     assert out["written"] == [] and out["deleted"] == []
     assert platforms.is_link(p / "link")
+
+
+def test_reading_waits_while_another_process_replaces_the_file(tmp_path, monkeypatch):
+    """Windows answers "permission denied" for the moment in which a record is replaced; elsewhere the answer is final."""
+    from atlas_core import fsutil
+    f = tmp_path / "r.json"
+    f.write_text('{"a": 1}')
+    real, left = Path.read_text, [PermissionError(13, "busy")] * 3
+
+    def busy(self, *a, **k):
+        if self == f and left:
+            raise left.pop()
+        return real(self, *a, **k)
+    monkeypatch.setattr(Path, "read_text", busy)
+    monkeypatch.setattr(platforms, "WINDOWS", True)
+    assert fsutil.read_json(f) == {"a": 1} and not left
+    left.extend([PermissionError(13, "closed")] * 99)
+    with pytest.raises(PermissionError):
+        platforms.read_text(f, patience=0.2)          # a file that stays closed is still an error
+    monkeypatch.setattr(platforms, "WINDOWS", False)
+    before = len(left)
+    with pytest.raises(PermissionError):
+        platforms.read_text(f)
+    assert len(left) == before - 1

@@ -107,6 +107,12 @@ def own_processes(base: Path, listing: list[tuple[int, int, str]] | None = None)
     return found
 
 
+def runs_from(base: Path, text: str) -> bool:
+    """Whether the program itself lies in base. A process that only names base in its arguments may be a person's."""
+    fold = str.casefold if WINDOWS else str
+    return any(fold(text).lstrip('"').startswith(fold(f"{b}{os.sep}")) for b in (base, os.path.realpath(base)))
+
+
 def stop(process) -> None:
     """Ends a command that ran into its time limit together with its children; started with start_new_session elsewhere."""
     pid = process.pid if hasattr(process, "pid") else int(process)

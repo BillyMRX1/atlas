@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 
-from . import vsandbox
+from . import platforms, vsandbox
 from .fsutil import atomic_write, parse_yaml
 from .redact import redact
 
@@ -618,7 +618,7 @@ def read_loop(state_dir: Path, loop_id: str) -> dict:
     if not LOOP_RE.fullmatch(loop_id or ""):
         raise VerifyError(f"not a loop id: {loop_id!r}", "invalid")
     try:
-        rec = json.loads((state_dir / "loops" / f"{loop_id}.json").read_text(encoding="utf-8"))
+        rec = json.loads(platforms.read_text(state_dir / "loops" / f"{loop_id}.json"))
     except FileNotFoundError:
         raise VerifyError(f"no loop record to resume: {loop_id}", "not_found") from None
     except ValueError:

@@ -131,6 +131,18 @@ def replace(source: str | os.PathLike, target: str | os.PathLike, patience: floa
             time.sleep(0.05)
 
 
+def read_text(path: str | os.PathLike, patience: float = 2.0) -> str:
+    """The text of a file that another Atlas process may replace right now. Windows refuses to open it at that moment: try again briefly."""
+    until = time.monotonic() + (patience if WINDOWS else 0)
+    while True:
+        try:
+            return Path(path).read_text(encoding="utf-8")
+        except PermissionError:
+            if time.monotonic() >= until:
+                raise
+            time.sleep(0.05)
+
+
 def quote(s: str) -> str:
     """One argument, as a person types it in this system's usual shell (PowerShell on Windows)."""
     if WINDOWS:

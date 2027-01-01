@@ -567,7 +567,7 @@ def _nested(jobs: str | None, job: str | None):
             if f.stem in ended:
                 continue
             try:
-                r = json.loads(f.read_text(encoding="utf-8"))
+                r = json.loads(platforms.read_text(f))
             except (OSError, ValueError):
                 continue
             if r.get("status") in ("starting", "running"):

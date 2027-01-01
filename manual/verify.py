@@ -8,8 +8,9 @@ Python packages are downloaded from PyPI unless --wheels names a folder that has
 
 PASSED   checked here, and right          FAILED   checked here, and wrong          BLOCKED  could not be checked here
 Exit code: 0 the core checks passed; 1 something failed; 3 nothing failed, but a core check was blocked.
-usage: verify.py [--out FOLDER] [--wheels FOLDER] [--with-pi] [--keep]"""
+usage: verify.py [--out FOLDER] [--wheels FOLDER] [--with-pi] [--keep] [--at-desktop]"""
 import argparse
+import contextlib
 import hashlib
 import io
 import json
@@ -99,13 +100,40 @@ def judge(problems: list[str], found: dict[str, str], ids: list[str]) -> tuple[s
     return "BLOCKED", f"{len(left)} of {len(ids)} could not be tried: " + ", ".join(short(l) for l in left[:3])
 
 
-def seat(system: str, environ: dict) -> tuple[str, str] | None:
-    """What the row "a session with a desktop" says, or None when the system has no such row."""
+def desktop_session() -> dict:
+    """Whether a person sees this session, from Windows itself: {"visible", "id"}. The window station of this process shows WSF_VISIBLE
+    (dwFlags & 1) at the desktop of a person; ProcessIdToSessionId names the session of this process. Raises OSError when a call fails."""
+    import ctypes
+    from ctypes import byref, c_void_p
+
+    class USEROBJECTFLAGS(ctypes.Structure):
+        """USEROBJECTFLAGS: three fields, 12 bytes; WSF_VISIBLE (1) marks the station of a real desktop session of a person."""
+        _fields_ = [("fInherit", ctypes.c_int), ("fReserved", ctypes.c_int), ("dwFlags", ctypes.c_uint32)]
+
+    k, u = (ctypes.WinDLL(name, use_last_error=True) for name in ("kernel32", "user32"))
+    u.GetProcessWindowStation.restype = c_void_p
+    u.GetUserObjectInformationW.argtypes = (c_void_p, ctypes.c_int, c_void_p, ctypes.c_uint32, c_void_p)
+    flags = USEROBJECTFLAGS()
+    station = u.GetProcessWindowStation()
+    if not station or not u.GetUserObjectInformationW(station, 1, byref(flags), ctypes.sizeof(flags), None):
+        raise OSError(ctypes.get_last_error(), "ask whether a person sees this session")
+    sid = ctypes.c_ulong(0)
+    if not k.ProcessIdToSessionId(os.getpid(), byref(sid)):
+        raise OSError(ctypes.get_last_error(), "ask which session this is")
+    return {"visible": bool(flags.dwFlags & 1), "id": sid.value}
+
+
+def seat(system: str, session: dict) -> tuple[str, str] | None:
+    """What the row "a session with a desktop" says, or None when the system has no such row. session is what desktop_session() found,
+    or {"error": ...} when one of its calls failed; ATLAS_KIT_STARTED is read from os.environ, which private_env does not carry."""
     if system != "windows":
         return None
-    if environ.get("SSH_CONNECTION") or environ.get("SSH_CLIENT"):
-        return "BLOCKED", "this is a connection from another computer; start the kit at the desktop"
-    return "PASSED", ""
+    if session.get("error"):
+        return "BLOCKED", str(session["error"])
+    if session.get("visible") and session.get("id"):
+        how = "a task over a connection" if os.environ.get("ATLAS_KIT_STARTED") == "task" else "a person"
+        return "PASSED", f"session {session['id']}, started by {how}"
+    return "BLOCKED", "no person sees this session; start the kit at the desktop, or with --at-desktop while you are logged in there"
 
 
 def admin(system: str) -> bool:
@@ -177,13 +205,26 @@ def command(argv, env: dict, cwd, timeout: float) -> tuple[int, str]:
 
 
 def main() -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+    if "--at-desktop" in sys.argv[1:]:
+        rest = [x for x in sys.argv[1:] if x != "--at-desktop"]
+        if not WINDOWS:
+            print("--at-desktop is for Windows; run the kit at the desktop of this computer"); return 3
+        for i, arg in enumerate(rest):
+            if arg == "--out" and i + 1 < len(rest):
+                rest[i + 1] = str(Path(rest[i + 1]).resolve())
+            elif arg.startswith("--out="):
+                rest[i] = "--out=" + str(Path(arg.split("=", 1)[1]).resolve())
+        if not any(x.partition("=")[0] == "--out" for x in rest):
+            rest += ["--out", str(Path.cwd())]               # the task starts in another folder
+        return runpy.run_path(str(HERE / "windows" / "at_desktop.py"))["outer"](HERE, rest)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", type=Path, default=Path.cwd()); ap.add_argument("--wheels", type=Path); ap.add_argument("--with-pi", action="store_true"); ap.add_argument("--keep", action="store_true")
     a = ap.parse_args()
     if sys.version_info < (3, 12):
         print("Python 3.12 or later is needed"); return 3
-    for stream in (sys.stdout, sys.stderr):
-        stream.reconfigure(encoding="utf-8", errors="replace")
     wheel = next(iter(sorted(HERE.glob("dist/atlas_core-*.whl"))), None)
     old = next(iter(sorted(HERE.glob("dist/previous/atlas_core-*.whl"))), None)
     if not wheel:
@@ -220,8 +261,14 @@ def main() -> int:
     before = {p: p.stat().st_mtime_ns for p in (Path.home() / ".atlas", Path.home() / ".atlas" / "config") if p.exists()}
     profiles_before = own.profiles()
     try:
-        if (session := seat(SYSTEM, os.environ)) is not None:
-            report("a session with a desktop", session[0], session[1], core=False)
+        session: dict = {}
+        if SYSTEM == "windows":
+            try:
+                session = desktop_session()
+            except OSError as e:
+                session = {"error": e}
+        if (got := seat(SYSTEM, session)) is not None:
+            report("a session with a desktop", got[0], got[1], core=False)
         if SYSTEM == "windows":
             high = admin(SYSTEM)
             report("an ordinary account, not an administrator", "BLOCKED" if high else "PASSED", "started as administrator; the check means more without" if high else "", core=False)
@@ -346,14 +393,15 @@ def finish(a, base: Path, before: dict, profiles_before: set[str] | None = None)
             extra["sandbox.xml"] = kit_xml((base / "sandbox.xml").read_bytes(), base, HERE)
         except Exception:
             left.append("sandbox.xml")
-    ended, unseen = [], ""
+    ended, seen, unseen = [], [], ""
     try:
-        for pid, _text in own.own_processes(base):
-            try:
-                os.kill(pid, signal.SIGTERM)
-            except OSError:
-                pass
-            ended.append(pid)
+        for pid, text in own.own_processes(base):
+            if own.runs_from(base, text):
+                with contextlib.suppress(OSError):
+                    os.kill(pid, signal.SIGTERM)
+                ended.append(pid)
+            else:
+                seen.append(pid)                            # it only names the folder, as an editor or `tail` of a person would: not ours to end
     except OSError as e:
         unseen = str(e)
     fresh = own.profiles() - (profiles_before or set())
@@ -364,6 +412,8 @@ def finish(a, base: Path, before: dict, profiles_before: set[str] | None = None)
         left_behind = not own.discard(base)
         if ended:
             why.append("ended the processes " + ", ".join(map(str, ended)))
+        if seen:
+            why.append("still at work with the folder, not ended: " + ", ".join(map(str, seen)))
         if fresh:
             why.append("profiles that were not there before: " + ", ".join(sorted(fresh)))
         if left_behind:
