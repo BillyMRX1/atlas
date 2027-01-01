@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -19,9 +20,9 @@ from test_runner import env  # noqa: F401  (a disposable home, a fake bin on PAT
 
 FAKE = """#!/bin/sh
 mode=$(cat "@FB@/mode" 2>/dev/null || echo ok)
-case "$1" in
+case "$*" in
   --version) echo "codex-cli 0.180.0"; exit 0 ;;
-  mcp) echo "[]"; exit 0 ;;
+  *"mcp list --json") echo "[]"; exit 0 ;;
 esac
 if [ "$1" = sandbox ]; then
   while [ "$1" != "--" ]; do shift; done
@@ -100,6 +101,12 @@ def test_the_options_on_linux(fake):
     assert f'{json.dumps(str(Path(run.program).resolve().parent))}="read"' in blob      # the folder of the program itself
     assert "/Library/Developer" not in blob and "/opt/homebrew" not in blob
     assert 'default_permissions="atlas"' in blob and "permissions.atlas.network.enabled=false" in blob
+
+
+def test_a_writer_may_not_plant_what_a_tool_obeys_later(fake):
+    blob = " ".join(codex.project_only(fake(write=True)))
+    assert all(f'"{n}"="read"' in blob for n in (".git", ".claude", ".vscode", ".husky", ".mcp.json", ".envrc")) and '"."="write"' in blob
+    assert ".husky" not in " ".join(codex.project_only(fake()))             # a reader writes nowhere
 
 
 def test_the_nearest_openai_folder_of_the_program_is_read(env, monkeypatch, tmp_path):
@@ -194,17 +201,23 @@ def test_the_resolver_refuses_codex_only_where_it_was_not_tried(monkeypatch, nam
 
 
 @pytest.mark.skipif(os.environ.get("ATLAS_REAL_CODEX") != "1", reason="needs an installed Codex; no account is used")
-def test_the_real_codex_keeps_the_worker_inside_the_project(env, monkeypatch, tmp_path):
+def test_the_real_codex_keeps_the_worker_inside_the_project(env, monkeypatch, request):
     monkeypatch.setattr(platforms, "NAME", "linux")
     program = shutil.which("codex", path=_REAL_PATH)          # not the fake in the fixture's fakebin
     if program is None:
         pytest.skip("needs an installed Codex; no account is used")
-    run = make(env, Path(program), tmp_path)
+    here = Path(tempfile.mkdtemp(prefix=".atlas-codex-", dir=Path.home()))      # as Atlas' own folders: not below /tmp, which is closed to the worker
+    request.addfinalizer(lambda: shutil.rmtree(here, ignore_errors=True))
+    env.proj = here / "project"
+    env.proj.mkdir()
+    (env.proj / "in.txt").write_text("inside")
+    run = make(env, Path(program), here)
+    run.env["PATH"] = _REAL_PATH                              # Codex from npm needs node
     options = codex.project_only(run)                        # succeeds on a real folder
     canary = run.job_dir / "outside.txt"
     assert canary.read_text() == CANARY
     r = subprocess.run([program, "sandbox", *options, "--", "/bin/cat", str(canary)], cwd=str(run.cwd),
-                       env=dict(os.environ), stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+                       env=run.env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
     assert r.returncode != 0 and CANARY.strip() not in (r.stdout + r.stderr)
 
 
@@ -220,3 +233,20 @@ def test_a_whole_run_through_atlas(env):
     with pytest.raises(Exception) as e:
         api().run(None, "hello", cwd=str(env.proj), provider="codex", caller="pi")
     assert e.value.code == "isolation_unavailable"
+    r = subprocess.run([program, "sandbox", *options, "--", "/bin/cat", "in.txt"], cwd=str(run.cwd),
+                       env=run.env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0 and r.stdout == "inside", r
+    (env.proj / ".git").mkdir()
+    (env.proj / "link").symlink_to(canary)
+    run = make(env, Path(program), here, name="second", write=True)
+    run.env["PATH"] = _REAL_PATH
+    options = codex.project_only(run)
+
+    def sh(text):
+        return subprocess.run([program, "sandbox", *options, "--", "/bin/sh", "-c", text], cwd=str(run.cwd), env=run.env,
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+    assert sh("echo a > new.txt").returncode == 0 and (env.proj / "new.txt").read_text() == "a\n"
+    for text in ("echo a > .git/config", "mkdir .husky && echo a > .husky/pre-commit", "echo a > .mcp.json", "mv .git other", "cat link", "echo a >> link"):
+        r = sh(text)
+        assert r.returncode != 0 and CANARY.strip() not in r.stdout + r.stderr, (text, r)
+    assert sorted(x.name for x in env.proj.iterdir()) == [".git", "in.txt", "link", "new.txt"] and canary.read_text() == CANARY

@@ -12,15 +12,17 @@ def on(monkeypatch, name, refusal=None):
 
 def test_the_table():
     assert workers.facts("pi").systems == ("macos", "linux", "windows")
-    assert all(h.systems == ("macos",) for n, h in workers.HARNESSES.items() if n != "pi") and workers.UNKNOWN.systems == ("macos",)
+    assert workers.facts("codex").systems == ("macos", "linux")             # with its own proof before every run: tests/test_codex_linux.py
+    assert all(h.systems == ("macos",) for n, h in workers.HARNESSES.items() if n not in ("pi", "codex")) and workers.UNKNOWN.systems == ("macos",)
 
 
-def test_refused_where_it_was_not_tested(env, monkeypatch):
-    on(monkeypatch, "linux")
+@pytest.mark.parametrize("name, refused", [("linux", ["claude"]), ("windows", ["codex", "claude"])])
+def test_refused_where_it_was_not_tested(env, monkeypatch, name, refused):
+    on(monkeypatch, name)
     provs = config.providers(env.paths)
-    for pid in ("codex", "claude"):
+    for pid in refused:
         got = resolver.delegation(env.paths, pid, provs[pid], sandbox_required=False)
-        assert not got["eligible"] and any(b["code"] == "isolation_unavailable" and "linux" in b["reason"] and "tested" in b["reason"] for b in got["blockers"]), got
+        assert not got["eligible"] and any(b["code"] == "isolation_unavailable" and name in b["reason"] and "tested" in b["reason"] for b in got["blockers"]), got
         monkeypatch.setattr(runner.subprocess, "Popen", lambda *a, **k: pytest.fail("a process was started"))
         with pytest.raises(api.AtlasError) as e:
             api.run(None, "x", cwd=str(env.proj), provider=pid)
@@ -28,11 +30,12 @@ def test_refused_where_it_was_not_tested(env, monkeypatch):
     assert not [b for b in resolver.delegation(env.paths, "pi-local", provs["pi-local"])["blockers"] if b["code"] == "isolation_unavailable"]
 
 
-def test_no_setting_opens_it(env, monkeypatch):
-    on(monkeypatch, "linux")
+@pytest.mark.parametrize("name, pid", [("linux", "claude"), ("windows", "codex"), ("windows", "claude")])
+def test_no_setting_opens_it(env, monkeypatch, name, pid):
+    on(monkeypatch, name)
     monkeypatch.setattr(config, "policy", lambda p, _real=config.policy: {**_real(p), "allow_unsandboxed_cloud_runs": True})
     with pytest.raises(api.AtlasError) as e:
-        api.run(None, "x", cwd=str(env.proj), provider="codex")
+        api.run(None, "x", cwd=str(env.proj), provider=pid)
     assert e.value.code == "isolation_unavailable"
 
 

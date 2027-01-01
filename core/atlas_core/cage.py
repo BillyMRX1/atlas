@@ -268,10 +268,13 @@ def _api():
 
         shape(u, "CreateAppContainerProfile", [c_wchar_p, c_wchar_p, c_wchar_p, c_void_p, c_uint32, POINTER(c_void_p)], c_int)
         shape(u, "DeleteAppContainerProfile", [c_wchar_p], c_int)
+        shape(u, "DeriveAppContainerSidFromAppContainerName", [c_wchar_p, POINTER(c_void_p)], c_int)
         shape(a, "ConvertSidToStringSidW", [c_void_p, POINTER(c_void_p)], c_int)
         shape(a, "ConvertStringSecurityDescriptorToSecurityDescriptorW", [c_wchar_p, c_uint32, POINTER(c_void_p), POINTER(c_uint32)], c_int)
         shape(a, "ConvertSecurityDescriptorToStringSecurityDescriptorW", [c_void_p, c_uint32, c_uint32, POINTER(c_void_p), POINTER(c_uint32)], c_int)
         shape(a, "FreeSid", [c_void_p], c_void_p)
+        shape(a, "OpenProcessToken", [c_void_p, c_uint32, POINTER(c_void_p)], c_int)
+        shape(a, "GetTokenInformation", [c_void_p, c_uint32, c_void_p, c_uint32, POINTER(c_uint32)], c_int)
         shape(k, "LocalFree", [c_void_p], c_void_p)
         shape(k, "CreateJobObjectW", [c_void_p, c_wchar_p], c_void_p)
         shape(k, "OpenJobObjectW", [c_uint32, c_int, c_wchar_p], c_void_p)
@@ -356,21 +359,25 @@ def _with_entry(sddl, sid_text):
 def _without_entry(sddl, sid_text):
     """The SDDL text with every entry whose last field is this sid, as Windows writes it back, taken out; the other entries stay."""
     head, mark, tail = sddl.partition("S:")
-    prefix = "D:P" if head.startswith("D:P") else "D:"
+    prefix = head.partition("(")[0]
     keep = [m.group(0) for m in _ENTRY.finditer(head) if m.group(1).split(";")[-1] != sid_text]
     return prefix + "".join(keep) + mark + tail
 
 
 def _station_read(u, api, k, station):
     """The security of the window station as an SDDL text. A failure is an OSError with the winerror."""
-    before = (c_byte * 8192)()
-    size = c_uint32(len(before))
+    size = c_uint32()
+    u.GetUserObjectSecurity(station, 4, None, 0, byref(size))                       # the first call gives the size
+    before = (c_byte * (size.value or 8192))()
     if not u.GetUserObjectSecurity(station, 4, before, len(before), byref(size)):
         raise OSError(ctypes.get_last_error(), "read the station security")
     text = c_void_p()
     if not api.advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW(before, 1, 4, byref(text), byref(size)):
         raise OSError(ctypes.get_last_error(), "turn the station security into text")
-    return ctypes.wstring_at(text)
+    try:
+        return ctypes.wstring_at(text.value)
+    finally:
+        k.LocalFree(text)
 
 
 def _station_set(u, api, k, station, sddl):
@@ -384,6 +391,29 @@ def _station_set(u, api, k, station, sddl):
             raise OSError(ctypes.get_last_error(), "set the station security")
     finally:
         k.LocalFree(sd)
+
+
+def _who(api):
+    """The user of this process as an SID text."""
+    token, size = c_void_p(), c_uint32()
+    if not api.advapi32.OpenProcessToken(api.kernel32.GetCurrentProcess(), 8, byref(token)):
+        raise Refused("cannot ask who the user is (winerror " + str(ctypes.get_last_error()) + ")")
+    try:
+        buf, text = (c_void_p * 64)(), c_void_p()
+        if not (api.advapi32.GetTokenInformation(token, 1, buf, ctypes.sizeof(buf), byref(size)) and api.advapi32.ConvertSidToStringSidW(buf[0], byref(text))):
+            raise Refused("cannot ask who the user is (winerror " + str(ctypes.get_last_error()) + ")")
+        try:
+            return ctypes.wstring_at(text.value)
+        finally:
+            api.kernel32.LocalFree(text)
+    finally:
+        api.kernel32.CloseHandle(token)
+
+
+def _desk(user, sid_text):
+    """Who may use the desktop of a run. Windows asks twice for a container: for its own entry, and for its user without the group of administrators.
+    So the user stands here by name: for an administrator the owner would be that group."""
+    return "D:P(A;;GA;;;" + user + ")(A;;0x200c3;;;" + sid_text + ")S:(ML;;NW;;;LW)"
 
 
 @contextmanager
@@ -408,7 +438,7 @@ def desktop(sid_text):
     sd = c_void_p()
     rev = c_uint32()
     if not api.advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            "D:P(A;;GA;;;OW)(A;;0x200c3;;;" + sid_text + ")S:(ML;;NW;;;LW)", 1, byref(sd), byref(rev)):
+            _desk(_who(api), sid_text), 1, byref(sd), byref(rev)):
         raise Refused("cannot make a desktop for the container (winerror " + str(ctypes.get_last_error()) + ")")
     desk_name = "atlas-" + os.urandom(8).hex()
     desk = u.CreateDesktopW(desk_name, None, None, 0, 0x10000000,
@@ -485,7 +515,9 @@ def _profiles():
 
 
 def _sweep(api):
-    """Remove the container profiles of runs that are gone: a job handle on the name means the run lives; no handle and last error 2 means a killed launcher left its profile. Never raises."""
+    """Remove the container profiles of runs that are gone: a job handle on the name means the run lives; no handle and last error 2 means a killed launcher left its profile.
+    What such a run was given on the window station goes too. Never raises."""
+    gone = []
     for name in _profiles():
         if not SWEPT.fullmatch(name):
             continue
@@ -494,9 +526,40 @@ def _sweep(api):
             if handle:
                 api.kernel32.CloseHandle(handle)          # the run lives: leave the profile
             elif ctypes.get_last_error() == 2:
+                sid, text = c_void_p(), c_void_p()
+                if api.userenv.DeriveAppContainerSidFromAppContainerName(name, byref(sid)) == 0:
+                    if api.advapi32.ConvertSidToStringSidW(sid, byref(text)):
+                        gone.append(ctypes.wstring_at(text.value))
+                        api.kernel32.LocalFree(text)
+                    api.advapi32.FreeSid(sid)
                 api.userenv.DeleteAppContainerProfile(name)
         except OSError:
             pass
+    if gone:
+        _forget(api, gone)
+
+
+def _forget(api, sids):
+    """Take the entries of ended runs off the window station of this session, if they are there. Never raises."""
+    k, u = api.kernel32, _user()
+    mutex = k.CreateMutexW(None, False, "Local\\atlas-station")
+    if not mutex:
+        return
+    try:
+        if k.WaitForSingleObject(mutex, 10000) in (0, 0x80):
+            try:
+                station = u.GetProcessWindowStation()
+                before = after = _station_read(u, api, k, station)
+                for sid in sids:
+                    after = _without_entry(after, sid) if sid in after else after
+                if after != before:
+                    _station_set(u, api, k, station, after)
+            except OSError:
+                pass
+            finally:
+                k.ReleaseMutex(mutex)
+    finally:
+        k.CloseHandle(mutex)
 
 
 def _below(path, folder):

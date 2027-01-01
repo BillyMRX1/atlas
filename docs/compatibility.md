@@ -42,15 +42,15 @@ What each program really kept when a scripted model tried to break it. An agent 
 
 | Limit | Pi (local) | Codex | Claude Code | Antigravity |
 |---|---|---|---|---|
-| `read_project_only` | kernel | kernel, only if required; otherwise none | harness | unverified |
-| `write_project_only` | kernel | kernel, only if required; otherwise partly | harness | unverified |
+| `read_project_only` | kernel | kernel; always on Linux, only if required on macOS | harness | unverified |
+| `write_project_only` | kernel | kernel; always on Linux, only if required on macOS | harness | unverified |
 | `no_shell` | harness | none | harness | unverified |
 | `no_network` | kernel | kernel, only if required; otherwise partly | harness | unverified |
 | `no_mcp` | harness | harness | harness | unverified |
 
 *kernel*: the operating system refuses. *harness*: the program does not offer the way, or refuses it itself. *partly*: with a known hole; for Codex the shared temporary folder can be written, and the provider's own web search is offered. *none*: nothing prevents it. *unverified*: not tested, so it counts as no. Only *kernel* and *harness* satisfy a requirement.
 
-Tested with Pi 1.10.0, Codex 0.179.0 and Claude Code 2.1.357 on macOS. If an agent requires a file limit, Atlas lets Codex prove before every run that its sandbox works, and does not start the worker otherwise. OpenCode cannot be used as a worker.
+Tested with Pi 1.10.0, Codex 0.179.0 and Claude Code 2.1.357 on macOS. If an agent requires a file limit, Atlas lets Codex prove before every run that its sandbox works, and does not start the worker otherwise. On Linux Codex is a worker always with its limits to the project, and the proof runs for every run; tried with Codex 0.180.0 without an account: its sandbox on real Linux machines, not a whole task. Codex stays refused on Windows, and Claude stays refused on Linux and Windows. OpenCode cannot be used as a worker.
 
 ## Codex versions
 

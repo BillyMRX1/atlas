@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .. import owned, platforms
 from ..errors import fail
+from ..staging import GUARDED
 from . import PROJECT_ONLY
 from .contract import Adapter, Launch, Run, answer, json_lines
 
@@ -102,8 +103,10 @@ def project_only(run: Run) -> list[str]:
     if run.context_dir is not None:
         rules[str(Path(run.context_dir).resolve())] = "read"
     more = "".join(f",{json.dumps(d)}={json.dumps(access)}" for d, access in rules.items())
+    # Codex itself closes `.git` and `.codex`. The other names that a tool obeys outside of the sandbox are closed here, as for the local worker.
+    shut = "".join(f',{json.dumps(n)}="read"' for n in sorted(GUARDED)) if linux and run.write else ""
     options = ["-c", 'default_permissions="atlas"', "-c", "permissions.atlas.network.enabled=false",
-               "-c", 'permissions.atlas.filesystem={":workspace_roots"={"."="%s"}%s}' % ("write" if run.write else "read", more)]
+               "-c", 'permissions.atlas.filesystem={":workspace_roots"={"."="%s"%s}%s}' % ("write" if run.write else "read", shut, more)]
     canary_text = "a worker must not be able to read this\n"
     canary = run.job_dir / "outside.txt"
     canary.write_text(canary_text, encoding="utf-8", newline="\n")

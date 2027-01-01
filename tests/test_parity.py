@@ -12,6 +12,9 @@ def repo(copy):
     return copy
 
 
+WHY = "the sandbox of Codex needs an administrator's setup there; Claude has none"
+
+
 def parity(repo, old=None, new=None, file="dev/capabilities.toml"):
     f = repo / file
     if old is not None:
@@ -31,12 +34,12 @@ def test_the_repository_is_consistent(repo):
     ('commands = ["checkpoint"]', 'commands = ["checkpoint", "run"]', "run stands in continuity and in local-workers"),
     ('commands = ["checkpoint"]', 'commands = ["checkpoint", "nothing"]', "there is no command nothing"),
     ('tools = ["atlas_checkpoint", ', 'tools = ["atlas_checkpoint", "atlas_none", ', "there is no MCP tool atlas_none"),
-    ('windows = {class = "unsupported", why = "one environment per version"}', "", "runtime says nothing about windows"),
-    ('class = "unsupported", why = "one environment per version"', 'class = "works", why = "x"', "runtime: works is no class"),
-    ('class = "unsupported", why = "one environment per version"', 'class = "unsupported"', "runtime on windows needs a reason"),
-    ('class = "unsupported", why = "one environment per version"', 'class = "native"', "runtime on windows claims native and names no test"),
-    ('class = "unsupported", why = "one environment per version"', 'class = "ci", by = ["tests/test_nothing.py"]', "tests/test_nothing.py does not exist"),
-    ('class = "unsupported", why = "one environment per version"', 'class = "ci", by = ["tests/test_release.py::test_nothing_at_all"]', "test_nothing_at_all does not exist"),
+    ('windows = {class = "unsupported", why = "' + WHY + '"}', "", "cloud-workers says nothing about windows"),
+    ('class = "unsupported", why = "' + WHY + '"', 'class = "works", why = "x"', "cloud-workers: works is no class"),
+    ('class = "unsupported", why = "' + WHY + '"', 'class = "unsupported"', "cloud-workers on windows needs a reason"),
+    ('class = "unsupported", why = "' + WHY + '"', 'class = "native"', "cloud-workers on windows claims native and names no test"),
+    ('class = "unsupported", why = "' + WHY + '"', 'class = "ci", by = ["tests/test_nothing.py"]', "tests/test_nothing.py does not exist"),
+    ('class = "unsupported", why = "' + WHY + '"', 'class = "ci", by = ["tests/test_release.py::test_nothing_at_all"]', "test_nothing_at_all does not exist"),
     ('id = "runtime"', 'id = "gui"', "gui stands there twice"),
 ])
 def test_what_is_wrong_is_named(repo, old, new, says):
@@ -81,7 +84,7 @@ def test_the_page_says_the_same(repo):
     assert row.split(" | ")[1:3] == ["works", "not verified: Codex only: its sandbox, and a run with a stand-in (CI); no task with an account yet. Claude is refused"]
     assert row.split(" | ")[3].startswith("**no**: ")
     row = next(ln for ln in table.splitlines() if ln.startswith("| Several versions"))
-    assert row.split(" | ")[2] == "not verified: in a container only (ARM)"
+    assert row.split(" | ")[2] == "works (CI)"
 
 
 def test_a_page_without_the_marks_is_an_error(repo):

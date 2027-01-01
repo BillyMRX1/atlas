@@ -39,6 +39,23 @@ def test_an_empty_dacl_keeps_what_it_has():
     assert cage._without_entry("D:(A;;0x20123;;;" + SID + ")", SID) == "D:"
 
 
+def test_the_flags_of_the_station_stay():
+    s = "D:AI(A;;GA;;;BA)(A;;0x20123;;;" + SID + ")"
+    assert cage._without_entry(s, SID) == "D:AI(A;;GA;;;BA)"
+
+
+def test_what_a_killed_run_left_on_the_station_goes_and_nothing_else(monkeypatch):
+    from types import SimpleNamespace
+    kept = "D:(A;;GA;;;BA)(A;;0x20123;;;" + LONGER + ")"
+    put = []
+    k = SimpleNamespace(CreateMutexW=lambda *a: 1, WaitForSingleObject=lambda *a: 0x80, ReleaseMutex=lambda m: put.append("released"), CloseHandle=lambda m: put.append("closed"))
+    monkeypatch.setattr(cage, "_user", lambda: SimpleNamespace(GetProcessWindowStation=lambda: 7))
+    monkeypatch.setattr(cage, "_station_read", lambda *a: kept + "(A;;0x20123;;;" + SID + ")")
+    monkeypatch.setattr(cage, "_station_set", lambda u, api, k, station, sddl: put.append(sddl))
+    cage._forget(SimpleNamespace(kernel32=k), [SID, "S-1-15-2-9-9"])
+    assert put == [kept, "released", "closed"]
+
+
 HELPER = """
 import ctypes, subprocess, sys
 u = ctypes.WinDLL("user32", use_last_error=True)

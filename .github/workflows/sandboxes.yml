@@ -47,11 +47,12 @@ jobs:
         run: npm install -g --ignore-scripts @openai/codex@0.180.0 && codex --version && echo "ATLAS_REAL_CODEX=1" >> "$GITHUB_ENV"
       - name: the search programs that Pi uses
         if: runner.os == 'Windows'
-        env: {GH_TOKEN: "${{ github.token }}"}
         run: |
           mkdir -p "$RUNNER_TEMP/search" && cd "$RUNNER_TEMP/search"
-          gh release download 16.0.0 -R BurntSushi/ripgrep -p 'ripgrep-*-x86_64-pc-windows-msvc.zip'
-          gh release download v10.5.2 -R sharkdp/fd -p 'fd-*-x86_64-pc-windows-msvc.zip'
+          curl -fsSLO https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-x86_64-pc-windows-msvc.zip
+          curl -fsSLO https://github.com/sharkdp/fd/releases/download/v10.5.2/fd-v10.5.2-x86_64-pc-windows-msvc.zip
+          echo "f418ae83e63046a94a7b5f3a44bf3a169f66e689164856ecee02547131c73931 *ripgrep-16.0.0-x86_64-pc-windows-msvc.zip" | sha256sum -c
+          echo "7edac75ef96b7e9a01ebb251a21ee86ea365a09adcfb865f1ec3346a906153b6 *fd-v10.5.2-x86_64-pc-windows-msvc.zip" | sha256sum -c
           for z in *.zip; do 7z e -y "$z" rg.exe fd.exe -r > /dev/null; done
           ls -l rg.exe fd.exe
           cygpath -w "$PWD" >> "$GITHUB_PATH"
@@ -85,11 +86,12 @@ jobs:
       - run: uv sync --frozen --python 3.12
       - run: npm install -g --ignore-scripts @earendil-works/pi-coding-agent@1.12.0
       - name: the search programs that Pi uses
-        env: {GH_TOKEN: "${{ github.token }}"}
         run: |
           mkdir -p "$RUNNER_TEMP/search" && cd "$RUNNER_TEMP/search"
-          gh release download 16.0.0 -R BurntSushi/ripgrep -p 'ripgrep-*-x86_64-pc-windows-msvc.zip'
-          gh release download v10.5.2 -R sharkdp/fd -p 'fd-*-x86_64-pc-windows-msvc.zip'
+          curl -fsSLO https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-x86_64-pc-windows-msvc.zip
+          curl -fsSLO https://github.com/sharkdp/fd/releases/download/v10.5.2/fd-v10.5.2-x86_64-pc-windows-msvc.zip
+          echo "f418ae83e63046a94a7b5f3a44bf3a169f66e689164856ecee02547131c73931 *ripgrep-16.0.0-x86_64-pc-windows-msvc.zip" | sha256sum -c
+          echo "7edac75ef96b7e9a01ebb251a21ee86ea365a09adcfb865f1ec3346a906153b6 *fd-v10.5.2-x86_64-pc-windows-msvc.zip" | sha256sum -c
           for z in *.zip; do 7z e -y "$z" rg.exe fd.exe -r > /dev/null; done
           ls -l rg.exe fd.exe
           cygpath -w "$PWD" >> "$GITHUB_PATH"
@@ -113,6 +115,7 @@ jobs:
           set ATLAS_REAL_PI=1
           set "PYTHONPATH=$root\core"
           .venv\Scripts\python.exe -c "import os; from atlas_core import platforms; print('over SSH:', bool(os.environ.get('SSH_CONNECTION')), platforms.sandbox())"
+          .venv\Scripts\python.exe dev\try_desktop.py
           .venv\Scripts\python.exe -m pytest -rs --junitxml="$env:RUNNER_TEMP\ssh.xml" tests/test_cage.py tests/test_cage_desktop.py tests/test_windows_worker.py tests/test_windows_checks.py tests/test_real_pi.py
           "@
       - name: The sandboxes in that session

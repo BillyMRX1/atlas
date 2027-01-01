@@ -62,7 +62,7 @@ The first is only needed if you connected an AI tool. Your home stays until you 
 
 ## Workers and checks
 
-`atlas run` works with Pi, installed with npm (`npm install -g @earendil-works/pi-coding-agent`, which needs Node.js 22.19 or later), and a model server on 127.0.0.1. `atlas verify` runs the checks of your project there. Codex, Claude and Antigravity as workers stay refused.
+`atlas run` works with Pi, installed with npm (`npm install -g @earendil-works/pi-coding-agent`, which needs Node.js 22.19 or later), and a model server on 127.0.0.1. `atlas verify` runs the checks of your project there. Codex stays refused: its sandbox was tried with 0.180.0, and the limits Atlas needs answer "Restricted read-only access requires the elevated Windows sandbox backend", which needs a setup by an administrator. Claude stays refused: what holds it there is only its own rules for tools, not a sandbox of the system, and it could not be tried without an account. Antigravity is macOS only.
 
 Ask what your own computer can do:
 
@@ -88,16 +88,17 @@ Changes come back as on Linux: [how changes come back](linux.md#5-how-changes-co
 
 - The start is slower than on Linux, because of the copies: seconds to about half a minute for the first one.
 - A container may not open the device `nul`, so tools that need it fail. Atlas helps Python; it does not help other tools.
-- **Over SSH, or from a Windows service, workers and checks are refused.** Such a session has no desktop, and without one Windows starts no Node and few other programs in a container. Use a terminal on the desktop of the computer. Windows also follows no folder link there that an ordinary user made; Atlas then refuses the link.
-- Pi's command tool needs a bash, and a container usually cannot start one. So a worker reads and edits files, but may not run commands.
-- A worker has Pi's tools `read`, `ls`, `edit` and `write`, not `grep` and `find`: Pi starts a program for those and reads its answer through a pipe, which a container does not allow to Node. A check whose Node program starts another one that way gets the error `EACCES` at once.
+- Over SSH, or from a Windows service, there is no desktop of a person. There Atlas gives each run an empty desktop of its own, and the container of that run the right to it, taken back at the end. The program sees no window, no clipboard and no screen of the user. In an ordinary desktop session nothing changes. If the trial still fails, Atlas refuses as before. Atlas still refuses a folder link that Windows does not follow there.
+- Pi's command tool (bash) is offered to no worker on any system. This is a decision, not a limit of Windows.
+- Pi's `grep` and `find` need the programs `rg` (ripgrep) and `fd`. Atlas takes them from your Pi folder (`.pi/agent/bin`) or from `PATH` (on some systems `fd` is called `fdfind`) and copies them into the folder of the run. Without them the worker gets no `grep` or `find`, and works without. On Windows only a real `.exe` counts, not the small starters of Scoop or Chocolatey.
+- A program that Node starts in the container sends its output through files instead of pipes, because a container allows no pipe and no `nul`. So the start of a program from Node works, with input, output and exit code. `fork()` and its message channel still get `EACCES`.
 - A file that another program has open cannot be replaced. The run ends with `workspace_conflict` and names the file; the worker's version is kept.
 - A check that uses more memory than its limit shows as an error in the program, not as a stopped run.
 - A check that must listen on a port is refused.
 
 ### What has been seen
 
-On GitHub's own Windows Server 2025 machine, and on one Windows 11 computer (x86-64, Home, a preview build), controlled over SSH with the rights of an ordinary user. There Pi also worked with a real local model: reading, writing, corrections after a failed check, cancelling, and a scheduled run. That session had no desktop, so the test gave its own session the right that a desktop has. Nobody has used it at the desktop of an ordinary Windows 10 or 11 computer yet. If you try it, please [say what you found](https://github.com/BillyMRX1/atlas/issues/new?template=8-evaluation.yml), or take part in the [evaluation](windows-evaluation.md).
+On GitHub's own Windows Server 2025 machine, and on one Windows 11 computer (x86-64, Home, a preview build), controlled over SSH with the rights of an ordinary user. There Pi also worked with a real local model: reading, writing, corrections after a failed check, cancelling, and a scheduled run. That session had no desktop, so the test gave its own session the right that a desktop has; Atlas does this itself since then, which was tried on GitHub's machine through a real SSH server, with an administrator account. Nobody has used it at the desktop of an ordinary Windows 10 or 11 computer yet. If you try it, please [say what you found](https://github.com/BillyMRX1/atlas/issues/new?template=8-evaluation.yml), or take part in the [evaluation](windows-evaluation.md).
 
 ## Good to know
 

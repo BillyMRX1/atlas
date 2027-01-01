@@ -62,8 +62,8 @@ name = "Shared plan of a project (continuity)"
 commands = ["checkpoint"]
 tools = ["atlas_checkpoint", "atlas_continuity_claim", "atlas_handoff_resume"]
 macos = {class = "native", by = ["tests/test_continuity.py", "tests/test_continuity_mcp.py"]}
-linux = {class = "unverified", why = "its tests have not run there"}
-windows = {class = "unverified", why = "its tests have not run there"}
+linux = {class = "ci", by = ["tests/test_continuity.py", "tests/test_continuity_mcp.py"], note = "without the start of a worker from the plan"}
+windows = {class = "ci", by = ["tests/test_continuity.py", "tests/test_continuity_mcp.py"], note = "without the start of a worker from the plan"}
 
 [[capability]]
 id = "connect"
@@ -97,9 +97,9 @@ id = "autostart"
 name = "Scheduler at login"
 commands = []
 tools = []
-macos = {class = "unsupported", why = "text only: `atlas scheduler plan`"}
-linux = {class = "unsupported", why = "text only"}
-windows = {class = "unsupported", why = "text only"}
+macos = {class = "ci", by = ["tests/test_try_autostart.py"], note = "`atlas scheduler plan` says what to enter; you enter it. Registered, run, stopped and removed on GitHub's machines"}
+linux = {class = "ci", by = ["tests/test_try_autostart.py"], note = "the same, with systemd"}
+windows = {class = "ci", by = ["tests/test_try_autostart.py"], note = "the same, with the Task Scheduler"}
 
 [[capability]]
 id = "local-workers"
@@ -109,7 +109,7 @@ commands = ["run", "jobs", "cancel", "result", "resources", "loops"]
 tools = ["atlas_run_agent", "atlas_job", "atlas_cancel", "atlas_result"]
 macos = {class = "native", by = ["tests/test_runner.py", "tests/test_runner_recovery.py"]}
 linux = {class = "ci", by = ["tests/test_linux_worker.py", "tests/test_real_pi.py"], note = "also with the real Pi; see [linux.md](linux.md)"}
-windows = {class = "ci", by = ["tests/test_windows_worker.py", "tests/test_real_pi.py"], note = "also with the real Pi, and on one Windows 11 computer; not over SSH; see [windows.md](windows.md)"}
+windows = {class = "ci", by = ["tests/test_windows_worker.py", "tests/test_real_pi.py"], note = "also with the real Pi, also over SSH, and on one Windows 11 computer; see [windows.md](windows.md)"}
 
 [[capability]]
 id = "cloud-workers"
@@ -128,16 +128,16 @@ commands = ["verify"]
 tools = []
 macos = {class = "native", by = ["tests/test_verification_sandbox.py", "tests/test_verify_loop.py"]}
 linux = {class = "ci", by = ["tests/test_linux_checks.py", "tests/test_real_loop.py"], note = "see [linux.md](linux.md)"}
-windows = {class = "ci", by = ["tests/test_windows_checks.py", "tests/test_real_loop.py"], note = "also on one Windows 11 computer; not over SSH; see [windows.md](windows.md)"}
+windows = {class = "ci", by = ["tests/test_windows_checks.py", "tests/test_real_loop.py"], note = "also over SSH, and on one Windows 11 computer; see [windows.md](windows.md)"}
 
 [[capability]]
 id = "app-checks"
 name = "Checks of running games and apps (`atlas qa`), experimental"
 commands = ["qa", "qa-review"]
 tools = []
-macos = {class = "native", by = ["tests/test_qa_player.py", "tests/test_mobile_runtime_qa.py"]}
-linux = {class = "unsupported", why = "it needs the macOS sandbox"}
-windows = {class = "unsupported", why = "it needs the macOS sandbox"}
+macos = {class = "native", by = ["tests/test_qa_player.py", "tests/test_mobile_runtime_qa.py"], note = "Android emulator and iOS Simulator; a program on the desktop is refused"}
+linux = {class = "ci", by = ["tests/test_qa_systems.py"], note = "Android emulator, tried with a real one"}
+windows = {class = "unverified", why = "Android emulator; only its logic was tried"}
 
 [[capability]]
 id = "runtime"
@@ -145,8 +145,8 @@ name = "Several versions side by side (`atlas runtime`)"
 commands = ["runtime"]
 tools = []
 macos = {class = "native", by = ["tests/test_release.py"]}
-linux = {class = "unverified", why = "in a container only (ARM)"}
-windows = {class = "unsupported", why = "one environment per version"}
+linux = {class = "ci", by = ["tests/test_release.py", "tests/test_release_real.py"]}
+windows = {class = "ci", by = ["tests/test_release.py", "tests/test_release_real.py"]}
 
 [[capability]]
 id = "code-mode"
@@ -154,5 +154,5 @@ name = "Code mode of the gateway"
 commands = []
 tools = []
 macos = {class = "native", by = ["tests/test_gateway.py"]}
-linux = {class = "unverified", why = "in a container only (ARM)"}
-windows = {class = "unverified", why = "not tried; there is no package for Windows on ARM"}
+linux = {class = "ci", by = ["tests/test_gateway.py"]}
+windows = {class = "ci", by = ["tests/test_gateway.py"], note = "there is no package for Windows on ARM"}

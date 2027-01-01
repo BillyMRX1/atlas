@@ -11,6 +11,7 @@ import time
 import pytest
 
 from atlas_core import api
+from atlas_core.workers import pi
 from test_runner import env, make_agent, pin, set_yaml, wait_status  # noqa: F401
 
 pytestmark = pytest.mark.skipif(os.environ.get("ATLAS_REAL_PI") != "1", reason="needs an installed Pi; ATLAS_REAL_PI=1 says that it is there")
@@ -157,6 +158,8 @@ def _text(message):
 
 
 def test_real_pi_searches(box):
+    if set(pi.search_programs(REAL_PATH)) != {"rg", "fd"}:
+        pytest.skip("needs rg and fd")
     (box.proj / "sub").mkdir()
     (box.proj / "sub" / "b.txt").write_text("needle here")
     (box.proj / "sub" / "c.py").write_text("other")
@@ -180,4 +183,5 @@ def test_real_pi_is_told_which_tools_it_has(box):
     r = box.run("reader", "Answer only with: understood.")
     assert r["status"] == "succeeded", r
     names = {tool["function"]["name"] for tool in box.asked[0]["tools"]}
-    assert names == {"read", "grep", "find", "ls"}, r
+    there = pi.search_programs(REAL_PATH)
+    assert names == {"read", "ls"} | ({"grep"} if "rg" in there else set()) | ({"find"} if "fd" in there else set()), r

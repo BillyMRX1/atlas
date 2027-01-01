@@ -65,6 +65,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(cage, "job", lambda s: give(900))
     w = SimpleNamespace(spec=spec, granted=cage.granted, job=real_job)
     monkeypatch.setattr(cage, "granted", lambda *a: give(None))
+    monkeypatch.setattr(cage, "desktop", lambda sid: give(None))          # tests/test_cage_desktop.py
 
     def go(**answers):
         w.k = Kernel(**answers)
@@ -238,9 +239,14 @@ def test_the_sweep_leaves_the_living_and_removes_the_dead(world, monkeypatch):
         opened.append((access, name))
         return 900 if name == live else 0
     api = SimpleNamespace(kernel32=SimpleNamespace(OpenJobObjectW=open_job, CloseHandle=lambda h: None),
-                          userenv=SimpleNamespace(DeleteAppContainerProfile=deleted.append), advapi32=SimpleNamespace())
+                          userenv=SimpleNamespace(DeleteAppContainerProfile=deleted.append, DeriveAppContainerSidFromAppContainerName=lambda name, sid: 0),
+                          advapi32=SimpleNamespace(ConvertSidToStringSidW=lambda sid, text: setattr(text._obj, "value", ctypes.addressof(said)) or 1, FreeSid=lambda sid: None))
+    said = ctypes.create_unicode_buffer(SID)
+    api.kernel32.LocalFree = lambda p: None
+    forgotten = []
+    monkeypatch.setattr(cage, "_forget", lambda api, sids: forgotten.append(sids))
     cage._sweep(api)
-    assert opened == [(0x4, live), (0x4, dead)] and deleted == [dead]
+    assert opened == [(0x4, live), (0x4, dead)] and deleted == [dead] and forgotten == [[SID]]
 
 
 def test_the_sweep_leaves_what_an_error_five_says(world):

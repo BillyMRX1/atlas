@@ -28,17 +28,24 @@ with tempfile.TemporaryDirectory() as t:
         top, kit = f"atlas-verify-{system}", a.out / f"atlas-verify-{system}-{version}.zip"
         with zipfile.ZipFile(kit, "w", zipfile.ZIP_DEFLATED) as z:
             def put(f: Path, name: str):
+                data = f.read_bytes()
+                if Path(name).suffix in (".cmd", ".txt"):
+                    data = data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
                 info = zipfile.ZipInfo(f"{top}/{name}", (2026, 1, 1, 0, 0, 0))
                 info.external_attr = (0o755 if f.suffix in (".sh", ".py", ".cjs") else 0o644) << 16
                 info.compress_type = zipfile.ZIP_DEFLATED
-                z.writestr(info, f.read_bytes())
+                z.writestr(info, data)
             put(wheel, f"dist/{wheel.name}")
             put(Path(t, "constraints.txt"), "constraints.txt")
             if a.previous:
                 put(a.previous, f"dist/previous/{a.previous.name}")
             put(tree / "manual/verify.py", "verify.py")
+            at_top = ("START-HERE.cmd", "READ-ME-FIRST.txt") if system == "windows" else ()
+            for name in at_top:
+                put(tree / "manual" / system / name, name)
             for f in sorted((tree / "manual" / system).iterdir()):
-                put(f, f"{system}/{f.name}")
+                if f.name not in at_top:
+                    put(f, f"{system}/{f.name}")
             for folder in ("tests/portable",):
                 for f in sorted((tree / folder).rglob("*")):
                     if f.is_file():

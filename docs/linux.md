@@ -23,6 +23,8 @@ sudo dnf install bubblewrap        # Fedora
 sudo pacman -S bubblewrap          # Arch
 ```
 
+Pi's `grep` and `find` need `rg` (ripgrep) and `fd` (on some systems `fd-find`). They are optional. Atlas takes them from your Pi folder (`.pi/agent/bin`) or from `PATH` and copies them into the folder of the run; without them the worker works without them.
+
 Then install Atlas as [installation.md](installation.md) says, and ask what this computer can do:
 
 ```sh
@@ -42,14 +44,15 @@ Atlas never asks you to switch a protection off, and you should not do it either
 It runs:
 
 - local workers with Pi and a model server on 127.0.0.1 (`atlas run`)
+- Codex as a worker, always with its limits to the project, also when the agent does not ask for them. Before every run Codex must prove that its own sandbox starts a command, and refuses to read or change a file outside and to list `/tmp` and `/var/tmp`. Tried with Codex 0.180.0 without an account: its sandbox on real Linux machines, not a whole task. It needs user namespaces, as bubblewrap does. A writing Codex works in the project itself, not on a copy. In the project folder it cannot write `.git` and the other names that Atlas [never brings back](#5-how-changes-come-back); in subfolders it can make new ones, so look at what it added before you start a tool there.
 - project checks (`atlas verify`) and the checks after a run (`atlas run --verify`)
 
 It refuses:
 
-- Codex, Claude and other cloud tools as workers. Their own isolation was not tested on Linux, and Atlas does not trust it there.
+- Claude and other cloud tools as workers. What holds Claude there is only its own rules for tools, not a sandbox of the system, and it could not be tried without an account.
 - checks that must listen on a port that other programs reach, and checks that need the internet. A profile that asks for local network, for example `flutter` or `gradle`, is therefore refused on Linux.
 - anything that needs a window, a screen or a graphics card.
-- `atlas qa`, which needs the macOS sandbox.
+- `atlas qa` for a desktop build, which would run with your own rights. An Android app in an emulator works on every system, because Atlas only speaks to it through `adb`; iOS needs a Mac.
 
 ## 4. How it is protected
 

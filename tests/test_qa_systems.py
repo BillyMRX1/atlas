@@ -105,6 +105,8 @@ def test_adb_and_emulator_found_through_the_environment(tmp_path, monkeypatch, s
     (sdk / "emulator").mkdir()
     (sdk / "platform-tools" / exe).write_bytes(b"x")
     (sdk / "emulator" / ("emulator.exe" if exe.endswith(".exe") else "emulator")).write_bytes(b"x")
+    for other in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        monkeypatch.delenv(other, raising=False)
     monkeypatch.setenv(var, str(sdk))
     drv = rd.AndroidAdbDriver(tmp_path / "ev")
     assert drv._adb == str(sdk / "platform-tools" / exe)

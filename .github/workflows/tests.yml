@@ -79,7 +79,12 @@ jobs:
           system=$(python -c 'import sys; print({"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux"))')
           mkdir "$RUNNER_TEMP/kit" && cd "$RUNNER_TEMP/kit"
           python -m zipfile -e "$RUNNER_TEMP"/kits/atlas-verify-$system-*.zip .
-          code=0; uv run --no-project --python ${{ matrix.python }} atlas-verify-$system/verify.py --out "$RUNNER_TEMP" || code=$?
+          code=0
+          if [ "$system ${{ matrix.python }}" = "windows 3.14" ]; then      # as a person starts it, with what it brings itself
+            ATLAS_NO_PAUSE=1 cmd //c "atlas-verify-windows\\START-HERE.cmd" --out "$(cygpath -w "$RUNNER_TEMP")" || code=$?
+          else
+            uv run --no-project --python ${{ matrix.python }} atlas-verify-$system/verify.py --out "$RUNNER_TEMP" || code=$?
+          fi
           test $code -eq 0 -o $code -eq 3 || python -c "import sys, zipfile; print(zipfile.ZipFile(sys.argv[1]).read('log.txt').decode()[-30000:])" "$RUNNER_TEMP"/atlas-evidence-*.zip
           test $code -eq 0 -o $code -eq 3      # 3: nothing failed, something could not be checked here
 
@@ -172,7 +177,7 @@ jobs:
             sudo loginctl enable-linger "$USER"      # a person who is logged in has this session already
             export XDG_RUNTIME_DIR="/run/user/$(id -u)" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus"
           fi
-          uv run --no-project --python 3.12 dev/try_autostart.py --atlas "$(command -v atlas)" --home "$RUNNER_TEMP/atlas-home"
+          uv run --no-project --python 3.12 dev/try_autostart.py --atlas "$(command -v atlas)" --home "$(cygpath -w "$HOME/atlas-try" 2>/dev/null || echo "$HOME/atlas-try")"
 
   # `atlas qa` with a real app in a real emulator; on Windows the machines of GitHub offer no fast one
   android:
@@ -189,7 +194,7 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
           tools="$ANDROID_HOME/cmdline-tools/latest/bin"; image='system-images;android-34;default;x86_64'
-          yes | "$tools/sdkmanager" --install emulator platform-tools "$image" > /dev/null
+          (yes || true) 2> /dev/null | "$tools/sdkmanager" --install emulator platform-tools "$image" > /dev/null
           echo no | "$tools/avdmanager" create avd --force --name atlas --package "$image"
       - name: a scenario
         run: |

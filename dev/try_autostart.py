@@ -58,11 +58,11 @@ def _plan(program: str, home: str, env: dict) -> dict | None:
     """Step 1: prepare the home, then ask the plan the program itself would print."""
     r = _result([program, "setup", "--yes"], env={**env, "ATLAS_HOME": home})
     if r.returncode != 0:
-        _say(False, f"1. setup: exit {r.returncode}")
+        _say(False, f"1. setup: exit {r.returncode}: {(r.stdout + r.stderr)[-1500:]}")
         return None
     r = _result([program, "--home", home, "--json", "scheduler", "plan"], env=env)
     if r.returncode != 0:
-        _say(False, f"1. scheduler plan: exit {r.returncode}")
+        _say(False, f"1. scheduler plan: exit {r.returncode}: {(r.stdout + r.stderr)[-1500:]}")
         return None
     try:
         plan = json.loads(r.stdout)

@@ -48,7 +48,8 @@ class ReviewError(ValueError):
 
 def _git(repo: Path, *args: str) -> str:
     try:
-        proc = subprocess.run(("git", "-C", str(repo), *args), capture_output=True, text=True,
+        # no program that the repository's own settings name: a worker may have written there
+        proc = subprocess.run(("git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", str(repo), *args), capture_output=True, text=True,
                               timeout=60, check=False, encoding="utf-8", errors="replace")
     except (subprocess.TimeoutExpired, OSError) as exc:
         raise ReviewError(f"git failed: {exc}", code="git_error") from exc

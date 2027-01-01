@@ -11,14 +11,14 @@ _spec = importlib.util.spec_from_file_location("evidence", Path(__file__).resolv
 ev = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ev)
 
-RULES = [[r"/Users/someone/project", "<WORKSPACE>"]]
+RULES = [[r"/Volumes/someone/project", "<WORKSPACE>"]]
 
 JUNIT = """<?xml version="1.0"?>
 <testsuites>
   <testsuite name="suite" tests="2">
-    <testcase classname="a" file="/Users/someone/project/tests/test_a.py" name="one"/>
-    <testcase classname="a" file="/Users/someone/project/tests/test_b.py" name="two">
-      <failure message="/Users/someone/project failed">traceback at /Users/someone/project/x.py line 3</failure>
+    <testcase classname="a" file="/Volumes/someone/project/tests/test_a.py" name="one"/>
+    <testcase classname="a" file="/Volumes/someone/project/tests/test_b.py" name="two">
+      <failure message="/Volumes/someone/project failed">traceback at /Volumes/someone/project/x.py line 3</failure>
     </testcase>
   </testsuite>
 </testsuites>
@@ -30,10 +30,10 @@ def test_xml_cleaned_in_parsed_values_and_still_parses(tmp_path):
     root = ET.fromstring(out)                       # the file parses after cleaning
     cases = list(root.iter("testcase"))
     assert "<WORKSPACE>" in cases[0].get("file")
-    assert "/Users/someone" not in cases[0].get("file")
+    assert "/Volumes/someone" not in cases[0].get("file")
     failure = cases[1].find("failure")
     assert "<WORKSPACE>" in failure.text
-    assert "/Users/someone" not in failure.text
+    assert "/Volumes/someone" not in failure.text
     target = tmp_path / "results.xml"
     target.write_bytes(out)
     ev.check_file(target)                           # and check_file agrees
@@ -62,7 +62,7 @@ def test_windows_path_in_json_is_found_in_the_decoded_string():
 
 
 def test_json_at_any_depth_and_keys():
-    doc = {"a/b": ["/Users/someone/project/x", {"deep": "/Users/someone/project/y"}], "n": 1.5, "b": True, "z": None}
+    doc = {"a/b": ["/Volumes/someone/project/x", {"deep": "/Volumes/someone/project/y"}], "n": 1.5, "b": True, "z": None}
     out = ev.clean_json(json.dumps(doc).encode("utf-8"), RULES)
     cleaned = json.loads(out)
     assert "<WORKSPACE>" in cleaned["a/b"][0]
@@ -77,7 +77,7 @@ def test_equal_keys_after_cleaning_are_an_error():
 
 
 def test_jsonl_is_cleaned_line_by_line():
-    data = b'{"path": "/Users/someone/project/a"}\n\n{"path": "/Users/someone/project/b"}\n'
+    data = b'{"path": "/Volumes/someone/project/a"}\n\n{"path": "/Volumes/someone/project/b"}\n'
     out = ev.clean_jsonl(data, RULES)
     lines = [json.loads(x) for x in out.decode("utf-8").splitlines() if x.strip()]
     assert lines == [{"path": "<WORKSPACE>/a"}, {"path": "<WORKSPACE>/b"}]
@@ -143,10 +143,10 @@ def test_clean_command(tmp_path, capsys):
     source, target = tmp_path / "source", tmp_path / "target"
     (source / "sub").mkdir(parents=True)
     (source / "sub" / "file.xml").write_text(JUNIT, encoding="utf-8")
-    (source / "someone-report.txt").write_text("ran at /Users/someone/project", encoding="utf-8")
+    (source / "someone-report.txt").write_text("ran at /Volumes/someone/project", encoding="utf-8")
     (source / "link.xml").symlink_to(source / "sub" / "file.xml")
     rules = tmp_path / "rules.json"
-    rules.write_text(json.dumps([["/Users/someone/project", "<WORKSPACE>"], ["someone", "reviewer"]]), encoding="utf-8")
+    rules.write_text(json.dumps([["/Volumes/someone/project", "<WORKSPACE>"], ["someone", "reviewer"]]), encoding="utf-8")
     assert ev.main(["clean", str(rules), str(source), str(target)]) == 0
     cleaned = ET.fromstring((target / "sub" / "file.xml").read_bytes())
     assert "<WORKSPACE>" in next(cleaned.iter("testcase")).get("file")
@@ -175,14 +175,14 @@ def test_count_command(tmp_path, capsys):
 def test_leftovers(tmp_path):
     file = tmp_path / "cleaned.xml"
     file.write_bytes(ev.clean_xml(JUNIT.encode("utf-8"), RULES))
-    assert ev.leftovers(file, [r"/Users/someone", r"<WORKSPACE>"]) == [r"<WORKSPACE>"]
+    assert ev.leftovers(file, [r"/Volumes/someone", r"<WORKSPACE>"]) == [r"<WORKSPACE>"]
     plain = tmp_path / "plain.txt"
     plain.write_text("nothing here", encoding="utf-8")
-    assert ev.leftovers(plain, [r"/Users/someone"]) == []
+    assert ev.leftovers(plain, [r"/Volumes/someone"]) == []
 
 
 def test_a_line_separator_inside_a_string_does_not_end_a_json_line():
-    data = '{"path": "a\u2028/Users/someone/project"}\n'.encode()
+    data = '{"path": "a\u2028/Volumes/someone/project"}\n'.encode()
     assert json.loads(ev.clean_jsonl(data, RULES)) == {"path": "a\u2028<WORKSPACE>"}
 
 

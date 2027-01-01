@@ -8,19 +8,22 @@ Python packages are downloaded from PyPI unless --wheels names a folder that has
 
 PASSED   checked here, and right          FAILED   checked here, and wrong          BLOCKED  could not be checked here
 Exit code: 0 the core checks passed; 1 something failed; 3 nothing failed, but a core check was blocked.
-usage: verify.py [--out FOLDER] [--wheels FOLDER] [--keep]"""
+usage: verify.py [--out FOLDER] [--wheels FOLDER] [--with-pi] [--keep]"""
 import argparse
 import hashlib
+import io
 import json
 import os
 import platform
 import re
 import runpy
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 import tomllib
 import zipfile
 from pathlib import Path
@@ -30,19 +33,31 @@ WINDOWS = sys.platform == "win32"
 SYSTEM = {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux")
 SCRIPTS, EXE = ("Scripts", ".exe") if WINDOWS else ("bin", "")
 rows, logs = [], {}
+PI = "@earendil-works/pi-coding-agent@1.12.0"
+# The programs behind Pi's grep and find, for a Windows computer that has none: address, SHA-256, and the one file of it that is used
+SEARCH = {"rg.exe": ("https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-x86_64-pc-windows-msvc.zip", "f418ae83e63046a94a7b5f3a44bf3a169f66e689164856ecee02547131c73931"),
+          "fd.exe": ("https://github.com/sharkdp/fd/releases/download/v10.5.2/fd-v10.5.2-x86_64-pc-windows-msvc.zip", "7edac75ef96b7e9a01ebb251a21ee86ea365a09adcfb865f1ec3346a906153b6")}
+
+
+def rules_for(*temps) -> list[tuple[str, int, str]]:
+    """Everything personal as (regular expression, flags, replacement), in the order clean() replaces it."""
+    out: list[tuple[str, int, str]] = []
+    for t in temps:
+        for form in {str(t), str(t).replace("\\", "\\\\"), Path(t).as_posix()}:
+            out.append((re.escape(form), 0, "<TEMP>"))
+    home = str(Path.home())
+    for form in {home, home.replace("\\", "\\\\"), Path(home).as_posix()}:
+        out.append((re.escape(form), 0, "<HOME>"))
+    for private in {Path.home().name, os.environ.get("USERNAME", ""), os.environ.get("USER", ""), platform.node(), platform.node().split(".")[0]}:
+        if len(private) > 2:
+            out.append((re.escape(private), re.IGNORECASE, "<PRIVATE>"))
+    return out
 
 
 def clean(text: str, *temps) -> str:
     """Nothing personal leaves this computer: no user name, no computer name, no home path."""
-    for t in temps:
-        for form in {str(t), str(t).replace("\\", "\\\\"), Path(t).as_posix()}:
-            text = text.replace(form, "<TEMP>")
-    home = str(Path.home())
-    for form in {home, home.replace("\\", "\\\\"), Path(home).as_posix()}:
-        text = text.replace(form, "<HOME>")
-    for private in {Path.home().name, os.environ.get("USERNAME", ""), os.environ.get("USER", ""), platform.node(), platform.node().split(".")[0]}:
-        if len(private) > 2:
-            text = re.sub(re.escape(private), "<PRIVATE>", text, flags=re.IGNORECASE)
+    for pattern, flags, replacement in rules_for(*temps):
+        text = re.sub(pattern, replacement, text, flags=flags)
     return text
 
 
@@ -56,7 +71,7 @@ def required(system: str, table: dict) -> tuple[list[str], list[str]]:
     """The ids one system must pass, in two sorted lists: the sandbox's own tests, and those that need the real Pi."""
     ids = list(dict.fromkeys((table.get(system) or {}).get("required") or []))
     pi = sorted(i for i in ids if i.startswith("tests/test_real_pi.py::"))
-    rest = sorted(i for i in ids if not i.startswith("tests/test_real_pi.py::"))
+    rest = sorted(i for i in ids if not i.startswith("tests/test_real_pi.py::") and "::test_the_real_codex_" not in i)      # that one: on GitHub only
     return rest, pi
 
 
@@ -79,9 +94,78 @@ def judge(problems: list[str], found: dict[str, str], ids: list[str]) -> tuple[s
     return "BLOCKED", f"{len(left)} of {len(ids)} could not be tried: " + ", ".join(short(l) for l in left[:3])
 
 
+def seat(system: str, environ: dict) -> tuple[str, str] | None:
+    """What the row "a session with a desktop" says, or None when the system has no such row."""
+    if system != "windows":
+        return None
+    if environ.get("SSH_CONNECTION") or environ.get("SSH_CLIENT"):
+        return "BLOCKED", "this is a connection from another computer; start the kit at the desktop"
+    return "PASSED", ""
+
+
+def admin(system: str) -> bool:
+    """True when this check runs with administrator rights; only Windows has this question."""
+    if system != "windows":
+        return False
+    import ctypes
+    return bool(ctypes.windll.shell32.IsUserAnAdmin())
+
+
+def bring_pi(run, base: Path, path: str) -> str | None:
+    """Brings the real Pi into base/pi with a private npm cache; the new PATH that starts with it,
+    or None when no Pi could come. Nothing is called when node or npm is missing."""
+    npm = shutil.which("npm")
+    if shutil.which("node") is None or npm is None:
+        return None
+    prefix, private = base / "pi", base / "pi-npm"
+    made = run("the real Pi: install", npm, "install", "--global", "--prefix", str(prefix), "--ignore-scripts", "--no-audit", "--no-fund", PI,
+               npm_config_cache=str(private / "cache"), npm_config_userconfig=str(private / "npmrc"), npm_config_update_notifier="false")[0]
+    if not made:
+        return None
+    where = prefix if WINDOWS else prefix / "bin"
+    return f"{where}{os.pathsep}{path}"
+
+
+def bring_search(base: Path, path: str, fetch=None) -> tuple[str, str]:
+    """(the new PATH, what went wrong or ""). A download that is not exactly the known file is not unpacked."""
+    folder = base / "search"
+    folder.mkdir(exist_ok=True)
+    for name, (address, sha) in SEARCH.items():
+        if shutil.which(name, path=path):
+            continue
+        try:
+            data = fetch(address) if fetch else urllib.request.urlopen(address, timeout=60).read()
+            if hashlib.sha256(data).hexdigest() != sha:
+                return path, f"{name}: the download is not the known file"
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                (folder / name).write_bytes(z.read(next(n for n in z.namelist() if n.endswith("/" + name))))
+        except (OSError, zipfile.BadZipFile, StopIteration) as e:
+            return path, f"{name}: {e}"
+    return f"{folder}{os.pathsep}{path}", ""
+
+
+def kit_xml(data: bytes, *temps) -> bytes:
+    """sandbox.xml as bytes that still parse, cleaned with the rules of dev/evidence.py."""
+    evidence = runpy.run_path(str(HERE / "src" / "dev" / "evidence.py"))
+    return evidence["clean_xml"](data, [(re.compile(pattern, flags), replacement) for pattern, flags, replacement in rules_for(*temps)])
+
+
+def discard(base: Path) -> None:
+    """Removes the whole temporary folder; a read-only file must not stop it."""
+    def unwritable(func, path, _):
+        try:
+            os.chmod(path, stat.S_IWRITE)
+            func(path)
+        except OSError:
+            pass
+    shutil.rmtree(base, onexc=unwritable)
+    if base.exists():
+        print(f"left behind: {base}", flush=True)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--out", type=Path, default=Path.cwd()); ap.add_argument("--wheels", type=Path); ap.add_argument("--keep", action="store_true")
+    ap.add_argument("--out", type=Path, default=Path.cwd()); ap.add_argument("--wheels", type=Path); ap.add_argument("--with-pi", action="store_true"); ap.add_argument("--keep", action="store_true")
     a = ap.parse_args()
     if sys.version_info < (3, 12):
         print("Python 3.12 or later is needed"); return 3
@@ -91,6 +175,8 @@ def main() -> int:
     old = next(iter(sorted(HERE.glob("dist/previous/atlas_core-*.whl"))), None)
     if not wheel:
         print("this folder has no dist/atlas_core-*.whl; unpack the whole kit"); return 3
+    if a.with_pi:
+        print("about 20 minutes; please leave this window open", flush=True)
     base = Path(tempfile.mkdtemp(prefix="atlas-check-")).resolve()
     env = {k: v for k, v in os.environ.items() if not k.startswith(("ATLAS_", "PYTHON", "UV_", "PIP_", "VIRTUAL_ENV"))}
     env |= {"ATLAS_TARGET_HOME": str(base / "user"), "ATLAS_COORDINATION_DIR": str(base / "coordination"), "PYTHONDONTWRITEBYTECODE": "1"}
@@ -121,6 +207,11 @@ def main() -> int:
 
     before = {p: p.stat().st_mtime_ns for p in (Path.home() / ".atlas", Path.home() / ".atlas" / "config") if p.exists()}
     try:
+        if (session := seat(SYSTEM, os.environ)) is not None:
+            report("a session with a desktop", session[0], session[1], core=False)
+        if SYSTEM == "windows":
+            high = admin(SYSTEM)
+            report("an ordinary account, not an administrator", "BLOCKED" if high else "PASSED", "started as administrator; the check means more without" if high else "", core=False)
         report("this system", "PASSED", f"{SYSTEM}, {platform.machine()}, {platform.release()}, Python {platform.python_version()}" + (", with uv" if uv else ", with pip"))
         venv, installed = environment("current", wheel, "pytest==8.4.2")
         if not report("install the package", "PASSED" if installed else "BLOCKED", "" if installed else "see the log; downloading needs a network, or use --wheels"):
@@ -150,11 +241,18 @@ def main() -> int:
             wanted = tomllib.loads((HERE / "src" / "dev" / "sandbox-tests.toml").read_text(encoding="utf-8"))
             ids, real_pi = required(SYSTEM, wanted)
             gate = runpy.run_path(str(HERE / "src" / "dev" / "sandbox_gate.py"))
-            pi = bool(real_pi) and shutil.which("pi") is not None
+            brought = None
+            if real_pi and not shutil.which("pi") and a.with_pi:
+                brought = bring_pi(run, base, env["PATH"])
+            way = brought or env["PATH"]
+            if WINDOWS and a.with_pi and real_pi:
+                way, wrong = bring_search(base, way)
+                logs["the search programs"] = wrong or "there"
+            pi = bool(real_pi) and (shutil.which("pi") is not None or brought is not None)
             files = sorted({i.partition("::")[0] for i in ids} | ({"tests/test_real_pi.py"} if pi else set()))
             found, problems, xml = {}, [], base / "sandbox.xml"
             if files:
-                run("sandbox tests", python(venv), "-m", "pytest", "-q", "-p", "no:cacheprovider", "-rs", *files, "--junitxml", xml, ok=(), cwd=HERE / "src", timeout=3600, ATLAS_VM="1", PYTHONPATH=HERE / "src" / "core", **({"ATLAS_REAL_PI": "1"} if pi else {}))
+                run("sandbox tests", python(venv), "-m", "pytest", "-q", "-p", "no:cacheprovider", "-rs", *files, "--junitxml", xml, ok=(), cwd=HERE / "src", timeout=3600, ATLAS_VM="1", PYTHONPATH=HERE / "src" / "core", **({"ATLAS_REAL_PI": "1"} if pi else {}), PATH=way)
                 if xml.is_file():
                     found = gate["states"](gate["ElementTree"].parse(xml).getroot())
                     problems = gate["verdict"](found, wanted[SYSTEM])
@@ -162,8 +260,10 @@ def main() -> int:
             report("the sandbox keeps what it must: files, network, processes, workers, checks, schedules", *judge([p for p in problems if "test_real_pi" not in p], found, ids), core=False)
             if pi:
                 report("the real Pi works in the sandbox (stand-in model)", *judge(problems, found, real_pi), core=False)
+            elif shutil.which("node") is None:
+                report("the real Pi works in the sandbox (stand-in model)", "BLOCKED", "Node.js is not installed; the rest was checked", core=False)
             else:
-                report("the real Pi works in the sandbox (stand-in model)", "BLOCKED", "Pi is not installed; npm install -g @earendil-works/pi-coding-agent", core=False)
+                report("the real Pi works in the sandbox (stand-in model)", "BLOCKED", f"Pi is not installed; npm install -g {PI}", core=False)
 
         # a damaged installation must say so, and installing again must put it right
         site = Path(run("where", python(venv), "-c", "import croniter, pathlib; print(pathlib.Path(croniter.__file__).parent)")[2].strip())
@@ -186,15 +286,21 @@ def main() -> int:
             else:
                 why = "it only knew macOS" if SYSTEM != "macos" else "see the log"
                 report("upgrade from the previous version", "FAILED" if SYSTEM == "macos" else "BLOCKED", why, core=SYSTEM == "macos")
+        tried = False
         for tool, argv, place in (("uv tool", [uv, "tool", "install", "--python", sys.executable, "--constraints", HERE / "constraints.txt", wheel], {"UV_TOOL_DIR": base / "uvt", "UV_TOOL_BIN_DIR": base / "uvb"}),
                                   ("pipx", [shutil.which("pipx"), "install", "--python", sys.executable, wheel], {"PIPX_HOME": base / "pxt", "PIPX_BIN_DIR": base / "pxb", "PIPX_MAN_DIR": base / "pxm"})):
-            if not argv[0] or a.wheels:
-                report(f"install with {tool}", "BLOCKED", f"{tool.split()[0]} is not installed" if not argv[0] else "needs a network", core=False)
+            if a.wheels:
+                report(f"install with {tool}", "BLOCKED", "needs a network", core=False)
                 continue
+            if not argv[0]:
+                continue
+            tried = True
             out = base / ("uvb" if tool == "uv tool" else "pxb")
             ok = run(f"{tool}: install", *argv, **place)[0] and version in run(f"{tool}: version", out / f"atlas{EXE}", "version")[2]
             gone = run(f"{tool}: uninstall", argv[0], *(["tool"] if tool == "uv tool" else []), "uninstall", "atlas-core", **place)[0] and not (out / f"atlas{EXE}").exists()
             report(f"install and uninstall with {tool}", "PASSED" if ok and gone else "FAILED", core=False)
+        if not tried and not a.wheels:
+            report("install with uv tool or pipx", "BLOCKED", "neither uv nor pipx is installed", core=False)
         remover = [uv, "pip", "uninstall", "--python", python(venv), "atlas-core"] if uv else [python(venv), "-m", "pip", "uninstall", "-y", "atlas-core"]
         ok = run("uninstall", *remover)[0]
         report("uninstalling removes the program and keeps the home", "PASSED" if ok and not (venv / SCRIPTS / f"atlas{EXE}").exists() and (home / "atlas-home.json").is_file() else "FAILED")
@@ -216,17 +322,39 @@ def finish(a, base: Path, before: dict) -> int:
     summary = {"schema": "atlas-verification/1", "result": result, "system": SYSTEM, "release": platform.release(), "machine": platform.machine(), "python": platform.python_version(),
                "evidence": "native run on this system", "package": next(iter((HERE / "dist").glob("*.whl"))).name, "checks": rows}
     summary["package_sha256"] = hashlib.sha256((HERE / "dist" / summary["package"]).read_bytes()).hexdigest()
+    left: list[str] = []
+    extra: dict[str, bytes] = {}
+    if (base / "sandbox.json").is_file():
+        text = clean((base / "sandbox.json").read_text(encoding="utf-8"), base, HERE)
+        try:
+            json.loads(text)
+            extra["sandbox.json"] = text.encode("utf-8")
+        except ValueError:
+            left.append("sandbox.json")
+    if (base / "sandbox.xml").is_file() and (HERE / "src" / "dev" / "evidence.py").is_file():
+        try:
+            extra["sandbox.xml"] = kit_xml((base / "sandbox.xml").read_bytes(), base, HERE)
+        except Exception:
+            left.append("sandbox.xml")
+    if left:
+        summary["left_out"] = left
     a.out.mkdir(parents=True, exist_ok=True)
     archive = a.out / f"atlas-evidence-{SYSTEM}-{time.strftime('%Y%m%d-%H%M%S')}.zip"
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("result.json", clean(json.dumps(summary, indent=2, ensure_ascii=False), base, HERE))
         z.writestr("log.txt", clean("\n".join(f"===== {k}\n{v}" for k, v in logs.items()), base, HERE))
-        if (base / "sandbox.json").is_file():
-            z.writestr("sandbox.json", clean((base / "sandbox.json").read_text(encoding="utf-8"), base, HERE))
+        for name, data in extra.items():
+            z.writestr(name, data)
+        text = clean(json.dumps(summary, indent=2, ensure_ascii=False), base, HERE)
+        try:
+            json.loads(text)
+        except ValueError:
+            left.append("result.json")
+            text = json.dumps({"schema": "atlas-verification/1", "result": result, "left_out": sorted(set(left))})
+        z.writestr("result.json", text)
     if a.keep:
         print(f"kept: {base}")
     else:
-        shutil.rmtree(base, ignore_errors=True)
+        discard(base)
     print(f"\n{result}: {sum(r['state'] == 'PASSED' for r in rows)} passed, {sum(r['state'] == 'FAILED' for r in rows)} failed, {sum(r['state'] == 'BLOCKED' for r in rows)} blocked\nevidence: {archive}")
     return code
 
