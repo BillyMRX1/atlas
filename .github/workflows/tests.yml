@@ -89,7 +89,7 @@ jobs:
           else
             "$py" atlas-verify-$system/verify.py --out "$RUNNER_TEMP" || code=$?
           fi
-          test $code -eq 0 -o $code -eq 3 || python -c "import sys, zipfile; print(zipfile.ZipFile(sys.argv[1]).read('log.txt').decode()[-30000:])" "$RUNNER_TEMP"/atlas-evidence-*.zip
+          test $code -eq 0 -o $code -eq 3 || PYTHONIOENCODING=utf-8 python -c "import sys, zipfile; print(zipfile.ZipFile(sys.argv[1]).read('log.txt').decode()[-30000:])" "$RUNNER_TEMP"/atlas-evidence-*.zip
           "$py" "$GITHUB_WORKSPACE/dev/traces.py" after "$RUNNER_TEMP/traces.json" --ignore "file:*com.apple.*"      # macOS makes folders for its own services at any time
           test $code -eq 0 -o $code -eq 3      # 3: nothing failed, something could not be checked here
       - name: The starter where only uv is there leaves nothing of uv's

@@ -325,6 +325,9 @@ def main() -> int:
             else:
                 report("the real Pi works in the sandbox (stand-in model)", "BLOCKED", f"Pi is not installed; npm install -g {PI}", core=False)
 
+            if WINDOWS:          # some tests kill a run on purpose; the next run would remove its empty profile, and here there is none
+                run("remove the profiles of killed runs", python(venv), "-c", "from atlas_core import cage; cage.tidy()")
+
         # a damaged installation must say so, and installing again must put it right
         site = Path(run("where", python(venv), "-c", "import croniter, pathlib; print(pathlib.Path(croniter.__file__).parent)")[2].strip())
         if site.is_dir():

@@ -469,6 +469,12 @@ def _profiles():
     return names
 
 
+def tidy():
+    """What the next run would do first: remove the profiles of killed runs, and leave those of runs that live. For a check that has no next run."""
+    if os.name == "nt":
+        _sweep(_api())
+
+
 def _sweep(api):
     """Remove the container profiles of runs that are gone: a job handle on the name means the run lives; no handle and last error 2 means a killed launcher left its profile.
     What such a run was given on the window station goes too. Never raises."""

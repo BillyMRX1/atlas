@@ -127,7 +127,7 @@ jobs:
             $env:PATH = "C:\atlas-search;$env:PATH"
           }
           "ATLAS_WHO=$who", "ATLAS_OUT=$out", "ATLAS_ROOT=$root" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-          Start-Service sshd
+          Restart-Service sshd -Force            # it may run already, with other settings
           Set-Content "$out\inside.cmd" @"
           @echo off
           cd /d "$root"

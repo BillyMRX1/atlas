@@ -249,6 +249,18 @@ def test_the_sweep_leaves_the_living_and_removes_the_dead(world, monkeypatch):
     assert opened == [(0x4, live), (0x4, dead)] and deleted == [dead] and forgotten == [[SID]]
 
 
+def test_tidy_is_the_sweep_of_the_next_run(monkeypatch):
+    swept = []
+    monkeypatch.setattr(cage, "_api", lambda: "api")
+    monkeypatch.setattr(cage, "_sweep", swept.append)
+    monkeypatch.setattr(cage, "os", SimpleNamespace(name="posix"))
+    cage.tidy()
+    assert swept == []
+    monkeypatch.setattr(cage, "os", SimpleNamespace(name="nt"))
+    cage.tidy()
+    assert swept == ["api"]
+
+
 def test_the_sweep_leaves_what_an_error_five_says(world):
     dead = "atlas.run." + "b" * 32
     monkeypatch = None                     # the world fixture has already made the last error 5

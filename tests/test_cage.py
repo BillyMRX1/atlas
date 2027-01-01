@@ -254,19 +254,22 @@ def test_real_no_other_process_can_be_opened_and_no_rights_are_left_on_the_user_
 
 @WIN
 def test_real_the_profile_of_a_killed_run_goes_with_the_next_one(tmp_path):
-    """A killed launcher leaves its container profile behind; the next run sweeps it away."""
-    a = tmp_path / "a"
-    p = start(a, "import time\ntime.sleep(60)")
-    mark = json.loads((a.parent / "spec.json").read_text(encoding="utf-8"))["mark"]
-    end = time.monotonic() + 60
-    while mark not in cage._profiles() and time.monotonic() < end:
-        time.sleep(0.1)
-    assert mark in cage._profiles()
-    p.kill()
-    p.communicate(timeout=60)
-    time.sleep(1)
-    go(a, "pass")
-    assert mark not in cage._profiles()
+    """A killed launcher leaves its container profile behind; the next run sweeps it away, and so does tidy, where no run follows."""
+    for name, after in (("a", lambda a: go(a, "pass")), ("b", lambda a: cage.tidy())):
+        a = tmp_path / name / "a"
+        p = start(a, "import time\ntime.sleep(60)")
+        mark = json.loads((a.parent / "spec.json").read_text(encoding="utf-8"))["mark"]
+        end = time.monotonic() + 60
+        while mark not in cage._profiles() and time.monotonic() < end:
+            time.sleep(0.1)
+        assert mark in cage._profiles()
+        cage.tidy()
+        assert mark in cage._profiles()          # it lives: its profile stays
+        p.kill()
+        p.communicate(timeout=60)
+        time.sleep(1)
+        after(a)
+        assert mark not in cage._profiles()
 
 
 @WIN
