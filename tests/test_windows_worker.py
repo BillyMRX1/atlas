@@ -109,27 +109,27 @@ def test_a_name_that_windows_does_not_show_stays_as_it_is(tmp_path, code):
     assert json.loads(r.stdout) == ([True] * 4 + ["ENOENT"] if code == "EPERM" else [code] * 5), r.stderr
 
 
-def test_the_windows_worker_is_offered_no_tool_that_hangs():
-    """Pi's grep and find read the output of a program of their own, which a Windows container cannot do; elsewhere they stay."""
+def test_a_worker_is_offered_only_the_search_that_works():
+    """Without rg or fd, Pi's grep or find would fail in the middle of the work."""
     def tools(**kw):
         a = pi.options("pi", model="m", fs="project", **kw)
         return a[a.index("--tools") + 1].split(",")
     assert tools(write=False) == ["read", "grep", "find", "ls"] and tools(write=True) == ["read", "grep", "find", "ls", "edit", "write"]
-    assert tools(write=False, search=False) == ["read", "ls"] and tools(write=True, search=False) == ["read", "ls", "edit", "write"]
+    assert tools(write=False, search=()) == ["read", "ls"] and tools(write=True, search=()) == ["read", "ls", "edit", "write"]
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
-def test_node_says_no_to_a_pipe_and_yes_to_shared_output(tmp_path):
+def test_node_starts_programs_with_any_output_and_only_fork_is_refused(tmp_path):
     (tmp_path / "first.cjs").write_text(vsandbox.NODE_FIRST)
     (tmp_path / "ask.mjs").write_text(
-        "import cp, {spawn, spawnSync, execFileSync, execSync, execFile, fork} from 'node:child_process';"
-        "const me = process.execPath, a = ['-e', 'process.exit(3)'], out = [spawnSync(me, a).error.code, spawnSync(me, a, {stdio: 'inherit'}).status,"
-        " spawnSync(me, a, {stdio: ['ignore', 'inherit', 'inherit']}).status, spawnSync(me, a, {stdio: ['ignore', 'pipe', 'inherit']}).error.code];"
-        "for (const f of [() => spawn(me, a), () => execFileSync(me, a), () => execSync('exit 3'), () => execFile(me, a, () => {}), () => fork('x.js')])"
-        " { try { f(); out.push('ran'); } catch (e) { out.push(e.code); } }"
-        "spawn(me, a, {stdio: 'ignore'}).on('exit', (c) => console.log(JSON.stringify([...out, c])));")
+        "import {spawn, spawnSync, execFileSync, execSync, execFile, fork} from 'node:child_process';"
+        "const me = process.execPath, a = ['-e', 'process.exit(3)'], out = [spawnSync(me, a).status, spawnSync(me, a, {stdio: 'inherit'}).status,"
+        " spawnSync(me, a, {stdio: ['ignore', 'pipe', 'inherit']}).status];"
+        "for (const f of [() => execFileSync(me, a), () => execSync('exit 3')]) { try { f(); out.push('ran'); } catch (e) { out.push(e.status); } }"
+        "for (const f of [() => fork('x.js'), () => spawn(me, a, {stdio: ['ignore', 'pipe', 'pipe', 'ipc']})]) { try { f(); out.push('ran'); } catch (e) { out.push(e.code); } }"
+        "execFile(me, a, (e) => { out.push(e.code); spawn(me, a, {stdio: 'ignore'}).on('exit', (c) => console.log(JSON.stringify([...out, c]))); });")
     r = subprocess.run(["node", "--require", str(tmp_path / "first.cjs"), str(tmp_path / "ask.mjs")], capture_output=True, text=True, timeout=30)
-    assert json.loads(r.stdout) == ["EACCES", 3, 3, "EACCES"] + ["EACCES"] * 5 + [3], r.stderr
+    assert json.loads(r.stdout) == [3, 3, 3, 3, 3, "EACCES", "EACCES", 3, 3], r.stderr
 
 
 def test_script_of_a_plain_program_is_itself(tmp_path):
@@ -331,7 +331,7 @@ def test_real_what_a_worker_leaves_behind_is_ended_first(box):
     r = box.run("writer", "const cp=require('child_process'),fs=require('fs');cp.spawn(process.execPath,['-e'," + json.dumps(child) +
                 ".replace('PARENT',process.pid)],{detached:true,stdio:'ignore'}).unref();"
                 "while(!fs.existsSync('began'));out.write('done')")
-    assert r["status"] == "succeeded" and (box.proj / "began").read_text() == "x"          # the control: it did run
+    assert r["status"] == "succeeded" and (box.proj / "began").is_file() and (box.proj / "began").read_text() == "x", r          # the control: it did run
     mark = json.loads((box.paths.jobs / f"{r['job_id']}.json").read_text())["mark"]
     assert not owned.Marked(mark).pids()
     assert "late" not in [p.name for p in box.proj.iterdir()] and (box.proj / "a.txt").read_text() == "a"
@@ -388,7 +388,7 @@ def test_the_program_copies_of_a_run_are_deleted_with_its_end(env, end):
     assert sorted(p.name for p in (env.paths.jobs / job).iterdir()) == ["work"]
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="its stand-in for Pi is a shell script")
+@pytest.mark.skipif(sys.platform == "win32" or platforms.sandbox_refusal() is not None, reason="its stand-in for Pi is a shell script, and it needs a sandbox")
 def test_the_result_is_stored_before_the_copies_are_deleted(env, monkeypatch):
     """Deleting the real Pi takes seconds; nobody should wait for it, least of all after a cancel."""
     from atlas_core import runner

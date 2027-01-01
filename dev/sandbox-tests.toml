@@ -132,3 +132,4 @@ required = [
 "tests/test_staging.py::test_a_link_in_the_project_is_never_written_through" = "modes and links of Unix"
 "tests/test_staging.py::test_the_right_to_run_a_file_is_kept_and_other_bits_are_not" = "modes and links of Unix"
 "tests/test_staging.py::test_a_folder_may_take_the_place_of_a_link" = "modes and links of Unix"
+"tests/test_windows_worker.py::test_the_result_is_stored_before_the_copies_are_deleted" = "its stand-in for Pi is a shell script"

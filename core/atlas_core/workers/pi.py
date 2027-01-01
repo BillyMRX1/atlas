@@ -5,7 +5,7 @@ import json
 import os
 import re
 import shutil
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -22,7 +22,8 @@ PROVIDER_ID = "atlas-local"
 KEY_ENV = HARNESSES["pi"].key_env
 PROFILE = "local-worker.sb"
 READ, WRITE = "read,grep,find,ls", "read,grep,find,ls,edit,write"
-SEARCH = ("grep", "find")          # Pi starts a program of its own for these and reads its output; a Windows container forbids that pipe
+SEARCH = ("grep", "find")          # Pi's grep and find start programs of their own (rg, fd) and read their output
+STUB = 500_000          # the real rg.exe and fd.exe have several megabytes
 THINKING = frozenset({"off", "minimal", "low", "medium", "high"})
 
 
@@ -112,12 +113,57 @@ def install_folder(program: Path) -> Path:
     return program.parent.parent / "install"
 
 
-def options(program_file: str, *, model, write, fs, no_tools: bool = False, thinking: str = "low", search: bool = True) -> list[str]:
+def search_programs(path: str | None) -> dict[str, Path]:
+    """The programs Pi starts for grep and find: rg and fd, first in the user's own Pi folder, then in `path`, where
+    fd may also be called fdfind. A key is missing when nothing was found."""
+    own = Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi" / "agent") / "bin"
+    found: dict[str, Path] = {}
+    for name, names in (("rg", ("rg",)), ("fd", ("fd", "fdfind"))):
+        mine = own / (name + ".exe" if platforms.WINDOWS else name)
+        if mine.is_file():
+            found[name] = mine.resolve()
+            continue
+        for alt in names:
+            hit = shutil.which(alt, path=path)
+            if hit is not None and (not platforms.WINDOWS or Path(hit).suffix.lower() == ".exe"):
+                found[name] = Path(hit).resolve()
+                break
+    return found
+
+
+def offer_search(agent_dir: Path, path: str | None) -> tuple[str, ...]:
+    """The search programs copied into this run's agent folder, and the names of Pi's tools that will work. The agent
+    folder is one the worker may write, but nothing is started from it: Atlas never runs a program there, and the
+    copies live only inside the same sandbox. A file over 64 MB, or a copy that fails, counts as not found; so does a tiny one
+    on Windows, where Scoop and Chocolatey put stubs into PATH that only start the real program elsewhere."""
+    bin_dir = Path(agent_dir) / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    programs = search_programs(path)
+    offered = []
+    for tool, name in (("grep", "rg"), ("find", "fd")):
+        src = programs.get(name)
+        if src is None:
+            continue
+        dst = bin_dir / (name + ".exe" if platforms.WINDOWS else name)
+        try:
+            if not (STUB if platforms.WINDOWS else 0) <= src.stat().st_size <= 64 * 1024 * 1024:
+                continue
+            shutil.copyfile(src, dst)
+            dst.chmod(0o755)
+        except OSError:
+            dst.unlink(missing_ok=True)
+            continue
+        offered.append(tool)
+    return tuple(offered)
+
+
+def options(program_file: str, *, model, write, fs, no_tools: bool = False, thinking: str = "low",
+            search: Collection[str] = SEARCH) -> list[str]:
     """Pi's own options, from the program and '-p' to the last '--'; the prompt follows as the last argument."""
     argv = [program_file, "-p", "--mode", "json", "--no-session", "--offline", "--no-extensions", "--no-skills",
             "--no-prompt-templates", "--no-themes", "--no-mcp", "--no-approve",
             "--provider", PROVIDER_ID, "--model", model, "--thinking", thinking]
-    tools = [t for t in (WRITE if write else READ).split(",") if search or t not in SEARCH]
+    tools = [t for t in (WRITE if write else READ).split(",") if t not in SEARCH or t in search]
     argv += ["--no-tools"] if (fs == "none" or no_tools) else ["--tools", ",".join(tools)]
     return [*argv, "--"]
 
@@ -269,9 +315,10 @@ def fenced(run: Run, agent_dir: Path) -> tuple[list[str], Path | None]:
     if node:
         read += [Path(node), Path(node).resolve()]
     keep, manifest = _fence(run, agent_dir, read, always_stage=False)
+    search = () if (run.no_tools or run.filesystem == "none") else offer_search(agent_dir, run.env.get("PATH"))
     try:
         argv = bubble.command(keep, options(str(program), model=run.model, write=run.write,
-                                            fs=run.filesystem, no_tools=run.no_tools))
+                                            fs=run.filesystem, no_tools=run.no_tools, search=search))
     except owned.SandboxUnavailable as e:
         if manifest is not None:
             vsandbox.remove_tree(run.job_dir / "stage")
@@ -297,10 +344,11 @@ def boxed(run: Run, agent_dir: Path, *, inside: int | None = None) -> tuple[winf
         inside = winfence.free_port() if at else None
     env = {"PI_CODING_AGENT_DIR": str(Path(agent_dir).resolve()), "PI_OFFLINE": "1", "PI_SKIP_VERSION_CHECK": "1",
            "PI_TELEMETRY": "0", "TMPDIR": str((run.job_dir / "tmp").resolve())}
+    search = () if (run.no_tools or run.filesystem == "none") else offer_search(agent_dir, run.env.get("PATH"))
     try:
         box = winfence.prepare(keep, [*map(str, start),
                                       *options(str(program), model=run.model, write=run.write,
-                                                fs=run.filesystem, no_tools=run.no_tools, search=False)[1:]],
+                                                fs=run.filesystem, no_tools=run.no_tools, search=search)[1:]],
                                env, run.job_dir, inside_port=inside)
     except owned.SandboxUnavailable as e:
         if (run.job_dir / "stage").exists():

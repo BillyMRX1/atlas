@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from atlas_core import release
+from atlas_core import platforms, release
 from atlas_core.fsutil import read_json
 from atlas_core.paths import AtlasPaths
 from atlas_core.release import (
@@ -79,7 +79,7 @@ def rel_env(tmp_path, monkeypatch):
         for root, dirs, files in os.walk(runtime):
             for name in dirs + files:
                 p = Path(root) / name
-                if not p.is_symlink():
+                if not platforms.is_link(p):
                     with contextlib.suppress(OSError):
                         os.chmod(p, 0o755)
         with contextlib.suppress(OSError):
@@ -111,14 +111,23 @@ def test_install_exports_only_committed_content(rel_env, repo):
 def test_installed_files_are_read_only_and_keep_executable_bits(rel_env, repo):
     rec = install(rel_env, repo, build_env=fake_build)
     folder = rel_env.runtime / "versions" / rec["id"]
-    for root, dirs, files in os.walk(folder):
-        for name in dirs + files:
-            p = Path(root) / name
-            if p.is_symlink():
-                continue
-            assert not p.lstat().st_mode & 0o222, f"still writable: {p}"
-    assert (folder / "bin" / "atlas").stat().st_mode & 0o111
-    assert (folder / "RELEASE.json").stat().st_mode & 0o444
+    if platforms.WINDOWS:
+        import stat
+        for root, dirs, files in os.walk(folder):
+            for name in dirs + files:
+                p = Path(root) / name
+                if platforms.is_link(p):
+                    continue
+                assert p.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY, f"still writable: {p}"
+    else:
+        for root, dirs, files in os.walk(folder):
+            for name in dirs + files:
+                p = Path(root) / name
+                if p.is_symlink():
+                    continue
+                assert not p.lstat().st_mode & 0o222, f"still writable: {p}"
+        assert (folder / "bin" / "atlas").stat().st_mode & 0o111
+        assert (folder / "RELEASE.json").stat().st_mode & 0o444
     assert verify(rel_env, rec["id"])["ok"] is True
 
 
@@ -155,10 +164,14 @@ def test_activate_switches_and_current_is_relative(rel_env, repo):
     res = activate(rel_env, rid)
     assert res == {"id": rid, "previous": None}
     current = rel_env.runtime / "current"
-    assert current.is_symlink()
+    assert platforms.is_link(current)
     target = os.readlink(current)
-    assert not os.path.isabs(target)
-    assert target == f"versions/{rid}"
+    if platforms.WINDOWS:
+        assert os.path.isabs(target)
+        assert target == str(rel_env.runtime / "versions" / rid)
+    else:
+        assert not os.path.isabs(target)
+        assert target == f"versions/{rid}"
     assert current.resolve() == (rel_env.runtime / "versions" / rid).resolve()
     assert active(rel_env) == rid
     history = read_json(rel_env.runtime / "history.json")
@@ -180,8 +193,9 @@ def test_activating_a_damaged_release_is_refused_and_current_stays(rel_env, repo
         activate(rel_env, rid)
     assert exc.value.code == "damaged"
     current = rel_env.runtime / "current"
-    assert current.is_symlink()
-    assert os.readlink(current) == f"versions/{rid}"
+    assert platforms.is_link(current)
+    expected = str(folder) if platforms.WINDOWS else f"versions/{rid}"
+    assert os.readlink(current) == expected
     assert active(rel_env) == rid
     with pytest.raises(ReleaseError) as exc:
         activate(rel_env, "../evil")
@@ -284,3 +298,95 @@ def test_ids_can_never_name_another_folder(tmp_path, monkeypatch, bad):
             call(p, bad)
         assert e.value.code == "invalid"
     assert (tmp_path / "rt" / "keep").exists()
+
+
+def _windows_form(monkeypatch):
+    """Run the Windows junction form of the switch on any system: a symlink stands in for a junction."""
+    if platforms.WINDOWS:
+        return
+    monkeypatch.setattr(release.platforms, "WINDOWS", True)
+    monkeypatch.setattr(release.platforms, "make_link", lambda at, target: os.symlink(target, at))
+
+
+def _second_release(rel_env, repo):
+    (repo / "core" / "x.py").write_text("X = 2\n")
+    (repo / "pyproject.toml").write_text('[project]\nname = "atlas-fixture"\nversion = "1.5.0"\n')
+    _git(repo, "commit", "-qam", "bump")
+    return install(rel_env, repo, build_env=fake_build)
+
+
+def test_current_leads_to_the_right_folder_through_every_switch(rel_env, repo, monkeypatch):
+    _windows_form(monkeypatch)
+    first = install(rel_env, repo, build_env=fake_build)
+    second = _second_release(rel_env, repo)
+
+    def through_current():
+        return (rel_env.runtime / "current" / "core" / "x.py").read_text()
+
+    activate(rel_env, first["id"])
+    assert through_current() == "X = 1\n"
+    activate(rel_env, second["id"])
+    assert through_current() == "X = 2\n"
+    assert rollback(rel_env)["id"] == first["id"]
+    assert through_current() == "X = 1\n"
+    assert active(rel_env) == first["id"]
+
+
+def test_an_interrupted_switch_is_repaired(rel_env, repo, monkeypatch):
+    _windows_form(monkeypatch)
+    first = install(rel_env, repo, build_env=fake_build)
+    second = _second_release(rel_env, repo)
+    activate(rel_env, first["id"])
+    current = rel_env.runtime / "current"
+    stranded = rel_env.runtime / ".previous.4242.tmp"
+    os.rename(current, stranded)                          # a switch that died between its two renames
+    platforms.make_link(rel_env.runtime / ".current.4343.tmp",
+                        str(rel_env.runtime / "versions" / second["id"]))
+    res = activate(rel_env, second["id"])
+    assert res == {"id": second["id"], "previous": first["id"]}
+    assert active(rel_env) == second["id"]
+    assert (rel_env.runtime / "current" / "core" / "x.py").read_text() == "X = 2\n"
+    assert list(rel_env.runtime.glob(".previous.*.tmp")) == []
+    assert list(rel_env.runtime.glob(".current.*.tmp")) == []
+
+
+def test_a_failing_second_rename_brings_the_old_one_back(rel_env, repo, monkeypatch):
+    _windows_form(monkeypatch)
+    first = install(rel_env, repo, build_env=fake_build)
+    second = _second_release(rel_env, repo)
+    activate(rel_env, first["id"])
+    real_rename = os.rename
+
+    def failing(src, dst):
+        if Path(src).name.startswith(".current."):
+            raise OSError(5, "denied")
+        return real_rename(src, dst)
+
+    monkeypatch.setattr(release.os, "rename", failing)
+    with pytest.raises(ReleaseError) as exc:
+        activate(rel_env, second["id"])
+    assert exc.value.code == "environment"
+    assert active(rel_env) == first["id"]
+    assert (rel_env.runtime / "current" / "core" / "x.py").read_text() == "X = 1\n"
+    monkeypatch.setattr(release.os, "rename", real_rename)   # only the rename: undo() would also drop the fixture's ATLAS_RUNTIME_DIR
+    res = activate(rel_env, second["id"])                 # the leftover link is cleaned and the switch works
+    assert res["id"] == second["id"] and res["previous"] == first["id"]
+    assert active(rel_env) == second["id"]
+
+
+def test_switching_changes_nothing_in_versions(rel_env, repo, monkeypatch):
+    _windows_form(monkeypatch)
+    first = install(rel_env, repo, build_env=fake_build)
+    second = _second_release(rel_env, repo)
+    ids = [first["id"], second["id"]]
+
+    def digests():
+        return {rid: release._digest(rel_env.runtime / "versions" / rid, frozenset()) for rid in ids}
+
+    before = digests()
+    activate(rel_env, second["id"])
+    activate(rel_env, first["id"])
+    rollback(rel_env)
+    assert digests() == before
+    assert sorted(p.name for p in (rel_env.runtime / "versions").iterdir()) == sorted(ids)
+    assert all(rec["active"] is (rec["id"] == second["id"]) for rec in installed(rel_env))

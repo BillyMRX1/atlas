@@ -5,7 +5,7 @@ Production runs an installed, unchangeable copy of Atlas under ``paths.runtime``
 
   versions/<id>/            one installed release; all files and folders read-only
   versions/<id>/RELEASE.json
-  current -> versions/<id>  symbolic link with a RELATIVE target
+  current -> versions/<id>  a RELATIVE symlink (Unix) or a junction to the full path (Windows)
   history.json              list of {"id", "activated_at", "previous"}; newest last
   .lock
 
@@ -283,12 +283,53 @@ def active(paths: AtlasPaths) -> str | None:
     return None
 
 
+def _remove_link(p: Path) -> None:
+    """Remove one link and never what it leads to: a junction goes by os.rmdir, a symlink by os.unlink."""
+    if os.path.isjunction(p):
+        os.rmdir(p)
+    else:
+        os.unlink(p)
+
+
+def _switch(paths: AtlasPaths, folder: Path) -> str | None:
+    """Point `current` at *folder* on Windows, where it is a junction and os.replace cannot replace it.
+
+    Leftover links of interrupted switches are removed first; a switch that died between its two
+    renames (current gone, a `.previous.*.tmp` link left) is repaired before anything else.
+    Returns the id that was active before this switch, or None.
+    """
+    runtime = paths.runtime
+    current = runtime / "current"
+    if not os.path.lexists(current):
+        for old in sorted(runtime.glob(".previous.*.tmp")):
+            if is_link(old):
+                os.rename(old, current)
+                break
+    for name in (".previous.*.tmp", ".current.*.tmp"):
+        for p in sorted(runtime.glob(name)):
+            if is_link(p):
+                _remove_link(p)
+    previous = active(paths)
+    tmp = runtime / f".current.{os.getpid()}.tmp"
+    platforms.make_link(tmp, str(folder))
+    old = runtime / f".previous.{os.getpid()}.tmp"
+    had_current = os.path.lexists(current)
+    if had_current:
+        os.rename(current, old)
+    try:
+        os.rename(tmp, current)
+    except OSError as exc:
+        if had_current:
+            os.rename(old, current)
+        raise ReleaseError(f"cannot point current at the release: {exc}", code="environment")
+    if had_current:
+        _remove_link(old)
+    return previous
+
+
 def activate(paths: AtlasPaths, release_id: str) -> dict:
     """Point `current` at *release_id* atomically and append to history.json."""
     _check_id(release_id)
-    if platforms.WINDOWS:
-        raise ReleaseError("side-by-side runtime versions are not available on Windows, because a running program cannot be replaced there. "
-                           "Install each version into its own environment instead; see docs/installation.md", code="unsupported")
     _ensure_dir(paths.runtime)
     with file_lock(paths.runtime / ".lock"):
         folder = _release_dir(paths, release_id)
@@ -299,12 +340,15 @@ def activate(paths: AtlasPaths, release_id: str) -> dict:
         current = paths.runtime / "current"
         if os.path.lexists(current) and not is_link(current):
             raise ReleaseError(f"{current} exists and is not a symbolic link", code="conflict")
-        previous = active(paths)
-        tmp = paths.runtime / f".current.{os.getpid()}.tmp"
-        if os.path.lexists(tmp):
-            os.unlink(tmp)
-        os.symlink(f"versions/{release_id}", tmp)
-        os.replace(tmp, current)
+        if platforms.WINDOWS:
+            previous = _switch(paths, folder)             # a junction: two renames, never os.replace
+        else:
+            previous = active(paths)
+            tmp = paths.runtime / f".current.{os.getpid()}.tmp"
+            if os.path.lexists(tmp):
+                os.unlink(tmp)
+            platforms.make_link(tmp, f"versions/{release_id}")
+            os.replace(tmp, current)
         history = read_json(paths.runtime / "history.json", [])
         if not isinstance(history, list):
             history = []

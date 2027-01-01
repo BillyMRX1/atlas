@@ -84,8 +84,6 @@ Run the installer again. Your home is not part of the installation. If a package
 
 ## Several versions side by side (managed releases)
 
-Not on Windows: there, install each version into its own environment.
-
 This keeps several versions side by side, checks every file against a record, and can go back to the previous version. It needs a git clone and installs committed files only.
 
 ```sh
@@ -96,6 +94,8 @@ bin/atlas runtime activate <release-id>
 ```
 
 `activate` asks for a code in a terminal. The command is then `~/.local/share/atlas/current/bin/atlas`; Atlas does not change your `PATH`.
+
+On Windows, write `uv run atlas` for `bin/atlas` in the clone; the command is then `%USERPROFILE%\.local\share\atlas\current\bin\atlas.cmd`. `current` is a junction there, so no administrator is needed. Connect AI tools from a normal installation: several of them cannot start a `.cmd` file.
 
 ## For development
 

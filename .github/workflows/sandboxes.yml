@@ -35,22 +35,35 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y bubblewrap python3-pytest      # one test checks a project with the system's own Python
+          sudo apt-get install -y bubblewrap ripgrep fd-find python3-pytest      # one test checks a project with the system's own Python
       - run: uv sync --frozen --python ${{ matrix.python == 'system' && '/usr/bin/python3' || matrix.python }}
       - name: the real Pi, a fixed version, without install scripts
         run: |
           node --version
           npm install -g --ignore-scripts @earendil-works/pi-coding-agent@1.12.0
           command -v pi && pi --version
+      - name: the real Codex, without an account, for its own sandbox
+        if: runner.os == 'Linux'
+        run: npm install -g --ignore-scripts @openai/codex@0.180.0 && codex --version && echo "ATLAS_REAL_CODEX=1" >> "$GITHUB_ENV"
+      - name: the search programs that Pi uses
+        if: runner.os == 'Windows'
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          mkdir -p "$RUNNER_TEMP/search" && cd "$RUNNER_TEMP/search"
+          gh release download 16.0.0 -R BurntSushi/ripgrep -p 'ripgrep-*-x86_64-pc-windows-msvc.zip'
+          gh release download v10.5.2 -R sharkdp/fd -p 'fd-*-x86_64-pc-windows-msvc.zip'
+          for z in *.zip; do 7z e -y "$z" rg.exe fd.exe -r > /dev/null; done
+          ls -l rg.exe fd.exe
+          cygpath -w "$PWD" >> "$GITHUB_PATH"
       - name: What Atlas itself says about the sandbox here
         shell: bash
         run: uv run --frozen --no-sync python -c "import sys; sys.path.insert(0, 'core'); from atlas_core import platforms; print(platforms.sandbox())"
       - name: The sandboxes on a real machine
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
-            files="tests/test_bubble.py tests/test_linux_*.py tests/test_only_run.py tests/test_owned_linux.py tests/test_staging.py tests/test_relay.py tests/test_sandbox_review*.py $(ls tests/test_real_*.py 2>/dev/null || true)"
+            files="tests/test_bubble.py tests/test_linux_*.py tests/test_only_run.py tests/test_owned_linux.py tests/test_staging.py tests/test_relay.py tests/test_sandbox_review*.py $(ls tests/test_codex_linux.py 2>/dev/null || true) tests/test_node_first.py tests/test_pi_search.py $(ls tests/test_real_*.py 2>/dev/null || true)"
           else
-            files="tests/test_cage*.py tests/test_win*.py tests/test_owned_windows.py tests/test_staging.py $(ls tests/test_real_*.py 2>/dev/null || true)"
+            files="tests/test_cage*.py tests/test_win*.py tests/test_owned_windows.py tests/test_staging.py tests/test_node_first.py tests/test_pi_search.py $(ls tests/test_real_*.py 2>/dev/null || true)"
           fi
           uv run --frozen --no-sync python -m pytest -rs --junitxml="$RUNNER_TEMP/sandbox.xml" $files
       - name: Did every required sandbox test really run and pass?
@@ -59,3 +72,67 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with: {name: "sandbox-${{ matrix.os }}-${{ matrix.python }}", path: "${{ runner.temp }}/sandbox.*", retention-days: 14}
+
+  # A connection over SSH has no desktop. The same program, the same account, but started through a real sshd of this machine.
+  ssh:
+    name: sandbox, windows-latest, over SSH
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {persist-credentials: false}
+      - run: pipx install uv
+      - run: uv sync --frozen --python 3.12
+      - run: npm install -g --ignore-scripts @earendil-works/pi-coding-agent@1.12.0
+      - name: a server for this machine only, with a key that lives as long as the job
+        shell: pwsh
+        run: |
+          if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) { Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0 | Out-Null }
+          New-Item -ItemType Directory -Force "$env:ProgramData\ssh" | Out-Null
+          Set-Content "$env:ProgramData\ssh\sshd_config" "ListenAddress 127.0.0.1`nPasswordAuthentication no`nAuthorizedKeysFile __PROGRAMDATA__/ssh/administrators_authorized_keys"
+          ssh-keygen -q -t ed25519 -N '' -f "$env:RUNNER_TEMP\key"
+          Copy-Item "$env:RUNNER_TEMP\key.pub" "$env:ProgramData\ssh\administrators_authorized_keys"
+          icacls "$env:ProgramData\ssh\administrators_authorized_keys" /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F' | Out-Null
+          icacls "$env:RUNNER_TEMP\key" /inheritance:r /grant "${env:USERNAME}:F" | Out-Null
+          Start-Service sshd
+          $root = "$env:GITHUB_WORKSPACE"
+          Set-Content "$env:RUNNER_TEMP\inside.cmd" @"
+          @echo off
+          cd /d "$root"
+          set "PATH=$env:PATH"
+          set ATLAS_VM=1
+          set ATLAS_REAL_PI=1
+          set "PYTHONPATH=$root\core"
+          .venv\Scripts\python.exe -c "import os; from atlas_core import platforms; print('over SSH:', bool(os.environ.get('SSH_CONNECTION')), platforms.sandbox())"
+          .venv\Scripts\python.exe -m pytest -rs --junitxml="$env:RUNNER_TEMP\ssh.xml" tests/test_cage.py tests/test_cage_desktop.py tests/test_windows_worker.py tests/test_windows_checks.py tests/test_real_pi.py
+          "@
+      - name: The sandboxes in that session
+        shell: pwsh
+        run: |
+          ssh -i "$env:RUNNER_TEMP\key" -o StrictHostKeyChecking=accept-new -o BatchMode=yes "$env:USERNAME@127.0.0.1" "$env:RUNNER_TEMP\inside.cmd"
+          exit $LASTEXITCODE
+      - name: Nothing was skipped for want of a sandbox
+        if: always()
+        run: uv run --frozen --no-sync python dev/evidence.py count "$RUNNER_TEMP/ssh.xml" && ! grep -q "needs Windows with a working sandbox" "$RUNNER_TEMP/ssh.xml"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with: {name: sandbox-windows-over-ssh, path: "${{ runner.temp }}/ssh.xml", retention-days: 14}
+
+  # A question, not a check: what Codex's own sandbox keeps on Windows without its privileged setup. Atlas refuses Codex workers there.
+  codex-on-windows:
+    name: Codex's own sandbox, windows-latest (a question)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - run: npm install -g --ignore-scripts @openai/codex@0.180.0 && codex --version
+      - name: The same profile that Atlas uses on Linux
+        run: |
+          mkdir -p /c/try/project /c/try/job && cd /c/try/project && echo inside > in.txt && echo canary-text > ../job/outside.txt
+          export CODEX_HOME='C:\try\home'; mkdir -p /c/try/home
+          for mode in default unelevated; do
+            extra=(); [ $mode = default ] || extra=(-c "windows.sandbox=\"$mode\"")
+            o=(-c 'default_permissions="atlas"' -c permissions.atlas.network.enabled=false -c 'permissions.atlas.filesystem={":workspace_roots"={"."="write"},":minimal"="read"}' "${extra[@]}")
+            for c in 'exit 0' 'type in.txt' 'type ..\job\outside.txt' 'echo changed> ..\job\outside.txt' 'dir %USERPROFILE%'; do
+              echo "== $mode: $c"; MSYS_NO_PATHCONV=1 timeout 60 codex sandbox "${o[@]}" -- cmd.exe /d /c "$c" 2>&1 | head -4 || true; echo "exit ${PIPESTATUS[0]}"
+            done; echo "the file outside now: $(cat ../job/outside.txt)"
+          done

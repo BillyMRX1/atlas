@@ -91,7 +91,7 @@ def record(env, j):
 @pytest.mark.parametrize("end,status", [(DONE, "succeeded"), ("sys.exit(3)", "failed"), ("time.sleep(80)", "timeout")], ids=["normal end", "failure", "timeout"])
 def test_a_detached_process_ends_with_its_worker(box, end, status):
     worker(box, "pi", end)
-    j = go(box, timeout=4 if status == "timeout" else 40)      # a slow computer needs more than 4 s to start the worker
+    j = go(box, timeout=12 if status == "timeout" else 40)      # a slow computer needs more than 4 s to start the worker; the worker itself stays 80
     assert j["status"] == status and pids(box.beat) and still(box.beat), j
     assert any(re.match(r"the worker left \d process", n) for n in j["notes"])
 

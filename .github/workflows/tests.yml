@@ -66,7 +66,7 @@ jobs:
       - name: Tests that need no sandbox
         run: |
           uv sync --frozen --python ${{ matrix.python }}
-          uv run --frozen --no-sync python -m pytest tests/portable tests/test_setup.py
+          uv run --frozen --no-sync python -m pytest -rs tests/portable tests/test_setup.py tests/test_release.py tests/test_release_real.py tests/test_evidence.py tests/test_qa_systems.py tests/test_try_autostart.py tests/test_kit_desktop.py
       - name: The package, installed, damaged, removed (manual/verify.py)
         run: |
           uv run --frozen --no-sync python manual/make_kits.py "$RUNNER_TEMP/kits" --online
@@ -144,3 +144,61 @@ jobs:
           sh install.sh --uninstall --yes
           hash -r; ! command -v atlas
           test -f "$HOME/.atlas/atlas-home.json"
+
+  # the file and the commands of `atlas scheduler plan`, really registered with the system, and removed again
+  autostart:
+    name: scheduler at login, ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {persist-credentials: false}
+      - run: pipx install uv || brew install uv
+      - run: uv tool install --python 3.12 . && uv tool dir --bin >> "$GITHUB_PATH"
+      - name: register, run, stop, remove
+        env: {ATLAS_AUTOSTART: "1"}
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo loginctl enable-linger "$USER"      # a person who is logged in has this session already
+            export XDG_RUNTIME_DIR="/run/user/$(id -u)" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus"
+          fi
+          uv run --no-project --python 3.12 dev/try_autostart.py --atlas "$(command -v atlas)" --home "$RUNNER_TEMP/atlas-home"
+
+  # `atlas qa` with a real app in a real emulator; on Windows the machines of GitHub offer no fast one
+  android:
+    name: an Android app under test, ubuntu-latest
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {persist-credentials: false}
+      - run: pipx install uv
+      - run: uv sync --frozen --python 3.12
+      - name: an emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"; image='system-images;android-34;default;x86_64'
+          yes | "$tools/sdkmanager" --install emulator platform-tools "$image" > /dev/null
+          echo no | "$tools/avdmanager" create avd --force --name atlas --package "$image"
+      - name: a scenario
+        run: |
+          export ATLAS_HOME="$RUNNER_TEMP/home"; uv run --frozen --no-sync atlas init
+          cat > "$ATLAS_HOME/config/qa_scenarios.yaml" <<'END'
+          schema_version: 1
+          builds: {settings: {platform: android, package_id: com.android.settings, avd: atlas}}
+          scenarios:
+            open: {build: settings, min_free_ram_gb: 2, steps: [{op: sleep, seconds: 5}, {op: screenshot, name: open}, {op: key, keycode: KEYCODE_BACK}]}
+          END
+          uv run --frozen --no-sync atlas --json qa open | tee "$RUNNER_TEMP/qa.json"
+          python3 - "$RUNNER_TEMP/qa.json" <<'END'
+          import json, sys, pathlib
+          r = json.load(open(sys.argv[1]))
+          assert r["verdict"]["technical"] == r["verdict"]["player_behaviour"] == "passed", r
+          assert next(pathlib.Path(r["evidence_dir"]).glob("open*.png")).stat().st_size > 10_000
+          END
+          ! "$ANDROID_HOME/platform-tools/adb" devices | grep -w device      # the emulator that Atlas started is gone again

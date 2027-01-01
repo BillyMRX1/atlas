@@ -395,27 +395,236 @@ for name in ("pathlib", "pathlib._abc"):
 # Loaded first into every Node of a Windows container; what the program can reach is decided by the container, never here.
 # 1. Node asks for the real name of a path by looking at every parent folder, and a container may not see those. Pi's edit
 #    and write tools stop at that error; this leaves a path as it is where the system forbids the look.
-# 2. Node makes a named pipe for a program whose output it reads. A container may not, and Node then tries other names for
-#    ever, with a whole processor core. This says no at once. Programs that share the output of their parent do start.
+# 2. A Windows AppContainer may open neither Node's named pipes for a child's output nor the null device. So a pipe becomes
+#    a file that the child writes and the caller reads as a stream, and ignored output a file that nobody reads. A running
+#    child gets no input, and what a fork needs stays refused.
 NODE_FIRST = """'use strict';
-const fs = require('fs'), path = require('path');
+const fs = require('fs'), path = require('path'), os = require('os'), stream = require('stream');
 const kept = (e, p) => { if (e && (e.code === 'EPERM' || e.code === 'EACCES')) { fs.lstatSync(p); return path.resolve(String(p)); } throw e; };
 const sync = fs.realpathSync, later = fs.promises.realpath;
 fs.realpathSync = Object.assign((p, o) => { try { return sync(p, o); } catch (e) { return kept(e, p); } }, { native: (p, o) => fs.realpathSync(p, o) });
 fs.promises.realpath = async (p, o) => { try { return await later(p, o); } catch (e) { return kept(e, p); } };
 fs.realpath = Object.assign((p, o, done) => { const cb = done || o; fs.promises.realpath(p).then((r) => cb(null, r), cb); }, { native: (p, o, done) => fs.realpath(p, o, done) });
 const cp = require('child_process');
-const piped = (s) => s === undefined || s === null || s === 'pipe' || s === 'overlapped' || (Array.isArray(s) &&
-  ([0, 1, 2].some((i) => s[i] === undefined || s[i] === null) || s.some((x) => x === 'pipe' || x === 'overlapped' || x === 'ipc')));
 const refusal = (file) => Object.assign(new Error(`the Windows sandbox of Atlas starts no program through a pipe: ${file}`),
   { code: 'EACCES', errno: -4092, syscall: `spawn ${file}`, path: file });
+// 'ignore' is the null device, and a container may not open that either: it gets a file nobody reads.
+const isPipe = (x) => x === 'pipe' || x === 'overlapped';
+// What the caller asked for: the stdio list (undefined or null in the first three are 'pipe'), whether any of the first
+// three is a pipe, and whether fork cannot work here ('ipc' anywhere, or a pipe at place 3 or higher).
+const norm = (stdio) => {
+  let list;
+  if (stdio === undefined || stdio === null) list = ['pipe', 'pipe', 'pipe'];
+  else if (typeof stdio === 'string') list = [stdio, stdio, stdio];
+  else if (Array.isArray(stdio)) list = stdio.slice();
+  else return null;
+  while (list.length < 3) list.push(undefined);      // undefined or null in the first three is 'pipe', as in Node
+  let refuse = false, any = false;
+  for (let i = 0; i < list.length; i++) {
+    if (i < 3 && (list[i] === null || list[i] === undefined)) list[i] = 'pipe';
+    const x = list[i];
+    if (x === 'ipc' || (i > 2 && isPipe(x))) refuse = true;
+    if (i < 3 && (isPipe(x) || x === 'ignore')) any = true;
+  }
+  return { list, refuse, any };
+};
+let dir = null, seq = 0;
+const makeFile = () => {
+  if (dir === null) {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pipes-'));
+    process.on('exit', () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { } });
+  }
+  return path.join(dir, 'p' + (++seq));
+};
+const CHUNK = 65536;
+// A Readable that follows a file the child writes into: about every 20 ms while the child runs, the rest after it ended.
+const follow = (file, child) => {
+  const s = new stream.Readable({ read() { if (fd !== null) poll(); } });
+  let fd = null, pos = 0, gone = false, endedStream = false, timer = null;
+  const finish = () => {
+    if (endedStream) return;
+    endedStream = true;
+    if (timer !== null) { clearTimeout(timer); timer = null; }
+    if (fd !== null) { try { fs.closeSync(fd); } catch (e) { } fd = null; }
+    try { fs.unlinkSync(file); } catch (e) { }
+    s.push(null);
+  };
+  const poll = () => {
+    if (fd === null) return;
+    for (;;) {
+      const buf = Buffer.allocUnsafe(CHUNK);
+      let n;
+      try { n = fs.readSync(fd, buf, 0, CHUNK, pos); } catch (e) { finish(); return; }
+      if (n === 0) break;
+      pos += n;
+      if (!s.push(buf.subarray(0, n))) return;      // backpressure: the next read() starts it again
+    }
+    if (gone) { finish(); return; }
+    if (timer === null) { timer = setTimeout(() => { timer = null; poll(); }, 20); }
+  };
+  const ended = () => {
+    gone = true;
+    if (s.listenerCount('data') === 0 && s.listenerCount('readable') === 0 && !s.readableFlowing) s.resume();
+    poll();
+  };
+  try { fd = fs.openSync(file, 'r'); } catch (e) { setImmediate(() => s.push(null)); return s; }
+  s._end = finish;
+  child.on('exit', ended);
+  child.on('error', ended);
+  return s;
+};
+// The child gets no input: end() without data works, a write with data fails.
+const stdinOf = (child) => {
+  const s = new stream.Writable({
+    write(chunk, enc, cb) { const e = new Error('the Windows sandbox of Atlas gives a running program no input'); e.code = 'EPIPE'; cb(e); },
+    final(cb) { cb(); }
+  });
+  const stop = () => { if (!s.writableEnded && !s.destroyed) { try { s.end(); } catch (e) { } } };
+  child.on('exit', stop);
+  child.on('error', stop);
+  return s;
+};
+// Node's own 'close' comes too early: hold it until every stream we gave has ended, then emit it exactly once.
+const holdClose = (child, streams) => {
+  const emit = child.emit.bind(child);
+  const done = new Set();
+  let held = null, fired = false;
+  child.emit = function (ev, ...args) {
+    if (ev === 'close' && !fired) {
+      if (done.size >= streams.length) { fired = true; return emit('close', ...args); }
+      held = args;
+      return false;
+    }
+    return emit(ev, ...args);
+  };
+  const release = (s) => {
+    if (done.has(s)) return;
+    done.add(s);
+    if (fired || held === null || done.size < streams.length) return;
+    const args = held; held = null; fired = true;
+    emit('close', ...args);
+  };
+  for (const s of streams) {
+    s.on('close', () => release(s));
+    s.on('end', () => release(s));
+  }
+};
 const spawn = cp.ChildProcess.prototype.spawn;
-cp.ChildProcess.prototype.spawn = function (o) { if (piped(o && o.stdio)) throw refusal(o && o.file); return spawn.call(this, o); };
-const given = (a) => a.find((x, i) => i > 0 && x && typeof x === 'object' && !Array.isArray(x)) || {};
-const { spawnSync, execFileSync, execSync } = cp;
-cp.spawnSync = (...a) => piped(given(a).stdio) ? { pid: 0, output: null, stdout: null, stderr: null, status: null, signal: null, error: refusal(a[0]) } : spawnSync(...a);
-cp.execFileSync = (...a) => { if (piped(given(a).stdio)) throw refusal(a[0]); return execFileSync(...a); };
-cp.execSync = (...a) => { if (piped(given(a).stdio)) throw refusal(a[0]); return execSync(...a); };
+cp.ChildProcess.prototype.spawn = function (o) {
+  const n = norm(o && o.stdio);
+  if (n === null) return spawn.call(this, o);
+  if (n.refuse) throw refusal(o && o.file);
+  if (!n.any) return spawn.call(this, o);
+  const opts = { ...(o || {}) }, streams = [], fds = [], thrown = [];
+  opts.stdio = n.list.slice();
+  for (let i = 0; i < 3; i++) {
+    const given = n.list[i];
+    if (!isPipe(given) && given !== 'ignore') continue;
+    const file = makeFile();
+    if (given === 'ignore') {
+      fs.closeSync(fs.openSync(file, 'w'));
+      const fd = fs.openSync(file, i === 0 ? 'r' : 'w');
+      fds.push(fd); opts.stdio[i] = fd; thrown.push(file);
+    } else if (i === 0) {
+      fs.closeSync(fs.openSync(file, 'w'));
+      const fd = fs.openSync(file, 'r');
+      fds.push(fd); opts.stdio[i] = fd; thrown.push(file);
+      streams[0] = stdinOf(this);
+    } else {
+      const fd = fs.openSync(file, 'w');
+      fds.push(fd); opts.stdio[i] = fd;
+      streams[i] = follow(file, this);
+    }
+  }
+  let r;
+  try {
+    r = spawn.call(this, opts);
+  } catch (e) {
+    for (const st of streams) if (st && st._end) st._end();
+    throw e;
+  } finally {
+    for (const fd of fds) { try { fs.closeSync(fd); } catch (e) { } }      // the child holds its own copy of the handles
+  }
+  this.stdin = streams[0] || this.stdin;
+  this.stdout = streams[1] || this.stdout;
+  this.stderr = streams[2] || this.stderr;
+  const arr = n.list.slice();
+  for (let i = 0; i < arr.length; i++) arr[i] = streams[i] || null;
+  this.stdio = arr;
+  this.once('exit', () => { for (const f of thrown) { try { fs.unlinkSync(f); } catch (e) { } } });
+  holdClose(this, streams.slice(1).filter(Boolean));
+  return r;
+};
+const syncSpawn = cp.spawnSync;
+// file, args?, options?: the pipes become files; options.input fills the file of place 0 before the child starts.
+const runSync = (file, args, options) => {
+  let a = args, o = options || {};
+  if (a !== null && typeof a === 'object' && !Array.isArray(a) && !ArrayBuffer.isView(a)) { o = a; a = undefined; }
+  const n = norm(o.stdio);
+  if (n === null) return syncSpawn(file, a, o);
+  if (n.refuse) return { pid: 0, output: null, stdout: null, stderr: null, status: null, signal: null, error: refusal(file) };
+  if (!n.any) return syncSpawn(file, a, o);
+  const enc = typeof o.encoding === 'string' && o.encoding !== 'buffer' ? o.encoding : null;
+  const list = n.list.slice(), made = [null, null, null], seen = [false, false, false], fds = [];
+  for (let i = 0; i < 3; i++) {
+    const read = isPipe(list[i]);
+    if (!read && list[i] !== 'ignore') continue;
+    made[i] = makeFile(); seen[i] = read;
+    if (i === 0) {
+      fs.writeFileSync(made[i], !read || o.input === undefined || o.input === null ? '' : o.input);
+      const fd = fs.openSync(made[i], 'r');
+      fds.push(fd); list[i] = fd;
+    } else {
+      const fd = fs.openSync(made[i], 'w');
+      fds.push(fd); list[i] = fd;
+    }
+  }
+  let r;
+  try {
+    r = syncSpawn(file, a, { ...o, stdio: list });
+  } finally {
+    for (const fd of fds) { try { fs.closeSync(fd); } catch (e) { } }
+  }
+  if (r.error) {
+    for (const f of made) if (f !== null) { try { fs.unlinkSync(f); } catch (e) { } }
+    return { ...r, output: [null, null, null], stdout: null, stderr: null };
+  }
+  const grab = (i) => {
+    let buf;
+    try { buf = fs.readFileSync(made[i]); } catch (e) { buf = Buffer.alloc(0); }
+    try { fs.unlinkSync(made[i]); } catch (e) { }
+    return !seen[i] ? null : enc ? buf.toString(enc) : buf;
+  };
+  const out = [null, made[1] === null ? null : grab(1), made[2] === null ? null : grab(2)];
+  if (made[0] !== null) { try { fs.unlinkSync(made[0]); } catch (e) { } }
+  return { ...r, output: out, stdout: out[1], stderr: out[2] };
+};
+cp.spawnSync = (file, args, options) => runSync(file, args, options);
+const text = (x) => (x === null || x === undefined ? '' : Buffer.isBuffer(x) ? x.toString('utf8') : String(x));
+const failed = (file, args, r) => {
+  const e = new Error('Command failed: ' + file + (Array.isArray(args) && args.length ? ' ' + args.join(' ') : '') + '\\n' + text(r.stderr));
+  Object.assign(e, { status: r.status, signal: r.signal, stdout: r.stdout, stderr: r.stderr, output: r.output, pid: r.pid });
+  return e;
+};
+cp.execFileSync = (file, args, options) => {
+  let a = args, o = options || {};
+  if (a !== null && typeof a === 'object' && !Array.isArray(a) && !ArrayBuffer.isView(a)) { o = a; a = undefined; }
+  const held = o.stdio === undefined;
+  const r = runSync(file, a, o);
+  if (held && r.stderr) process.stderr.write(r.stderr);
+  if (r.error) throw r.error;
+  if (r.status !== 0) throw failed(file, a, r);
+  return r.stdout;
+};
+cp.execSync = (command, options) => {
+  const o = { ...(options && typeof options === 'object' ? options : {}), shell: (options && options.shell) || true };
+  const held = o.stdio === undefined;
+  const r = runSync(command, [], o);
+  if (held && r.stderr) process.stderr.write(r.stderr);
+  if (r.error) throw r.error;
+  if (r.status !== 0) throw failed(command, [], r);
+  return r.stdout;
+};
 require('module').syncBuiltinESMExports();
 """
 

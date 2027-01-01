@@ -102,9 +102,11 @@ class AtlasPaths:
         return cur if is_link(cur) and cur.resolve() == self.source.resolve() else self.source
 
     def program(self, name: str) -> Path:
-        """What a harness starts: `atlas` or `atlas-mcp`. A package installs them next to its Python; elsewhere they are in bin/."""
-        if platforms.WINDOWS:       # pip and uv make an .exe in both cases; the scripts in bin/ need a Unix shell
-            return Path(sys.executable).parent / f"{name}.exe"
+        """What a harness starts: `atlas` or `atlas-mcp`. A package installs them next to its Python; elsewhere they are in bin/.
+        On Windows pip and uv make an .exe; a managed release has only bin/atlas.cmd, and not every tool can start a .cmd."""
+        if platforms.WINDOWS:
+            exe, cmd = Path(sys.executable).parent / f"{name}.exe", self.launch_root / "bin" / f"{name}.cmd"
+            return cmd if not PACKAGED and not exe.is_file() and cmd.is_file() else exe
         return Path(sys.executable).parent / name if PACKAGED else self.launch_root / "bin" / name
 
     # the user's content
