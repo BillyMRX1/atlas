@@ -27,7 +27,7 @@ It tries all of this in a throwaway home: starting, help, creating a home, an ag
 | `UNSUPPORTED` | Atlas does not offer this on Windows yet, and said so |
 | `NOT TESTED` | needs you, a model or an account |
 
-"A worker that could not be confined is refused: `PASSED`" means that the protection works. Workers themselves are `UNSUPPORTED`.
+"A worker that could not be confined is refused: `PASSED`" means that the protection works.
 
 The report stays on your computer. Atlas replaces no file: a second run needs another file name. It has no keys, and your user name, computer name and folders are replaced. Please read it before you pass it on.
 
@@ -56,15 +56,11 @@ Run it in the folder that you downloaded. The first replaces Atlas with itself, 
 
 ## 5. The sandbox trial (20 minutes, mostly waiting, for those who received the kit)
 
-Atlas has a sandbox for Windows that nobody has used at the desktop of an ordinary computer yet. It turns itself on only where a short trial on your own computer shows that it closes; otherwise Atlas refuses workers and checks ([windows.md](windows.md#workers-and-checks)). The kit `atlas-verify-windows-VERSION.zip` tries it for us. It is not on the release page yet.
+Atlas has a sandbox for Windows. It turns itself on only where a short trial on your own computer shows that it closes; otherwise Atlas refuses workers and checks ([windows.md](windows.md#workers-and-checks)). It was tried on GitHub's machines and on one Windows 11 computer, not yet by a person at the desktop of an ordinary one. The kit `atlas-verify-windows-VERSION.zip` does that. It is not on the release page yet.
 
-Unpack it, open its folder in PowerShell on the computer itself, not over SSH, and run it with Python 3.12 or later:
+Unpack the whole ZIP, open the new folder and double-click **`START-HERE.cmd`**. The window stays open at the end.
 
-```powershell
-py verify.py
-```
-
-It works in a temporary folder, with harmless files of its own. Only one lies elsewhere: a small file `atlas-cage-probe.txt` in your user folder, to see that the sandbox cannot read it; it is removed again. It needs no administrator, starts no model, and downloads Python packages from PyPI. It runs the same sandbox tests as GitHub's machine: files, network, processes, workers, checks and schedules. If you have [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent), it also tries the real Pi with a stand-in for the model.
+It needs Python 3.12 or later, or [uv](https://docs.astral.sh/uv/getting-started/installation/). It brings [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) and two search programs, in a temporary folder, and works with harmless files of its own. Only one lies elsewhere: a small file `atlas-cage-probe.txt` in your user folder, to see that the sandbox cannot read it; it is removed again. It needs no administrator and no model. It runs the same sandbox tests as GitHub's machine: files, network, processes, workers, checks and schedules, and the real Pi with a stand-in for the model.
 
 Look at the two lines **the sandbox keeps what it must** and **the real Pi works in the sandbox**. `PASSED`, `FAILED` and `BLOCKED` are all useful answers. At the end the program names a zip file with the evidence. Look into it, then send it to the person who gave you the kit.
 

@@ -115,7 +115,6 @@ jobs:
           set ATLAS_REAL_PI=1
           set "PYTHONPATH=$root\core"
           .venv\Scripts\python.exe -c "import os; from atlas_core import platforms; print('over SSH:', bool(os.environ.get('SSH_CONNECTION')), platforms.sandbox())"
-          .venv\Scripts\python.exe dev\try_desktop.py
           .venv\Scripts\python.exe -m pytest -rs --junitxml="$env:RUNNER_TEMP\ssh.xml" tests/test_cage.py tests/test_cage_desktop.py tests/test_windows_worker.py tests/test_windows_checks.py tests/test_real_pi.py
           "@
       - name: The sandboxes in that session

@@ -466,7 +466,7 @@ def appcontainer_trial() -> dict:
                                        ("it wrote in a closed folder", os.listdir(shut) != ["kept.txt"]), ("it reached the network", len(seen) != 1)) if bad]
         if wrong == ["no-desktop"]:
             return answer(UNAVAILABLE, "in this session Windows starts no ordinary program in a container: the session has no desktop (a connection "
-                          "over SSH, or a service), and one made for the run did not help. Use a terminal on the desktop of this computer")
+                          "over SSH, or a service), and Atlas could not let the container into it. Use a terminal on the desktop of this computer")
         if not wrong:
             return answer(VERIFIED, "Windows AppContainer, tried on this computer")
         return answer(UNVERIFIED, failed + ("; ".join(wrong) + "; " + " ".join((t.stderr or "").split()))[:300])

@@ -96,7 +96,7 @@ def run(spec, cmd):
             raise Refused("the process that watches this run is gone")
     _sweep(api)
     try:
-        with job(spec) as job_handle, container(spec["mark"]) as (sid, sid_text), _port(spec, cmd, sid_text) as cmd, granted(sid_text, spec), desktop(sid_text) as seat:
+        with job(spec) as job_handle, container(spec["mark"]) as (sid, sid_text), _port(spec, cmd, sid_text) as cmd, granted(sid_text, spec), desktop(sid_text):
             me = k.GetCurrentProcess()
             dup = []
             buf = None
@@ -125,7 +125,6 @@ def run(spec, cmd):
                 si.dwFlags = 0x100                       # STARTF_USESTDHANDLES
                 si.stdInput, si.stdOutput, si.stdError = dup
                 si.lpAttributeList = ctypes.addressof(buf)
-                si.lpDesktop = seat
                 if not k.CreateProcessW(None, ctypes.create_unicode_buffer(subprocess.list2cmdline(cmd)), None, None, True,
                                         0x80000 | 0x4 | 0x08000000, None, spec["cwd"], byref(si), byref(pi)):
                     raise Refused("cannot start " + cmd[0] + " (winerror " + str(ctypes.get_last_error()) + ")")
@@ -273,8 +272,6 @@ def _api():
         shape(a, "ConvertStringSecurityDescriptorToSecurityDescriptorW", [c_wchar_p, c_uint32, POINTER(c_void_p), POINTER(c_uint32)], c_int)
         shape(a, "ConvertSecurityDescriptorToStringSecurityDescriptorW", [c_void_p, c_uint32, c_uint32, POINTER(c_void_p), POINTER(c_uint32)], c_int)
         shape(a, "FreeSid", [c_void_p], c_void_p)
-        shape(a, "OpenProcessToken", [c_void_p, c_uint32, POINTER(c_void_p)], c_int)
-        shape(a, "GetTokenInformation", [c_void_p, c_uint32, c_void_p, c_uint32, POINTER(c_uint32)], c_int)
         shape(k, "LocalFree", [c_void_p], c_void_p)
         shape(k, "CreateJobObjectW", [c_void_p, c_wchar_p], c_void_p)
         shape(k, "OpenJobObjectW", [c_uint32, c_int, c_wchar_p], c_void_p)
@@ -292,6 +289,7 @@ def _api():
         shape(k, "QueryInformationJobObject", [c_void_p, c_uint32, c_void_p, c_uint32, POINTER(c_uint32)], c_int)
         shape(k, "DuplicateHandle", [c_void_p, c_void_p, c_void_p, POINTER(c_void_p), c_uint32, c_int, c_uint32], c_int)
         shape(k, "GetCurrentProcess", [], c_void_p)
+        shape(k, "GetCurrentThreadId", [], c_uint32)
         shape(k, "GetStdHandle", [c_uint32], c_void_p)
         shape(k, "CloseHandle", [c_void_p], c_int)
         shape(k, "InitializeProcThreadAttributeList", [c_void_p, c_uint32, c_uint32, POINTER(c_size_t)], c_int)
@@ -318,8 +316,7 @@ def _user():
 
         shape("GetProcessWindowStation", [], c_void_p)
         shape("GetUserObjectInformationW", [c_void_p, c_uint32, c_void_p, c_uint32, POINTER(c_uint32)], c_int)
-        shape("CreateDesktopW", [c_wchar_p, c_void_p, c_void_p, c_uint32, c_uint32, POINTER(SecurityAttributes)], c_void_p)
-        shape("CloseDesktop", [c_void_p], c_int)
+        shape("GetThreadDesktop", [c_uint32], c_void_p)
         shape("GetUserObjectSecurity", [c_void_p, POINTER(c_uint32), c_void_p, c_uint32, POINTER(c_uint32)], c_int)
         shape("SetUserObjectSecurity", [c_void_p, POINTER(c_uint32), c_void_p], c_int)
         _USER = u
@@ -347,25 +344,24 @@ def container(name):
         api.advapi32.FreeSid(sid)
 
 
-_ENTRY = re.compile(r"\(([^()]*)\)")
+# What a container gets in a session that no person sees: start there, make windows, list them. No clipboard (0x4), no screen (0x200), no hooks (0x8 of a desktop).
+_STATION, _DESKTOP = "0x20123", "0x200c3"
 
 
-def _with_entry(sddl, sid_text):
-    """The SDDL text with the entry of this container for the window station, before the part after the DACL (S:...), or at the end."""
+def _with_entry(sddl, sid_text, rights=_STATION):
+    """The SDDL text with the entry of this container, before the part after the DACL (S:...), or at the end."""
     head, mark, tail = sddl.partition("S:")
-    return head + "(A;;0x20123;;;" + sid_text + ")" + mark + tail
+    return head + "(A;;" + rights + ";;;" + sid_text + ")" + mark + tail
 
 
 def _without_entry(sddl, sid_text):
-    """The SDDL text with every entry whose last field is this sid, as Windows writes it back, taken out; the other entries stay."""
+    """The SDDL text without the entries of this sid. Everything else stays as it is, letter for letter."""
     head, mark, tail = sddl.partition("S:")
-    prefix = head.partition("(")[0]
-    keep = [m.group(0) for m in _ENTRY.finditer(head) if m.group(1).split(";")[-1] != sid_text]
-    return prefix + "".join(keep) + mark + tail
+    return re.sub(r"\([^()]*;" + re.escape(sid_text) + r"\)", "", head) + mark + tail
 
 
 def _station_read(u, api, k, station):
-    """The security of the window station as an SDDL text. A failure is an OSError with the winerror."""
+    """The security of a window station or desktop as an SDDL text. A failure is an OSError with the winerror."""
     size, dacl = c_uint32(), c_uint32(4)                                            # both calls want a pointer to what is asked
     u.GetUserObjectSecurity(station, byref(dacl), None, 0, byref(size))                       # the first call gives the size
     before = (c_byte * (size.value or 8192))()
@@ -381,7 +377,7 @@ def _station_read(u, api, k, station):
 
 
 def _station_set(u, api, k, station, sddl):
-    """Put an SDDL text on the window station. A failure is an OSError with the winerror."""
+    """Put an SDDL text on a window station or desktop. A failure is an OSError with the winerror."""
     sd = c_void_p()
     rev = c_uint32()
     if not api.advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, byref(sd), byref(rev)):
@@ -393,96 +389,53 @@ def _station_set(u, api, k, station, sddl):
         k.LocalFree(sd)
 
 
-def _who(api):
-    """The user of this process as an SID text."""
-    token, size = c_void_p(), c_uint32()
-    if not api.advapi32.OpenProcessToken(api.kernel32.GetCurrentProcess(), 8, byref(token)):
-        raise Refused("cannot ask who the user is (winerror " + str(ctypes.get_last_error()) + ")")
+def _places(u, k):
+    """The window station and the desktop of this session, each with the rights that a container needs there. None at the desktop of a person (the station
+    shows WSF_VISIBLE): Windows itself admits containers there, and Atlas changes nothing."""
+    station, flags = u.GetProcessWindowStation(), USEROBJECTFLAGS()
+    if not station or not u.GetUserObjectInformationW(station, 1, byref(flags), ctypes.sizeof(flags), None) or flags.dwFlags & 1:
+        return []
+    return [(station, _STATION), (u.GetThreadDesktop(k.GetCurrentThreadId()), _DESKTOP)]
+
+
+def _rights(api, change):
+    """Read, change and write the rights of both places, while no other run does. change(sddl, rights) gives the new text. A failure is an OSError."""
+    k, u = api.kernel32, _user()
+    places = _places(u, k)
+    if not places:
+        return
+    mutex = k.CreateMutexW(None, False, "Local\\atlas-station")
+    if not mutex:
+        raise OSError(ctypes.get_last_error(), "make the lock")
     try:
-        buf, text = (c_void_p * 64)(), c_void_p()
-        if not (api.advapi32.GetTokenInformation(token, 1, buf, ctypes.sizeof(buf), byref(size)) and api.advapi32.ConvertSidToStringSidW(buf[0], byref(text))):
-            raise Refused("cannot ask who the user is (winerror " + str(ctypes.get_last_error()) + ")")
+        if k.WaitForSingleObject(mutex, 10000) not in (0, 0x80):      # 0x80: a run that crashed left it behind; it is ours now
+            raise OSError(ctypes.get_last_error(), "wait for the lock")
         try:
-            return ctypes.wstring_at(text.value)
+            for handle, rights in places:
+                before = _station_read(u, api, k, handle)
+                after = change(before, rights)
+                if after != before:
+                    _station_set(u, api, k, handle, after)
         finally:
-            api.kernel32.LocalFree(text)
+            k.ReleaseMutex(mutex)
     finally:
-        api.kernel32.CloseHandle(token)
-
-
-def _desk(user, sid_text):
-    """Who may use the desktop of a run. Windows asks twice for a container: for its own entry, and for its user without the group of administrators.
-    So the user stands here by name: for an administrator the owner would be that group."""
-    return "D:P(A;;GA;;;" + user + ")(A;;0x200c3;;;" + sid_text + ")S:(ML;;NW;;;LW)"
+        k.CloseHandle(mutex)
 
 
 @contextmanager
 def desktop(sid_text):
-    """The text for StartupInfoEx.lpDesktop, or None. In the real desktop session of a person (the station shows WSF_VISIBLE) it changes nothing at all. Over SSH and in a service the station admits no AppContainer and every program that loads user32.dll dies at once with 0xC0000142; there the container gets an empty desktop of its own, and it sees no window, no clipboard and no screen of the user."""
-    u = _user()
-    station = u.GetProcessWindowStation()
-    flags = USEROBJECTFLAGS()
-    if not station or not u.GetUserObjectInformationW(station, 1, byref(flags), ctypes.sizeof(flags), None):
-        yield None
-        return
-    if flags.dwFlags & 1:                       # WSF_VISIBLE: the real desktop session of a person
-        yield None
-        return
-    name = (ctypes.c_wchar * 256)()
-    got = c_uint32()
-    if not u.GetUserObjectInformationW(station, 2, name, ctypes.sizeof(name), byref(got)):
-        yield None
-        return
+    """Over SSH and in a service the session's own desktop, which no person sees, admits no container: every program that loads user32.dll would die at
+    once with 0xC0000142. For the time of the run this one container gets the few rights it needs there. A new desktop does not help: a container cannot
+    open one by its name, it can only inherit that of its parent (tried on Windows Server 2025)."""
     api = _api()
-    k = api.kernel32
-    sd = c_void_p()
-    rev = c_uint32()
-    if not api.advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            _desk(_who(api), sid_text), 1, byref(sd), byref(rev)):
-        raise Refused("cannot make a desktop for the container (winerror " + str(ctypes.get_last_error()) + ")")
-    desk_name = "atlas-" + os.urandom(8).hex()
-    desk = u.CreateDesktopW(desk_name, None, None, 0, 0x10000000,
-                            byref(SecurityAttributes(ctypes.sizeof(SecurityAttributes), sd, 0)))
-    err = ctypes.get_last_error()               # before LocalFree, which may take the last error away
-    k.LocalFree(sd)
-    if not desk:
-        raise Refused("cannot make a desktop for the container (winerror " + str(err) + ")")
-    mutex = k.CreateMutexW(None, False, "Local\\atlas-station")
-    if not mutex:
-        u.CloseDesktop(desk)
-        raise Refused("cannot make a desktop for the container (winerror " + str(ctypes.get_last_error()) + ")")
-    held = closed = False
     try:
-        if k.WaitForSingleObject(mutex, 10000) not in (0, 0x80):      # 0x80: a run that crashed left it behind; it is ours now
-            raise Refused("cannot make a desktop for the container (winerror " + str(ctypes.get_last_error()) + ")")
-        held = True
         try:
-            try:
-                _station_set(u, api, k, station, _with_entry(_station_read(u, api, k, station), sid_text))
-            finally:
-                k.ReleaseMutex(mutex)           # the mutex is around each read-change-write only
-                held = False
+            _rights(api, lambda sddl, rights: _with_entry(sddl, sid_text, rights))
         except OSError as e:
-            raise Refused("cannot make a desktop for the container (winerror " + str(e.errno) + ")") from None
-        try:
-            yield name.value + "\\" + desk_name
-        finally:
-            try:                                # always: take the entry of this sid out of the DACL again, then close the desktop; a failure here must not hide the exit code
-                if k.WaitForSingleObject(mutex, 10000) in (0, 0x80):
-                    try:
-                        _station_set(u, api, k, station, _without_entry(_station_read(u, api, k, station), sid_text))
-                    finally:
-                        k.ReleaseMutex(mutex)
-                u.CloseDesktop(desk)
-                closed = True
-            except OSError:
-                pass
+            raise Refused("cannot let the container into this session (winerror " + str(e.errno) + ")") from None
+        yield
     finally:
-        if held:
-            k.ReleaseMutex(mutex)
-        k.CloseHandle(mutex)
-        if not closed:
-            u.CloseDesktop(desk)
+        _forget(api, [sid_text])
 
 
 def _profiles():
@@ -540,26 +493,15 @@ def _sweep(api):
 
 
 def _forget(api, sids):
-    """Take the entries of ended runs off the window station of this session, if they are there. Never raises."""
-    k, u = api.kernel32, _user()
-    mutex = k.CreateMutexW(None, False, "Local\\atlas-station")
-    if not mutex:
-        return
+    """Take the entries of ended runs off this session, if they are there. Never raises: it must not hide how a run ended."""
+    def change(sddl, rights):
+        for sid in sids:
+            sddl = _without_entry(sddl, sid)
+        return sddl
     try:
-        if k.WaitForSingleObject(mutex, 10000) in (0, 0x80):
-            try:
-                station = u.GetProcessWindowStation()
-                before = after = _station_read(u, api, k, station)
-                for sid in sids:
-                    after = _without_entry(after, sid) if sid in after else after
-                if after != before:
-                    _station_set(u, api, k, station, after)
-            except OSError:
-                pass
-            finally:
-                k.ReleaseMutex(mutex)
-    finally:
-        k.CloseHandle(mutex)
+        _rights(api, change)
+    except OSError:
+        pass
 
 
 def _below(path, folder):

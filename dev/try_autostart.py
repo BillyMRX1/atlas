@@ -81,7 +81,7 @@ def _write(plan: dict) -> bool:
         return False
     try:
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(plan["content"], encoding="utf-16" if plan["system"] == "windows" else "utf-8")
+        f.write_text(plan["content"], encoding="utf-16" if plan["system"] == "windows" else "utf-8", newline="\n")
     except OSError as e:
         _say(False, f"2. cannot write {f}: {e}")
         return False

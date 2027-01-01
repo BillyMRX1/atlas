@@ -260,7 +260,7 @@ def test_a_release_containing_a_symlink_is_handled_without_following_it(rel_env,
     _git(repo, "commit", "-qm", "symlink")
     rec = install(rel_env, repo, build_env=fake_build)
     folder = rel_env.runtime / "versions" / rec["id"]
-    assert rec["files"]["link"] == "link:" + str(Path("core/x.py"))
+    assert rec["files"]["link"].replace("\\", "/") == "link:core/x.py"                 # Windows may turn the slash round
     link = folder / "link"
     assert link.is_symlink()
     assert Path(platforms.read_link(link)) == Path("core/x.py")

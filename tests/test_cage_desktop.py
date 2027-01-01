@@ -1,4 +1,4 @@
-"""The empty desktop of the container in a session that has none. The first part runs everywhere; the second is the real thing and runs on Windows only."""
+"""The rights of a container in a session that no person sees (SSH, a service). The first part runs everywhere; the second is the real thing and runs on Windows only."""
 import json
 import os
 import subprocess
@@ -44,16 +44,63 @@ def test_the_flags_of_the_station_stay():
     assert cage._without_entry(s, SID) == "D:AI(A;;GA;;;BA)"
 
 
-def test_what_a_killed_run_left_on_the_station_goes_and_nothing_else(monkeypatch):
-    from types import SimpleNamespace
+class Session:
+    """A session with a station (7) and a desktop (8); what is written goes into `put`."""
+    def __init__(self, monkeypatch, visible=0, wait=0x80, broken=None):
+        from types import SimpleNamespace
+        self.now, self.put = {7: "D:(A;;GA;;;BA)", 8: "D:(A;;GR;;;BA)"}, []
+        say = self.put.append
+
+        def flags(station, which, at, size, got):
+            at._obj.dwFlags = visible
+            return 1
+
+        def write(u, api, k, handle, sddl):
+            if handle == broken and SID in sddl:
+                raise OSError(5, "set")
+            self.now[handle] = sddl
+            say((handle, sddl))
+        monkeypatch.setattr(cage, "_user", lambda: SimpleNamespace(GetProcessWindowStation=lambda: 7, GetThreadDesktop=lambda t: 8, GetUserObjectInformationW=flags))
+        monkeypatch.setattr(cage, "_station_read", lambda u, api, k, handle: self.now[handle])
+        monkeypatch.setattr(cage, "_station_set", write)
+        self.api = SimpleNamespace(kernel32=SimpleNamespace(GetCurrentThreadId=lambda: 3, CreateMutexW=lambda *a: 1, WaitForSingleObject=lambda *a: wait,
+                                                            ReleaseMutex=lambda m: say("released"), CloseHandle=lambda m: say("closed")))
+        monkeypatch.setattr(cage, "_api", lambda: self.api)
+        monkeypatch.setattr(cage.ctypes, "get_last_error", lambda: 258, raising=False)
+
+
+def test_what_a_killed_run_left_goes_and_nothing_else(monkeypatch):
+    s = Session(monkeypatch)
     kept = "D:(A;;GA;;;BA)(A;;0x20123;;;" + LONGER + ")"
-    put = []
-    k = SimpleNamespace(CreateMutexW=lambda *a: 1, WaitForSingleObject=lambda *a: 0x80, ReleaseMutex=lambda m: put.append("released"), CloseHandle=lambda m: put.append("closed"))
-    monkeypatch.setattr(cage, "_user", lambda: SimpleNamespace(GetProcessWindowStation=lambda: 7))
-    monkeypatch.setattr(cage, "_station_read", lambda *a: kept + "(A;;0x20123;;;" + SID + ")")
-    monkeypatch.setattr(cage, "_station_set", lambda u, api, k, station, sddl: put.append(sddl))
-    cage._forget(SimpleNamespace(kernel32=k), [SID, "S-1-15-2-9-9"])
-    assert put == [kept, "released", "closed"]
+    s.now[7] = kept + "(A;;0x20123;;;" + SID + ")"
+    cage._forget(s.api, [SID, "S-1-15-2-9-9"])
+    assert s.put == [(7, kept), "released", "closed"]
+
+
+def test_a_run_gets_its_few_rights_and_they_go_at_the_end_also_after_an_error(monkeypatch):
+    s = Session(monkeypatch)
+    before = dict(s.now)
+    with pytest.raises(ValueError), cage.desktop(SID):
+        assert s.now == {7: before[7] + "(A;;0x20123;;;" + SID + ")", 8: before[8] + "(A;;0x200c3;;;" + SID + ")"}
+        raise ValueError
+    assert s.now == before and s.put.count("released") == s.put.count("closed") == 2
+    assert not int(cage._STATION, 16) & 0x204 and not int(cage._DESKTOP, 16) & 0x38      # no clipboard, no screen; no hooks, no journal
+
+
+def test_at_the_desktop_of_a_person_nothing_is_changed(monkeypatch):
+    s = Session(monkeypatch, visible=1)
+    with cage.desktop(SID):
+        pass
+    assert s.put == []
+
+
+def test_where_the_rights_cannot_be_given_the_run_is_refused_and_nothing_stays(monkeypatch):
+    for how in ({"broken": 8}, {"wait": 0x102}):
+        s = Session(monkeypatch, **how)
+        before = dict(s.now)
+        with pytest.raises(cage.Refused), cage.desktop(SID):
+            pytest.fail("the run started")
+        assert s.now == before
 
 
 HELPER = """
@@ -75,6 +122,10 @@ if name(new) == name(old):
     sys.stderr.write("the new station has the name of the old\\n"); sys.exit(70)
 if not u.SetProcessWindowStation(new):
     sys.stderr.write("the process did not take the new station\\n"); sys.exit(70)
+u.CreateDesktopW.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+u.CreateDesktopW.restype, u.SetThreadDesktop.argtypes = ctypes.c_void_p, [ctypes.c_void_p]
+if not u.SetThreadDesktop(u.CreateDesktopW("Default", None, None, 0, 0x10000000, None)):          # as in a session over SSH
+    sys.stderr.write("the new station got no desktop\\n"); sys.exit(70)
 f, cage_file, exe = sys.argv[1:]
 r = subprocess.run([sys.executable, "-I", cage_file, f, "--", exe], capture_output=True, text=True)
 sys.stdout.write(r.stdout)
@@ -85,7 +136,7 @@ sys.exit(r.returncode)
 
 @WIN
 def test_a_program_that_needs_a_desktop_starts_in_a_session_without_one(tmp_path):
-    """A new window station that no person sees: there the container gets the empty desktop of the launcher, and whoami, which loads user32.dll, ends well."""
+    """A new window station that no person sees: there the launcher lets the container in, and whoami, which loads user32.dll, ends well."""
     a = tmp_path / "a"
     f = a.parent / "spec.json"
     f.write_text(json.dumps(spec(a, mark=MARK)), encoding="utf-8")
@@ -99,7 +150,16 @@ def test_a_program_that_needs_a_desktop_starts_in_a_session_without_one(tmp_path
 
 
 @WIN
-def test_the_security_of_the_station_can_be_read():
-    """The real call, read only. It once got a number where Windows wants a pointer, and nothing but a run over SSH could show it."""
+def test_the_rights_are_given_and_taken_back_in_this_very_session():
+    """The real calls. They once got a number where Windows wants a pointer, and nothing but a run over SSH could show it."""
     u, api = cage._user(), cage._api()
-    assert cage._station_read(u, api, api.kernel32, u.GetProcessWindowStation()).startswith("D:")
+    places = [u.GetProcessWindowStation(), u.GetThreadDesktop(api.kernel32.GetCurrentThreadId())]
+
+    def now():
+        return [cage._station_read(u, api, api.kernel32, h) for h in places]
+    one, before = "S-1-15-2-1-2-3-4-5-6-7", now()
+    assert all(x.startswith("D:") and one not in x for x in before)
+    with cage.desktop(one):
+        assert [one in x for x in now()] == [bool(cage._places(u, api.kernel32))] * 2          # at the desktop of a person: no change
+    after = now()
+    assert all(one not in x for x in after) and [x.count("(") for x in after] == [x.count("(") for x in before]

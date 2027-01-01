@@ -7,9 +7,10 @@ computer, and writes one evidence ZIP into the folder "results" next
 to it. It takes about 20 minutes, mostly waiting. Please leave the
 window open until it finishes.
 
-It installs nothing for the computer, needs no administrator, no
-account, and no model. What it needs it downloads (Python packages,
-Pi, two search programs) into its own temporary folder.
+You need Python 3.12 or later, or uv; if both are missing, the window
+says where to get uv. It installs nothing for the computer, and needs
+no administrator, account or model. What it needs it downloads (Python
+packages, Pi, two search programs) into its own temporary folder.
 
 Windows may show a blue window saying the file came from the internet.
 Go on only if you trust the person who sent this folder. Never switch
