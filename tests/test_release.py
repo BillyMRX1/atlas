@@ -102,7 +102,7 @@ def test_install_exports_only_committed_content(rel_env, repo):
     assert (folder / "core" / "x.py").read_text() == "X = 1\n"
     assert "RELEASE.json" not in rec["files"]
     assert ".venv/pyvenv.cfg" not in rec["files"]
-    assert rec["files"]["core/x.py"] == hashlib.sha256(b"X = 1\n").hexdigest()
+    assert rec["files"]["core/x.py"] == hashlib.sha256((folder / "core" / "x.py").read_bytes()).hexdigest()      # Git may have changed the line ends
     again = install(rel_env, repo, build_env=fake_build)
     assert again["already_installed"] is True
     assert again["id"] == rec["id"]
@@ -165,7 +165,7 @@ def test_activate_switches_and_current_is_relative(rel_env, repo):
     assert res == {"id": rid, "previous": None}
     current = rel_env.runtime / "current"
     assert platforms.is_link(current)
-    target = os.readlink(current)
+    target = platforms.read_link(current)
     if platforms.WINDOWS:
         assert os.path.isabs(target)
         assert target == str(rel_env.runtime / "versions" / rid)
@@ -195,7 +195,7 @@ def test_activating_a_damaged_release_is_refused_and_current_stays(rel_env, repo
     current = rel_env.runtime / "current"
     assert platforms.is_link(current)
     expected = str(folder) if platforms.WINDOWS else f"versions/{rid}"
-    assert os.readlink(current) == expected
+    assert platforms.read_link(current) == expected
     assert active(rel_env) == rid
     with pytest.raises(ReleaseError) as exc:
         activate(rel_env, "../evil")
@@ -260,10 +260,10 @@ def test_a_release_containing_a_symlink_is_handled_without_following_it(rel_env,
     _git(repo, "commit", "-qm", "symlink")
     rec = install(rel_env, repo, build_env=fake_build)
     folder = rel_env.runtime / "versions" / rec["id"]
-    assert rec["files"]["link"] == "link:core/x.py"
+    assert rec["files"]["link"] == "link:" + str(Path("core/x.py"))
     link = folder / "link"
     assert link.is_symlink()
-    assert os.readlink(link) == "core/x.py"
+    assert Path(platforms.read_link(link)) == Path("core/x.py")
     target = folder / "core" / "x.py"
     assert not target.lstat().st_mode & 0o222
     assert verify(rel_env, rec["id"])["ok"] is True

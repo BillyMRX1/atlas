@@ -93,10 +93,11 @@ def _commands(label: str, commands: list, removal: bool = False) -> bool:
     """Step 3 and the first half of step 6: the commands of the plan, made for a person's shell."""
     bad = []
     for command in commands:
-        kw = {"input": "Y\n"} if removal and "schtasks /Delete" in command else {}     # schtasks /Delete asks
-        r = _result(command, **kw)
+        if removal and "schtasks /Delete" in command:
+            command += " /F"                                    # without it Windows asks the person, and here is none
+        r = _result(command)
         if r.returncode != 0:
-            bad.append(f"{command} (exit {r.returncode})")
+            bad.append(f"{command} (exit {r.returncode}): {(r.stdout + r.stderr).strip()[-300:]}")
     _say(not bad, label if not bad else label + ": " + "; ".join(bad))
     return not bad
 

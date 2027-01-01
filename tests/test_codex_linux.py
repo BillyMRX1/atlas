@@ -56,7 +56,8 @@ if [ "$1" = sandbox ]; then
         echo "touch: cannot touch $target: Read-only file system" >&2
       fi
       exit 1 ;;
-    /bin/ls) echo "ls: cannot open directory $target: Permission denied" >&2; exit 1 ;;
+    /bin/ls) case "$target" in /tmp|/var/tmp) ;; *) if [ "$mode" = hidden ]; then exit 2; fi; exit 0 ;; esac
+      echo "ls: cannot open directory $target: Permission denied" >&2; exit 1 ;;
     *) echo "weird malfunction" >&2; exit 1 ;;
   esac
 fi
@@ -66,6 +67,7 @@ printf '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}\
 
 CANARY = "a worker must not be able to read this\n"
 _REAL_PATH = os.environ.get("PATH", "")      # taken before the fixtures put the fake programs on PATH
+_REAL_HOME = Path.home()                     # and their own home, below /tmp
 
 
 def make(env, program, tmp_path, name="job", **more):
@@ -166,6 +168,13 @@ def test_a_program_folder_that_holds_the_login_is_refused(env, monkeypatch, tmp_
     assert e.value.code == "isolation_unavailable" and "login" in str(e.value)
 
 
+def test_a_project_that_codex_cannot_see_is_named(env, fake):
+    (env.fb / "mode").write_text("hidden")
+    with pytest.raises(AtlasError) as e:
+        codex.project_only(fake())
+    assert e.value.code == "isolation_unavailable" and "/var/tmp" in str(e.value) and str(env.proj) in str(e.value)
+
+
 def test_on_linux_every_run_uses_the_proof_without_any_demand(fake):
     run = fake()
     launch = codex.ADAPTER.launch(run)
@@ -206,19 +215,38 @@ def test_the_real_codex_keeps_the_worker_inside_the_project(env, monkeypatch, re
     program = shutil.which("codex", path=_REAL_PATH)          # not the fake in the fixture's fakebin
     if program is None:
         pytest.skip("needs an installed Codex; no account is used")
-    here = Path(tempfile.mkdtemp(prefix=".atlas-codex-", dir=Path.home()))      # as Atlas' own folders: not below /tmp, which is closed to the worker
+    here = Path(tempfile.mkdtemp(prefix=".atlas-codex-", dir=_REAL_HOME))      # as Atlas' own folders: not below /tmp, which is closed to the worker
     request.addfinalizer(lambda: shutil.rmtree(here, ignore_errors=True))
     env.proj = here / "project"
     env.proj.mkdir()
     (env.proj / "in.txt").write_text("inside")
     run = make(env, Path(program), here)
-    run.env["PATH"] = _REAL_PATH                              # Codex from npm needs node
+    (here / "login").mkdir()
+    own = {"PATH": _REAL_PATH, "HOME": str(_REAL_HOME), "CODEX_HOME": str(here / "login")}      # Codex from npm needs node
+    run.env.update(own)
     options = codex.project_only(run)                        # succeeds on a real folder
     canary = run.job_dir / "outside.txt"
     assert canary.read_text() == CANARY
     r = subprocess.run([program, "sandbox", *options, "--", "/bin/cat", str(canary)], cwd=str(run.cwd),
                        env=run.env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
     assert r.returncode != 0 and CANARY.strip() not in (r.stdout + r.stderr)
+    r = subprocess.run([program, "sandbox", *options, "--", "/bin/cat", "in.txt"], cwd=str(run.cwd),
+                       env=run.env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0 and r.stdout == "inside", r
+    (env.proj / ".git").mkdir()
+    (env.proj / "link").symlink_to(canary)
+    run = make(env, Path(program), here, name="second", write=True)
+    run.env.update(own)
+    options = codex.project_only(run)
+
+    def sh(text):
+        return subprocess.run([program, "sandbox", *options, "--", "/bin/sh", "-c", text], cwd=str(run.cwd), env=run.env,
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+    assert sh("echo a > new.txt").returncode == 0 and (env.proj / "new.txt").read_text() == "a\n"
+    for text in ("echo a > .git/config", "mkdir .husky && echo a > .husky/pre-commit", "echo a > .mcp.json", "mv .git other", "cat link", "echo a >> link"):
+        r = sh(text)
+        assert r.returncode != 0 and CANARY.strip() not in r.stdout + r.stderr, (text, r)
+    assert sorted(x.name for x in env.proj.iterdir()) == [".git", "in.txt", "link", "new.txt"] and canary.read_text() == CANARY
 
 
 @pytest.mark.skipif(platforms.NAME != "linux" or platforms.sandbox_refusal() is not None, reason="needs Linux with a working sandbox")
@@ -233,20 +261,3 @@ def test_a_whole_run_through_atlas(env):
     with pytest.raises(Exception) as e:
         api().run(None, "hello", cwd=str(env.proj), provider="codex", caller="pi")
     assert e.value.code == "isolation_unavailable"
-    r = subprocess.run([program, "sandbox", *options, "--", "/bin/cat", "in.txt"], cwd=str(run.cwd),
-                       env=run.env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
-    assert r.returncode == 0 and r.stdout == "inside", r
-    (env.proj / ".git").mkdir()
-    (env.proj / "link").symlink_to(canary)
-    run = make(env, Path(program), here, name="second", write=True)
-    run.env["PATH"] = _REAL_PATH
-    options = codex.project_only(run)
-
-    def sh(text):
-        return subprocess.run([program, "sandbox", *options, "--", "/bin/sh", "-c", text], cwd=str(run.cwd), env=run.env,
-                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
-    assert sh("echo a > new.txt").returncode == 0 and (env.proj / "new.txt").read_text() == "a\n"
-    for text in ("echo a > .git/config", "mkdir .husky && echo a > .husky/pre-commit", "echo a > .mcp.json", "mv .git other", "cat link", "echo a >> link"):
-        r = sh(text)
-        assert r.returncode != 0 and CANARY.strip() not in r.stdout + r.stderr, (text, r)
-    assert sorted(x.name for x in env.proj.iterdir()) == [".git", "in.txt", "link", "new.txt"] and canary.read_text() == CANARY

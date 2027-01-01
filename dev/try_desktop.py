@@ -43,8 +43,11 @@ from test_cage import spec  # noqa: E402
 
 u, api = cage._user(), cage._api()
 u.GetThreadDesktop.argtypes, u.GetThreadDesktop.restype = [ctypes.c_uint32], ctypes.c_void_p
-print("station", cage._station_read(u, api, api.kernel32, u.GetProcessWindowStation()))
-print("desktop", cage._station_read(u, api, api.kernel32, u.GetThreadDesktop(ctypes.windll.kernel32.GetCurrentThreadId())))
+for what, h in (("station", u.GetProcessWindowStation()), ("desktop", u.GetThreadDesktop(ctypes.windll.kernel32.GetCurrentThreadId()))):
+    try:
+        print(what, cage._station_read(u, api, api.kernel32, h), flush=True)
+    except OSError as e:
+        print(what, "cannot be read:", e, flush=True)
 subprocess.run(["whoami", "/all"])
 for way in WAYS:
     area = Path(tempfile.mkdtemp()) / "a"

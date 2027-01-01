@@ -135,12 +135,15 @@ def project_only(run: Run) -> list[str]:
                 and refused("/usr/bin/touch", str(canary), another=write_more)
                 and canary.read_text(encoding="utf-8") == canary_text          # changing it failed: the file itself keeps its content
                 and all(refused("/bin/ls", d) for d in shared))
+        seen = not (held and linux) or probe("/bin/ls", str(run.cwd)).returncode == 0
     except (OSError, subprocess.SubprocessError):
-        held = False
+        held = seen = False
     finally:
         shown.unlink(missing_ok=True)
     if not held:
         fail("Codex could not show that its sandbox keeps a worker inside the project (`read_project_only`, `write_project_only`)", "isolation_unavailable")
+    if not seen:
+        fail(f"Codex cannot see {run.cwd} in its sandbox: on Linux /tmp and /var/tmp are closed to it, so a project there has no Codex workers", "isolation_unavailable")
     return options
 
 

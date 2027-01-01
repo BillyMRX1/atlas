@@ -320,8 +320,8 @@ def _user():
         shape("GetUserObjectInformationW", [c_void_p, c_uint32, c_void_p, c_uint32, POINTER(c_uint32)], c_int)
         shape("CreateDesktopW", [c_wchar_p, c_void_p, c_void_p, c_uint32, c_uint32, POINTER(SecurityAttributes)], c_void_p)
         shape("CloseDesktop", [c_void_p], c_int)
-        shape("GetUserObjectSecurity", [c_void_p, c_uint32, c_void_p, c_uint32, POINTER(c_uint32)], c_int)
-        shape("SetUserObjectSecurity", [c_void_p, c_uint32, c_void_p], c_int)
+        shape("GetUserObjectSecurity", [c_void_p, POINTER(c_uint32), c_void_p, c_uint32, POINTER(c_uint32)], c_int)
+        shape("SetUserObjectSecurity", [c_void_p, POINTER(c_uint32), c_void_p], c_int)
         _USER = u
     return _USER
 
@@ -366,10 +366,10 @@ def _without_entry(sddl, sid_text):
 
 def _station_read(u, api, k, station):
     """The security of the window station as an SDDL text. A failure is an OSError with the winerror."""
-    size = c_uint32()
-    u.GetUserObjectSecurity(station, 4, None, 0, byref(size))                       # the first call gives the size
+    size, dacl = c_uint32(), c_uint32(4)                                            # both calls want a pointer to what is asked
+    u.GetUserObjectSecurity(station, byref(dacl), None, 0, byref(size))                       # the first call gives the size
     before = (c_byte * (size.value or 8192))()
-    if not u.GetUserObjectSecurity(station, 4, before, len(before), byref(size)):
+    if not u.GetUserObjectSecurity(station, byref(dacl), before, len(before), byref(size)):
         raise OSError(ctypes.get_last_error(), "read the station security")
     text = c_void_p()
     if not api.advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW(before, 1, 4, byref(text), byref(size)):
@@ -387,7 +387,7 @@ def _station_set(u, api, k, station, sddl):
     if not api.advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, byref(sd), byref(rev)):
         raise OSError(ctypes.get_last_error(), "turn the text into station security")
     try:
-        if not u.SetUserObjectSecurity(station, 4, sd):
+        if not u.SetUserObjectSecurity(station, byref(c_uint32(4)), sd):
             raise OSError(ctypes.get_last_error(), "set the station security")
     finally:
         k.LocalFree(sd)

@@ -55,7 +55,7 @@ class Fake:
             return done(0, "known\n") if self.registered else done(1, "not found\n")
         if "disable" in text or "bootout" in text or "/Delete" in text:
             if "/Delete" in text:
-                assert kw.get("input") == "Y\n", "schtasks /Delete needs the answer a person gives at the terminal"
+                assert text.endswith(" /F") and "input" not in kw, "nobody is there to answer"
             self.registered = self.running = False
             return done(0)
         if any(w in text for w in ("enable", "bootstrap", "/Create", "/Run", "daemon-reload")):

@@ -96,3 +96,10 @@ def test_a_program_that_needs_a_desktop_starts_in_a_session_without_one(tmp_path
         pytest.skip(p.stderr.strip())
     assert p.returncode == 0, (p.stdout, p.stderr)
     assert p.stdout.strip(), (p.stdout, p.stderr)
+
+
+@WIN
+def test_the_security_of_the_station_can_be_read():
+    """The real call, read only. It once got a number where Windows wants a pointer, and nothing but a run over SSH could show it."""
+    u, api = cage._user(), cage._api()
+    assert cage._station_read(u, api, api.kernel32, u.GetProcessWindowStation()).startswith("D:")
