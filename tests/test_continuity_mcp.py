@@ -51,6 +51,7 @@ def _stdio_env(env, *, session_id: str | None = None) -> dict[str, str]:
         "ATLAS_HOME": str(env.paths.root),
         "ATLAS_TARGET_HOME": str(env.paths.home),
         "PYTHONPATH": str(CORE),
+        **{k: v for k, v in os.environ.items() if k.upper() == "SYSTEMROOT"},          # without it Windows starts no TLS
     }
     if session_id is not None:
         e["ATLAS_CONTINUITY_SESSION"] = session_id

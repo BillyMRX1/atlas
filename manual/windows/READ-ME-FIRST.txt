@@ -8,7 +8,7 @@ to it. It takes about 20 minutes, mostly waiting. Please leave the
 window open until it finishes.
 
 You need Python 3.12 or later, or uv; if both are missing, the window
-says where to get uv. It installs nothing for the computer, and needs
+says where to get uv. One part needs Node.js. The kit installs nothing for the computer, and needs
 no administrator, account or model. What it needs it downloads (Python
 packages, Pi, two search programs) into its own temporary folder.
 

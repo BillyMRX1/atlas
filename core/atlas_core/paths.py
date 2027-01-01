@@ -103,7 +103,7 @@ class AtlasPaths:
 
     def program(self, name: str) -> Path:
         """What a harness starts: `atlas` or `atlas-mcp`. A package installs them next to its Python; elsewhere they are in bin/.
-        On Windows pip and uv make an .exe; a managed release has only bin/atlas.cmd, and not every tool can start a .cmd."""
+        On Windows pip and uv make an .exe; a managed release has only the .cmd files in bin/, and not every tool can start a .cmd."""
         if platforms.WINDOWS:
             exe, cmd = Path(sys.executable).parent / f"{name}.exe", self.launch_root / "bin" / f"{name}.cmd"
             return cmd if not PACKAGED and not exe.is_file() and cmd.is_file() else exe

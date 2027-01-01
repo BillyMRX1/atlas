@@ -138,15 +138,17 @@ def test_an_installed_release_starts_switches_and_rolls_back(rel_env, clone):
     assert version in proc.stdout
 
 
+@pytest.mark.parametrize("name", ["atlas", "atlas-mcp"])
 @pytest.mark.parametrize("packaged,exe,expected", [(True, True, "atlas.exe"), (False, True, "atlas.exe"), (False, False, "atlas.cmd"), (True, False, "atlas.exe")])
-def test_the_program_on_windows(tmp_path, monkeypatch, packaged, exe, expected):
+def test_the_program_on_windows(tmp_path, monkeypatch, packaged, exe, expected, name):
     from atlas_core import paths as module
     monkeypatch.setattr(module.platforms, "WINDOWS", True)
     monkeypatch.setattr(module, "PACKAGED", packaged)
     monkeypatch.setattr(module.sys, "executable", str(tmp_path / "Scripts" / "python.exe"))
     (tmp_path / "Scripts").mkdir()
     (tmp_path / "bin").mkdir()
-    (tmp_path / "bin" / "atlas.cmd").write_text("")
+    (tmp_path / "bin" / f"{name}.cmd").write_text("")
     if exe:
-        (tmp_path / "Scripts" / "atlas.exe").write_text("")
-    assert AtlasPaths(root=tmp_path / "r", home=tmp_path / "h", source=tmp_path).program("atlas").name == expected
+        (tmp_path / "Scripts" / f"{name}.exe").write_text("")
+    assert AtlasPaths(root=tmp_path / "r", home=tmp_path / "h", source=tmp_path).program(name).name == expected.replace("atlas", name)
+    assert (Path(__file__).parents[1] / "bin" / f"{name}.cmd").is_file()                # the one that a managed version brings

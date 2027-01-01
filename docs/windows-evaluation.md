@@ -60,7 +60,7 @@ Atlas has a sandbox for Windows. It turns itself on only where a short trial on 
 
 Unpack the whole ZIP, open the new folder and double-click **`START-HERE.cmd`**. The window stays open at the end.
 
-It needs Python 3.12 or later, or [uv](https://docs.astral.sh/uv/getting-started/installation/). It brings [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) and two search programs, in a temporary folder, and works with harmless files of its own. Only one lies elsewhere: a small file `atlas-cage-probe.txt` in your user folder, to see that the sandbox cannot read it; it is removed again. It needs no administrator and no model. It runs the same sandbox tests as GitHub's machine: files, network, processes, workers, checks and schedules, and the real Pi with a stand-in for the model.
+It needs Python 3.12 or later, or [uv](https://docs.astral.sh/uv/getting-started/installation/). Without [Node.js](https://nodejs.org) the part with the real Pi is left out. It brings [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) and two search programs, in a temporary folder, and works with harmless files of its own. Only one lies elsewhere: a small file `atlas-cage-probe.txt` in your user folder, to see that the sandbox cannot read it; it is removed again. It needs no administrator and no model. It runs the same sandbox tests as GitHub's machine: files, network, processes, workers, checks and schedules, and the real Pi with a stand-in for the model.
 
 Look at the two lines **the sandbox keeps what it must** and **the real Pi works in the sandbox**. `PASSED`, `FAILED` and `BLOCKED` are all useful answers. At the end the program names a zip file with the evidence. Look into it, then send it to the person who gave you the kit.
 

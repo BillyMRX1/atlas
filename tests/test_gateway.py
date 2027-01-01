@@ -22,7 +22,7 @@ import yaml
 from fastmcp import Client
 from fastmcp.client.transports import StdioTransport
 
-from atlas_core import api, gateway
+from atlas_core import api, gateway, platforms
 from atlas_core.gateway import ATLAS_TOOL_EFFECTS, GatewayError, build_gateway
 
 REPO = Path(__file__).resolve().parents[1]
@@ -418,7 +418,7 @@ def test_output_truncation_and_handle(gw_env):
             assert out["truncated"] is True and out["bytes"] > 6000 and HANDLE_RE.match(out["handle"])
             assert len(text(r).encode()) <= 2048
             f = gw_env.paths.results / f"{out['handle']}.txt"
-            assert f.is_file() and stat.S_IMODE(f.stat().st_mode) == 0o600
+            assert f.is_file() and (platforms.WINDOWS or stat.S_IMODE(f.stat().st_mode) == 0o600)      # Windows: the rights of the home folder
             stored = f.read_text()
             assert len(stored) > 6000 and TOKEN not in stored and "[REDACTED]" in stored
             small = await c.call_tool("execute", {"code": "return 'short'"})
@@ -530,7 +530,10 @@ def test_env_ref_resolution(gw_env, tmp_path, monkeypatch):
     env, missing = gateway.resolve_env_refs(p, {
         "A": "env:ATLAS_TEST_FIXTURE_TOKEN", "B": f"file:{tmp_path / 'cred'}", "C": "keychain:atlas-test-svc",
         "D": "keychain:missing-svc", "E": "env:ATLAS_MISSING_CRED_XYZ", "F": f"file:{tmp_path / 'nope'}"})
-    assert env == {"A": TOKEN, "B": TOKEN, "C": TOKEN} and sorted(missing) == ["D", "E", "F"]
+    if platforms.WINDOWS:                                                   # no keychain, and this stand-in for it cannot start there
+        assert env == {"A": TOKEN, "B": TOKEN} and sorted(missing) == ["C", "D", "E", "F"]
+    else:
+        assert env == {"A": TOKEN, "B": TOKEN, "C": TOKEN} and sorted(missing) == ["D", "E", "F"]
 
 
 def test_no_secret_in_responses_or_logs(gw_env):
@@ -567,8 +570,9 @@ def _assert_no_secret_on_disk(root: Path):
 def test_stdio_launch_through_bin_shim(gw_env):
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(gw_env.paths.home),
            "ATLAS_HOME": str(gw_env.paths.root), "ATLAS_TARGET_HOME": str(gw_env.paths.home),
-           "ATLAS_TEST_FIXTURE_TOKEN": TOKEN, "FASTMCP_SHOW_SERVER_BANNER": "false"}
-    shim = REPO / "bin" / "atlas-mcp"
+           "ATLAS_TEST_FIXTURE_TOKEN": TOKEN, "FASTMCP_SHOW_SERVER_BANNER": "false",
+           **{k: os.environ[k] for k in ("SystemRoot", "ComSpec", "PATHEXT") if platforms.WINDOWS}}
+    shim = REPO / "bin" / ("atlas-mcp.cmd" if platforms.WINDOWS else "atlas-mcp")
     assert os.access(shim, os.X_OK)
 
     async def go():
