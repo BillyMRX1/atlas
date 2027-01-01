@@ -96,14 +96,13 @@ jobs:
         if: matrix.python == '3.12'
         run: |
           mkdir "$RUNNER_TEMP/only" && cd "$RUNNER_TEMP/only" && mkdir k bin t
-          cp "$(command -v uv)" bin/
           echo 'import os, pathlib, sys; p = pathlib.Path(os.environ["UV_CACHE_DIR"]).parent; print("own folder", p.is_dir(), sys.version_info[:2]); sys.exit(7)' > k/verify.py
           code=0
           if [ "$RUNNER_OS" = Windows ]; then
-            cp "$GITHUB_WORKSPACE/manual/windows/START-HERE.cmd" k/
+            cp "$(command -v uv)" bin/uv.exe; cp "$GITHUB_WORKSPACE/manual/windows/START-HERE.cmd" k/
             cmd //c "set PATH=$(cygpath -w "$PWD/bin");C:\\Windows\\System32&& set TEMP=$(cygpath -w "$PWD/t")&& set ATLAS_NO_PAUSE=1&& k\\START-HERE.cmd" > out.txt || code=$?
           else
-            mkdir k/s; cp "$GITHUB_WORKSPACE/manual/linux/verify.sh" k/s/
+            cp "$(command -v uv)" bin/uv; mkdir k/s; cp "$GITHUB_WORKSPACE/manual/linux/verify.sh" k/s/
             for p in python3 python3.12 python3.13 python3.14; do printf '#!/bin/sh\nexit 1\n' > bin/$p; chmod +x bin/$p; done
             TMPDIR="$PWD/t" PATH="$PWD/bin:/usr/bin:/bin" sh k/s/verify.sh > out.txt || code=$?
           fi
