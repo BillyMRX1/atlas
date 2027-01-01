@@ -5,7 +5,7 @@ For x86-64 and ARM64. Atlas confines a local worker and runs project checks ther
 ## 1. What you need
 
 - Linux on x86-64 or ARM64.
-- Python 3.12 or later, or [uv](https://docs.astral.sh/uv/), which brings Python if you have none.
+- Python 3.12 to 3.14, or [uv](https://docs.astral.sh/uv/), which brings Python if you have none.
 - bubblewrap 0.8 or later.
 - No administrator rights, and no service of your own.
 

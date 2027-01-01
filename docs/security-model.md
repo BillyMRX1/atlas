@@ -11,7 +11,7 @@ Atlas assumes that you are honest and that models, project files, web pages and 
 | You approve what you saw | an approval covers the exact files and content that were shown, and expires |
 | Edits to the project list do not count (see [which edits count](#which-edits-count)) | from the first `atlas projects set` on (or `atlas projects baseline`), access added by editing `projects.yaml` is refused. A list written by hand before that is trusted as written. |
 | Registered folders only | the folder is resolved through links. The innermost registered project decides the access; worker policies and agent lists of all enclosing projects apply too. Work in an outer folder is refused if it would break the rules of an inner one. |
-| Sandboxed local workers | the macOS kernel limits files and allows only the model server on the network |
+| Sandboxed local workers | the kernel of the system limits files and allows only the model server on the network |
 | Checks are sandboxed too | code that a worker may have changed runs with no network and a limited view of the disk |
 | No weaker second choice | if the sandbox cannot be used, the run is refused |
 | No silent switch | a direct run uses one provider and model, or stops. A schedule uses only the routes you listed and approved. The model that answered is recorded where the tool reports it; [schedules](scheduling.md#which-harness-and-model) and on-demand models check it |

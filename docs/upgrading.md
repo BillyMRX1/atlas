@@ -20,7 +20,7 @@ The last two show and repair harness entries. That is needed when the program's 
 
 ## Managed releases
 
-Not on Windows: use the installer there.
+For installations as in [several versions side by side](installation.md#several-versions-side-by-side-managed-releases).
 
 ```sh
 atlas runtime install <repository> --ref <tag>
@@ -30,6 +30,10 @@ atlas runtime remove <release-id>
 ```
 
 `install` checks nothing out in your repository and leaves the active release alone. `activate` verifies every file first.
+
+## From 0.5.0a1
+
+Nothing in your home changes, and the way back is open. What is new: on Linux and Windows, workers and checks can run now where the sandbox closes. Ask `atlas doctor --system`.
 
 ## From 0.1.0a1
 

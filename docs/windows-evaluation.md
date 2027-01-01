@@ -17,14 +17,14 @@ Choose one, and note the time:
 atlas setup --verify --report atlas-report.json
 ```
 
-It tries all of this in a throwaway home: starting, help, creating a home, an agent, a skill, skill dependencies, project permissions, approvals, finding AI tools, providers, the MCP server, handoffs, the scheduler, diagnostics, and that a worker is refused.
+It tries all of this in a throwaway home: starting, help, creating a home, an agent, a skill, skill dependencies, project permissions, approvals, finding AI tools, providers, the MCP server, handoffs, the scheduler, diagnostics, and that a worker is refused when it cannot be confined.
 
 | Word | Meaning |
 |---|---|
 | `PASSED` | tried here, and right |
 | `FAILED` | tried here, and wrong. Please report it |
 | `BLOCKED` | could not be tried here |
-| `UNSUPPORTED` | Atlas does not offer this on Windows yet, and said so |
+| `UNSUPPORTED` | Atlas does not offer this here, and said so |
 | `NOT TESTED` | needs you, a model or an account |
 
 "A worker that could not be confined is refused: `PASSED`" means that the protection works.
@@ -54,9 +54,13 @@ atlas agents list
 
 Run it in the folder that you downloaded. The first replaces Atlas with itself, as an upgrade would; your agents must still be there. After the last one, `atlas` is gone and `%USERPROFILE%\.atlas` is still there. Delete that folder if you do not want to keep it.
 
-## 5. The sandbox trial (20 minutes, mostly waiting, for those who received the kit)
+## 5. The sandbox trial (20 to 30 minutes, mostly waiting)
 
-Atlas has a sandbox for Windows. It turns itself on only where a short trial on your own computer shows that it closes; otherwise Atlas refuses workers and checks ([windows.md](windows.md#workers-and-checks)). It was tried on GitHub's machines and on one Windows 11 computer, there also in the desktop session, but on no other ordinary computer yet. The kit `atlas-verify-windows-VERSION.zip` tries it on yours. It is not on the release page yet.
+Atlas has a sandbox for Windows. It turns itself on only where a short trial on your own computer shows that it closes; otherwise Atlas refuses workers and checks ([windows.md](windows.md#workers-and-checks)). It was tried on GitHub's machines and on one Windows 11 computer, there also in the desktop session, but on no other ordinary computer yet. The kit tries it on yours: download `atlas-verify-windows-0.5.0a2.zip` and `SHA256SUMS` from the [release page](https://github.com/BillyMRX1/atlas/releases/tag/v0.5.0-alpha.2), and compare the line of the kit in `SHA256SUMS` with
+
+```powershell
+Get-FileHash atlas-verify-windows-0.5.0a2.zip
+```
 
 Unpack the whole ZIP, open the new folder and double-click **`START-HERE.cmd`**. The window stays open at the end.
 
@@ -70,7 +74,7 @@ Windows' own Task Scheduler then runs the check once in the desktop session, a w
 
 It needs Python 3.12 or later, or [uv](https://docs.astral.sh/uv/getting-started/installation/). Without [Node.js](https://nodejs.org) the part with the real Pi is left out. It brings [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) and two search programs, in a temporary folder, and works with harmless files of its own. Only one lies elsewhere: a small new file `atlas-cage-probe-` with 32 random characters in your user folder, to see that the sandbox cannot read it. The kit never writes over a file that is there, and removes only the one it made. At the end it looks whether a folder, a program or a sandbox of its own was left, and says so in the line **the check left nothing behind**. It needs no administrator and no model. It runs the same sandbox tests as GitHub's machine: files, network, processes, workers, checks and schedules, and the real Pi with a stand-in for the model.
 
-Look at the two lines **the sandbox keeps what it must** and **the real Pi works in the sandbox**. `PASSED`, `FAILED` and `BLOCKED` are all useful answers. At the end the program names a zip file with the evidence. Look into it, then send it to the person who gave you the kit.
+Look at the two lines **the sandbox keeps what it must** and **the real Pi works in the sandbox**. `PASSED`, `FAILED` and `BLOCKED` are all useful answers. At the end the program names a zip file with the evidence. It carries no user name and no computer name, but look into it yourself. Then tell us in the form below what it said; the form is public, so attach the file only if you want everybody to see it.
 
 ## 6. Tell us
 

@@ -1,6 +1,6 @@
 # Atlas on Windows
 
-For Windows 10 and 11 with PowerShell. You need no administrator rights and no WSL. WSL counts as Linux: [platforms.md](platforms.md).
+For Windows 11 with PowerShell. Nobody has tried Windows 10 yet. You need no administrator rights and no WSL. WSL counts as Linux: [platforms.md](platforms.md).
 
 **What you get:** agents, skills, project permissions, approvals, the MCP server for your AI tools, handoffs, code review without a model, the web page, and schedules while you keep the scheduler open. **Workers and checks:** `atlas run` with Pi and a model server on 127.0.0.1, and `atlas verify`. How they are held, and where that was seen, stands [below](#workers-and-checks). Codex, Claude and Antigravity as workers stay refused. You can still load every agent into your own AI tool.
 
@@ -16,14 +16,14 @@ One of these:
 ## 2. Install
 
 ```powershell
-git clone --branch v0.5.0-alpha.1 https://github.com/BillyMRX1/atlas.git
+git clone --branch v0.5.0-alpha.2 https://github.com/BillyMRX1/atlas.git
 cd atlas
 .\install.cmd
 ```
 
 It shows its plan and asks. To only look, use `.\install.cmd --plan`.
 
-**Without Git:** open the [release page](https://github.com/BillyMRX1/atlas/releases/tag/v0.5.0-alpha.1), download *Source code (zip)*, unpack it, open that folder in the terminal, and run `.\install.cmd`. Windows may ask whether you want to run a downloaded file. It is short: open it in Notepad first.
+**Without Git:** open the [release page](https://github.com/BillyMRX1/atlas/releases/tag/v0.5.0-alpha.2), download *Source code (zip)*, unpack it, open that folder in the terminal, and run `.\install.cmd`. Windows may ask whether you want to run a downloaded file. It is short: open it in Notepad first.
 
 There is no `.ps1` file on purpose. Windows blocks PowerShell scripts by default, and you should not have to change that.
 
@@ -36,7 +36,7 @@ atlas setup
 atlas setup --verify
 ```
 
-The first creates your home, `%USERPROFILE%\.atlas`, and says what to do next. The second tries everything that needs no model, in a throwaway home, in about a minute. `UNSUPPORTED` stands for the two things above.
+The first creates your home, `%USERPROFILE%\.atlas`, and says what to do next. The second tries everything that needs no model, in a throwaway home, in about a minute. `UNSUPPORTED` stands for what Atlas refuses here.
 
 Go on with the [five-minute tutorial](quickstart.md), or help us with the [evaluation](windows-evaluation.md).
 
@@ -86,7 +86,7 @@ Changes come back as on Linux: [how changes come back](linux.md#5-how-changes-co
 
 ### Limits
 
-- The start is slower than on Linux, because of the copies: seconds to about half a minute for the first one.
+- **The first worker after an installation starts slowly,** because Atlas copies several thousand small files of Pi. On the one Windows 11 computer where it was measured it took about five and a half minutes, and about half a minute for the next ones. Workers started by a schedule at login can be slower, because Windows gives such tasks less of the processor and the disk.
 - A container may not open the device `nul`, so tools that need it fail. Atlas helps Python; it does not help other tools.
 - Over SSH, or from a Windows service, there is no desktop of a person. There Atlas gives the container of the run a few rights to that invisible session, and takes them back at the end: to start and to make windows, but not the clipboard, the screen, or the keys of others. In an ordinary desktop session nothing changes. If the trial still fails, Atlas refuses as before. Atlas still refuses a folder link that Windows does not follow there.
 - Pi's command tool (bash) is offered to no worker on any system. This is a decision, not a limit of Windows.

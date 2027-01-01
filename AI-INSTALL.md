@@ -2,7 +2,7 @@
 
 You are an AI assistant and your user asked you to install Atlas. These are the instructions. If you are the user: copy a [prompt](#prompts-to-copy) into your AI tool.
 
-**This file is for release `v0.5.0-alpha.1`, version `0.5.0a1`**, from `https://github.com/BillyMRX1/atlas` and no other place. It is a preview.
+**This file is for release `v0.5.0-alpha.2`, version `0.5.0a2`**, from `https://github.com/BillyMRX1/atlas` and no other place. It is a preview.
 
 ## Rules
 
@@ -29,13 +29,13 @@ One of uv or Python 3.12 to 3.14 is enough. If neither is there, explain both an
 In a new folder, not in a project of the user:
 
 ```sh
-git clone --branch v0.5.0-alpha.1 https://github.com/BillyMRX1/atlas.git
+git clone --branch v0.5.0-alpha.2 https://github.com/BillyMRX1/atlas.git
 cd atlas
 git remote get-url origin
 git describe --tags --exact-match
 ```
 
-The last two must say `https://github.com/BillyMRX1/atlas.git` and `v0.5.0-alpha.1`. The [release page](https://github.com/BillyMRX1/atlas/releases/tag/v0.5.0-alpha.1) names the commit; compare it with `git rev-parse HEAD`.
+The last two must say `https://github.com/BillyMRX1/atlas.git` and `v0.5.0-alpha.2`. The [release page](https://github.com/BillyMRX1/atlas/releases/tag/v0.5.0-alpha.2) names the commit; compare it with `git rev-parse HEAD`.
 
 Without Git: download *Source code (zip)* from the release page and unpack it. Or download the wheel and `SHA256SUMS` from there, compare `Get-FileHash <file>` (Windows), `shasum -a 256 <file>` (macOS) or `sha256sum <file>` (Linux) with the line in `SHA256SUMS`, and install as in [docs/installation.md](docs/installation.md#from-a-downloaded-wheel).
 
@@ -74,7 +74,7 @@ atlas setup --verify
 
 - version, method and path of the program, and where the home is;
 - the last line of `atlas setup --verify`, and every `FAILED` line;
-- **what does not work on this system.** On Windows and Linux: delegated workers (`atlas run`) and sandboxed checks (`atlas verify`) are refused;
+- **what does not work on this system.** Ask `atlas doctor --system` whether the sandbox closes here; if it does not, workers (`atlas run`) and checks (`atlas verify`) are refused. On Windows, Codex and Claude as workers are always refused; on Linux, Claude is. Say also that the first worker on Windows can take more than five minutes to start;
 - what you changed besides Atlas, if anything;
 - how to remove it: `.\install.cmd --uninstall` or `sh install.sh --uninstall` in the downloaded folder. The home stays. If an AI tool is connected, first `atlas uninstall --apply`.
 

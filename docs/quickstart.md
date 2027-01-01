@@ -65,11 +65,11 @@ Cursor and others: [by hand](harnesses.md#cursor-and-other-mcp-clients).
 
 ## What needs a model, and what does not
 
-| Without any model | With the model of the AI tool you work in | With a provider that you authorize (macOS; on Linux with Pi and a local model) |
+| Without any model | With the model of the AI tool you work in | With a provider that you authorize (on Linux and Windows: [which ones](../README.md#known-limits)) |
 |---|---|---|
-| agents, skills, projects, approvals, schedules, `atlas review`, `atlas verify` (macOS, Linux) | using a loaded agent | `atlas run`: a separate worker |
+| agents, skills, projects, approvals, schedules, `atlas review`, `atlas verify` | using a loaded agent | `atlas run`: a separate worker |
 
-## Run a check in the sandbox (macOS, Linux)
+## Run a check in the sandbox
 
 Atlas can run a project's tests without network access and with little to read beyond the project. Make a small project and register it:
 
@@ -100,7 +100,7 @@ profiles:
 atlas verify demo-check --cwd ~/atlas-demo
 ```
 
-The result says `"status": "passed"`. Change `a + b` to `a - b` and run it again: the status is `failed`, `output_tail` shows why, and the exit code is 4. This needs a Python from uv, Homebrew or Apple's command line tools. One from python.org is not accepted yet; see [troubleshooting](troubleshooting.md) if the check is `blocked`.
+The result says `"status": "passed"`. Change `a + b` to `a - b` and run it again: the status is `failed`, `output_tail` shows why, and the exit code is 4. On Linux and Windows the check runs only where a trial shows that the sandbox closes; `atlas doctor --system` says so. On macOS it needs a Python from uv, Homebrew or Apple's command line tools. One from python.org is not accepted yet; see [troubleshooting](troubleshooting.md) if the check is `blocked`.
 
 ## Commands you will use
 
@@ -118,4 +118,4 @@ The result says `"status": "passed"`. Change `a + b` to `a - b` and run it again
 
 ## Next
 
-Your own agent from scratch: [customization.md](customization.md). A worker on macOS: [providers.md](providers.md). Undo everything here: [uninstalling.md](uninstalling.md).
+Your own agent from scratch: [customization.md](customization.md). A worker: [providers.md](providers.md). Undo everything here: [uninstalling.md](uninstalling.md).

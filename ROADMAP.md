@@ -17,7 +17,9 @@ Directions, not promises. There are no dates. What works today is described in t
 
 ## After that
 
-- A sandbox for workers on Linux, as strict as on macOS; then Windows. Until then workers stay refused there
+- A second wall for the sandbox on Linux: a filter for system calls
+- Faster first start of a worker on Windows
+- Codex as a worker on Linux, tried with a real account
 - A background service for the scheduler, installed only when asked for
 - Packing one's own agents and skills into a folder to share, and checking one that came from somebody else
 - More local worker programs besides Pi

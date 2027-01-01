@@ -19,7 +19,7 @@ with tempfile.TemporaryDirectory() as t:
     tree = Path(t, "src")
     subprocess.run(["git", "clone", "-q", "--no-hardlinks", REPO, tree], check=True)
     subprocess.run(["uv", "build", "-q", *offline, "--out-dir", a.out.resolve()], cwd=tree, check=True)
-    subprocess.run(["uv", "export", "-q", *offline, "--frozen", "--no-hashes", "--no-emit-project", "--all-groups", "-o", Path(t, "constraints.txt")], cwd=tree, check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(["uv", "export", "-q", *offline, "--frozen", "--no-header", "--no-hashes", "--no-emit-project", "--all-groups", "-o", Path(t, "constraints.txt")], cwd=tree, check=True, stdout=subprocess.DEVNULL)
     version = next(l.split('"')[1] for l in (tree / "pyproject.toml").read_text(encoding="utf-8").splitlines() if l.startswith("version"))
     wheel = a.out / f"atlas_core-{version}-py3-none-any.whl"
     folders = ("core", "sandbox", "schemas", "defaults", "templates", "integrations", "providers", "skills", "starter", "gui", "bin", "dev", "tests", "examples")

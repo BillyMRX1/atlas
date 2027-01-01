@@ -29,7 +29,7 @@ A tool without an integration can use the `atlas` command: [harnesses.md](harnes
 
 | Provider | Model runs | Limits kept by | Tested |
 |---|---|---|---|
-| `pi-local` and your own local entries | on this Mac | macOS sandbox set up by Atlas | a real task with Pi 1.10.0 and a local server, directly and from a schedule |
+| `pi-local` and your own local entries | on this computer | the sandbox of this system, set up by Atlas | a real task with a local server, directly and from a schedule: Pi 1.10.0 on macOS, Pi 1.12.0 on one Windows 11 computer. On Linux a real model only in an emulated machine |
 | `codex` | cloud | Codex's sandbox; it limits reading only for agents that [require](#limits-of-each-worker) it | with a stand-in program; and the real 0.179.0 reports your MCP servers as off for a worker. [Needs 0.169.0 or later](#codex-versions) |
 | `claude` | cloud | the tool's own permission settings; refused until you accept that | with a stand-in program |
 | `antigravity` | cloud | the tool's own permission settings; refused until you accept that | with a stand-in program |
@@ -67,7 +67,7 @@ To fix a refusal, update Codex, use another provider, or load the agent into you
 
 ## Local model servers
 
-A server fits if it runs on this Mac, offers an OpenAI-compatible API with streaming, and has an address that answers `200` when it is healthy. The model must support tool calls to read files. Examples are in [providers.md](providers.md#local-models). How well a model does a task is up to the model.
+A server fits if it runs on this computer, offers an OpenAI-compatible API with streaming, and has an address that answers `200` when it is healthy. The model must support tool calls to read files. Examples are in [providers.md](providers.md#local-models). How well a model does a task is up to the model.
 
 ## Systems
 
@@ -75,7 +75,7 @@ A server fits if it runs on this Mac, offers an OpenAI-compatible API with strea
 |---|---|
 | macOS 27 on Apple silicon | tested |
 | Windows Server 2025, Ubuntu 26.04, macOS 26 | tested automatically at GitHub, without AI tools. Local workers with Pi and sandboxed checks run there on Ubuntu and Windows Server 2025. ARM64 only in a container on a developer's computer. [linux.md](linux.md), [windows.md](windows.md) |
-| Windows 11 | one Windows 11 computer (x86-64, Home, a preview build), controlled over SSH with the rights of an ordinary user: sandboxed checks, and workers with Pi 1.12.0 and a real local model |
+| Windows 11 | one Windows 11 computer (x86-64, Home, a preview build), with the rights of an ordinary user, over SSH and in its owner's desktop session, automatic tests only: sandboxed checks, and workers with Pi 1.12.0 and a real local model |
 | Windows 10, other Linux systems, other macOS versions, Intel Macs | not tested |
 | Python | 3.12 and 3.14 tested on all three; 3.13 on macOS and Windows 11 |
 

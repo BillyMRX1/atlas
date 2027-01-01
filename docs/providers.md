@@ -8,19 +8,19 @@ A provider is a way to start a worker. You need one only for `atlas run`, `--ver
 |---|---|---|
 | **No model, no subscription** | try everything in the [tutorial](quickstart.md): agents, skills, projects, approvals, schedules, `atlas review`; sandboxed checks where a trial on this computer shows that the sandbox closes | have an agent do something |
 | **Only an AI coding tool** with its subscription | connect it and load agents into its sessions. It works with its own model, as before. Set up nothing on this page | |
-| **Only a local model** | authorize it as `pi-local` below and use `atlas run`; on Linux and Windows only where a trial on this computer shows that the sandbox closes | a cloud worker: macOS only |
+| **Only a local model** | authorize it as `pi-local` below and use `atlas run`; on Linux and Windows only where a trial on this computer shows that the sandbox closes | a cloud worker: macOS, and Codex on Linux |
 | **Both** | work in your coding tool, and hand suitable tasks to the local model where the sandbox closes | Atlas does not choose between them by itself |
 
 Atlas does not need a particular model or computer. It downloads none, starts no model server for you unless you describe one, and never uses a paid provider that you did not authorize. How large a model your computer can run is up to that model's server.
 
-**The rest of this page is about workers.** Codex, Claude and Antigravity as workers are macOS only. On Linux and Windows Atlas starts a local worker with Pi and a model server on 127.0.0.1, and runs sandboxed checks, only when a trial on this computer shows that the sandbox closes: [platforms.md](platforms.md).
+**The rest of this page is about workers.** Claude and Antigravity as workers are macOS only. Codex also works on Linux, always inside the project; no task with an account has been tried there. On Windows it is refused. On Linux and Windows Atlas starts a local worker with Pi and a model server on 127.0.0.1, and runs sandboxed checks, only when a trial on this computer shows that the sandbox closes: [platforms.md](platforms.md).
 
 | Id | Starts | Where the model runs | Isolation |
 |---|---|---|---|
 | `claude` | Claude Code (`claude -p`) | cloud | the tool's own permission settings |
 | `codex` | Codex CLI (`codex exec`) | cloud | the tool's own sandbox |
 | `antigravity` | Antigravity CLI (`agy`) | cloud | the tool's own permission settings |
-| `pi-local` | Pi with your model server | this Mac | macOS sandbox set up by Atlas |
+| `pi-local` | Pi with your model server | this computer | the sandbox of this system, set up by Atlas |
 
 These four are the only kinds that can start workers; you can add more local servers. "Compatible" is explained in [compatibility.md](compatibility.md). Atlas signs in to nothing: the cloud tools use the login you already have, and a run counts toward that account. `atlas models` shows each provider's state.
 

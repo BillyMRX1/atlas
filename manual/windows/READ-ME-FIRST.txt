@@ -4,7 +4,7 @@ Atlas check - read this first
 Unpack the whole ZIP first: right-click it, Extract All. Then
 double-click START-HERE.cmd in the new folder. A window opens, checks Atlas on this
 computer, and writes one evidence ZIP into the folder "results" next
-to it. It takes about 20 minutes, mostly waiting. Please leave the
+to it. It takes 20 to 30 minutes, mostly waiting. Please leave the
 window open until it finishes.
 
 You need Python 3.12 or later, or uv; if both are missing, the window

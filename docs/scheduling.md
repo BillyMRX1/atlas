@@ -2,11 +2,11 @@
 
 ## What it does
 
-The scheduler runs work on your Mac at times you choose, while you are not watching.
+The scheduler runs work on your computer at times you choose, while you are not watching.
 You write one small YAML file per schedule, Atlas checks it, you approve it, then it runs unattended.
 Every run is recorded with its steps, its output and every state change; you can inspect history and logs.
 Work runs only on the harness and model routes you list, only in a registered project, only under the limits you approve.
-The scheduler is one process that you start; it never wakes the Mac and never runs while the Mac is off or logged out.
+The scheduler is one process that you start; it never wakes the computer and never runs while the computer is off or logged out.
 
 ## Status
 
@@ -14,7 +14,7 @@ You start the scheduler yourself with `atlas scheduler start`. There is one per 
 schedules run only while it does. Closing its terminal window does **not** stop it: press Ctrl-C there, or run `atlas scheduler stop`.
 Stopping it does not stop work that is already running. This version does not
 install a background service: `atlas scheduler install` says so and changes nothing. `atlas scheduler plan` prints a file and the
-commands with which you could start it at login yourself, for macOS, Linux and Windows. Those have not been tried on a real system.
+commands with which you could start it at login yourself, for macOS, Linux and Windows. On GitHub's machines such an entry was registered, run, stopped and removed with launchd, systemd and the Task Scheduler. A login of a person was not part of that.
 
 ## Quick start
 
@@ -68,8 +68,8 @@ work:
 
 - Three trigger types: `once` (a date and a time), `interval` (every N seconds, at least 60) and `cron` (five
   fields: minute hour day month weekday). All times are local wall-clock times in the trigger's `timezone`; the
-  default is UTC, whatever zone the Mac uses. The web page offers your own zone first. `expires_at` stops a schedule after a date.
-- The scheduler compares wall-clock time every few seconds. If the Mac slept or the scheduler was stopped, missed
+  default is UTC, whatever zone the computer uses. The web page offers your own zone first. `expires_at` stops a schedule after a date.
+- The scheduler compares wall-clock time every few seconds. If the computer slept or the scheduler was stopped, missed
   times follow the `missed` policy: the default `coalesce` runs only the most recent missed time and only if it is
   at most 12 hours old (`catchup_window_seconds`); `skip` drops them; `run_all` runs up to `max_catchup_runs`
   (default 3) recent missed times inside the window. A time less than two minutes late still runs as on time.
@@ -100,7 +100,7 @@ work:
 | queued | waiting for room or for a condition |
 | running | a step is running |
 | verifying | a verification step is running |
-| waiting_resources | the Mac is too busy or held |
+| waiting_resources | the computer is too busy or held |
 | waiting_quota | quota is low or unknown |
 | waiting_approval | waiting for your approval |
 | succeeded | every step finished and every check passed |
@@ -137,7 +137,7 @@ work:
 
 A run that reaches a limit ends as `timed_out`.
 
-## Waiting for the Mac
+## Waiting for the computer
 
 - Four resource classes: `light` (the default), `local_llm` (any work on a local model), `build` and `gpu_exclusive`.
 - Before a run starts, Atlas reads the machine: free disk (default at least 20 GB), free memory, load per core and,
@@ -265,7 +265,7 @@ echo '{"file": "notes.txt"}' | atlas schedule run file-report --inputs - --refer
 ## Security rules
 
 - Schedules never contain secrets, command lines or raw paths — only ids and routes you listed. Commands run in a
-  macOS sandbox that denies by default, never through a shell.
+  sandbox of this system that denies by default, never through a shell.
 - A provider must be authorized for delegated runs; a cloud provider without a sandbox is refused unless your policy allows unsandboxed cloud runs.
 - A writing step needs a project with access `write` and an agent with `workspace_write` permission; otherwise the agent runs read-only.
 - The model that answered is checked against the model you asked for, as far as the tool reports it; a mismatch fails the step. Error text is masked before it is stored or shown.
@@ -273,7 +273,7 @@ echo '{"file": "notes.txt"}' | atlas schedule run file-report --inputs - --refer
 
 ## What it does not do
 
-- It does not run while the Mac is off or logged out, and it never wakes the Mac.
+- It does not run while the computer is off or logged out, and it never wakes the computer.
 - It does not merge, push or deploy anything; a step runs an agent or a registered command in your project.
 - It does not resume sessions; a schedule with `session.policy: resume` is refused at validation.
 - It does not take approvals from a phone; approvals happen in an interactive terminal or the Atlas GUI.
