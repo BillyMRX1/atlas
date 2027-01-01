@@ -45,4 +45,4 @@ A release is a decision of the owner. Commits do not need one, and no workflow p
 10. Tag the exact tested commit with an annotated tag (`git tag -a <tag>`), push it, and make the GitHub release from it, marked as a prerelease until it is stable. Attach the wheel, the source archive and `SHA256SUMS`; use the changelog entry and the known limits as text.
 11. Afterwards, as a stranger: open the page, follow the README from a new clone, compare the checksums of the downloaded files.
 
-The package is marked `Private :: Do Not Upload`, so PyPI refuses it. Remove that line only after the owner has decided on a license, a package name and publishing there.
+The package is marked `Private :: Do Not Upload`, so PyPI refuses it. Remove that line only after the owner has decided on a package name and PyPI publishing (license selected for candidate: Apache-2.0, see [decision 0016](decisions/0016-apache-2-0-license.md)).

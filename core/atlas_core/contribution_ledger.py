@@ -17,6 +17,7 @@ from typing import Any
 
 from . import platforms, redact
 
+VERIFIER_KINDS = ("machine", "model", "human")
 EVENT_TYPES = (
     "task_registered",
     "scope_change",
@@ -105,6 +106,16 @@ def append_event(state_dir: Path, project: str, event: dict[str, Any]) -> dict[s
         value = event.get(key)
         if value is not None and fraction_like(value, low, high) is None:
             raise ContributionError(f"{key} must be a finite number between {low:g} and {high:g}", code="invalid")
+
+    verifier_kind = event.get("verifier_kind")
+    if verifier_kind is not None and verifier_kind not in VERIFIER_KINDS:
+        raise ContributionError(
+            f"invalid verifier_kind {verifier_kind!r}; expected one of {VERIFIER_KINDS}", code="invalid"
+        )
+    for key in ("tests_executed", "checks_skipped"):
+        value = event.get(key)
+        if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0):
+            raise ContributionError(f"{key} must be a whole number of at least 0", code="invalid")
 
     record = dict(event)
     record.setdefault("recorded_at", datetime.now(timezone.utc).isoformat(timespec="seconds"))

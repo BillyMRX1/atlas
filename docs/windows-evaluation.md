@@ -56,10 +56,10 @@ Run it in the folder that you downloaded. The first replaces Atlas with itself, 
 
 ## 5. The sandbox trial (20 to 30 minutes, mostly waiting)
 
-Atlas has a sandbox for Windows. It turns itself on only where a short trial on your own computer shows that it closes; otherwise Atlas refuses workers and checks ([windows.md](windows.md#workers-and-checks)). It was tried on GitHub's machines and on one Windows 11 computer, there also in the desktop session, but on no other ordinary computer yet. The kit tries it on yours: download `atlas-verify-windows-0.5.0a2.zip` and `SHA256SUMS` from the [release page](https://github.com/BillyMRX1/atlas/releases/tag/v0.5.0-alpha.2), and compare the line of the kit in `SHA256SUMS` with
+Atlas has a sandbox for Windows. It turns itself on only where a short trial on your own computer shows that it closes; otherwise Atlas refuses workers and checks ([windows.md](windows.md#workers-and-checks)). It was tried on GitHub's machines and on one Windows 11 computer, there also in the desktop session, but on no other ordinary computer yet. The kit tries it on yours: download `atlas-verify-windows-0.5.0a3.zip` and `SHA256SUMS` from the [release page](https://github.com/BillyMRX1/atlas/releases/tag/v0.5.0-alpha.3), and compare the line of the kit in `SHA256SUMS` with
 
 ```powershell
-Get-FileHash atlas-verify-windows-0.5.0a2.zip
+Get-FileHash atlas-verify-windows-0.5.0a3.zip
 ```
 
 Unpack the whole ZIP, open the new folder and double-click **`START-HERE.cmd`**. The window stays open at the end.

@@ -20,17 +20,39 @@ def test_the_tag_of_a_version():
     assert [tag(v) for v in ("0.5.0a1", "0.5.0b2", "0.5.0rc1", "0.5.0")] == ["v0.5.0-alpha.1", "v0.5.0-beta.2", "v0.5.0-rc.1", "v0.5.0"]
 
 
+_RELEASE_TARGET_RE = re.compile(
+    r"(?:--branch |for release `|/releases/tag/|badge/release-)(v\d+\.\d+\.\d+(?:--[a-z]+\.\d+|-[a-z]+\.\d+)?)"
+)
+
+
+def _release_targets(text: str) -> set[str]:
+    """Extract release tags cited as install targets, badges, or download links (not historical prose)."""
+    return {m.replace("--", "-") for m in _RELEASE_TARGET_RE.findall(text)}
+
+
 @pytest.mark.skipif(".dev" in __version__, reason="a development version has no tag")
 @pytest.mark.parametrize("page", ["README.md", "AI-INSTALL.md", "docs/windows.md", "docs/installation.md"])
 def test_pages_name_the_release_of_this_source(page):
-    named = set(re.findall(r"(?:--branch |release |/tag/|`)(v\d+\.\d+\.\d+[-.\w]*\w)", (REPO / page).read_text(encoding="utf-8")))
+    named = _release_targets((REPO / page).read_text(encoding="utf-8"))
     assert named == {tag(__version__)}
 
 
+def test_release_target_check_allows_historical_prose_and_catches_stale_targets():
+    good = (
+        "[![Release](https://img.shields.io/badge/release-v0.5.0--alpha.3-blue)]"
+        "(https://github.com/BillyMRX1/atlas/releases/tag/v0.5.0-alpha.3)\n"
+        "git clone --branch v0.5.0-alpha.3 https://example/atlas.git\n"
+        "Earlier previews (`v0.5.0-alpha.1` and `v0.5.0-alpha.2`) predated the license.\n"
+    )
+    assert _release_targets(good) == {"v0.5.0-alpha.3"}
+    stale = good.replace("--branch v0.5.0-alpha.3", "--branch v0.5.0-alpha.2")
+    assert _release_targets(stale) != {"v0.5.0-alpha.3"}
+
+
 def test_one_version_everywhere():
-    lock = next(p for p in tomllib.loads((REPO / "uv.lock").read_text())["package"] if p["name"] == "atlas-core")
-    assert tomllib.loads((REPO / "pyproject.toml").read_text())["project"]["version"] == lock["version"] == __version__
-    assert re.search(r"^## (\S+)", (REPO / "CHANGELOG.md").read_text(), re.M)[1] == __version__
+    lock = next(p for p in tomllib.loads((REPO / "uv.lock").read_text(encoding="utf-8"))["package"] if p["name"] == "atlas-core")
+    assert tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"] == lock["version"] == __version__
+    assert re.search(r"^## (\S+)", (REPO / "CHANGELOG.md").read_text(encoding="utf-8"), re.M)[1] == __version__
 
 
 def test_powershell_examples_are_understood_too():
@@ -50,8 +72,21 @@ def test_the_guides_can_be_found_from_the_front_page():
     assert "docs/windows.md" in "\n".join(text.splitlines()[:25])
 
 
-def test_nothing_claims_a_license_that_is_not_there():
-    assert not list(REPO.glob("LICENSE*")) and "not open-source" in (REPO / "README.md").read_text()      # change both together, by the owner
+def test_the_license_is_the_same_everywhere():
+    license_text = (REPO / "LICENSE").read_text(encoding="utf-8")
+    notice_text = (REPO / "NOTICE").read_text(encoding="utf-8")
+    pyproject = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))
+    readme_text = (REPO / "README.md").read_text(encoding="utf-8")
+    contrib_text = (REPO / "CONTRIBUTING.md").read_text(encoding="utf-8")
+    assert "Apache License" in license_text and "Version 2.0, January 2004" in license_text
+    assert "Copyright 2026-2027 Brilian Ade Putra" in notice_text
+    assert pyproject["project"]["license"] == "Apache-2.0"
+    assert pyproject["project"]["license-files"] == ["LICENSE", "NOTICE"]
+    sdist_inc = pyproject["tool"]["hatch"]["build"]["targets"]["sdist"]["only-include"]
+    assert "LICENSE" in sdist_inc and "NOTICE" in sdist_inc
+    assert "Apache License 2.0" in readme_text
+    assert "Apache License 2.0" in contrib_text
+    assert "TO BE DECIDED" not in notice_text
 
 
 def test_every_form_warns_that_it_is_public():
@@ -65,6 +100,6 @@ def test_every_form_warns_that_it_is_public():
 
 def test_the_workflow_cannot_publish_or_read_secrets():
     for f in (REPO / ".github" / "workflows").iterdir():
-        text = f.read_text()
+        text = f.read_text(encoding="utf-8")
         assert "permissions:\n  contents: read" in text and not re.search(r"secrets\.|write-all|: write|pull_request_target|gh release|publish\b", text.replace("nothing is published", "")), f.name
         assert all(re.search(r"@[0-9a-f]{40}$", u) for u in re.findall(r"uses: (\S+)", text)), f.name

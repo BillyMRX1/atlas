@@ -1,9 +1,11 @@
 [project]
 name = "atlas-core"
-version = "0.5.0a2"
-description = "Shared specialist agents, skills, MCP tools and sandboxed delegated runs for the AI coding tools on your computer"
+version = "0.5.0a3"
+description = "A portable orchestration layer for the AI coding tools you already use"
 readme = "README.md"
 requires-python = ">=3.12"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Environment :: Console",
@@ -59,7 +61,7 @@ packages = ["core/atlas_core"]
 # The source archive holds only what is listed here. Build it from committed files (docs/releasing.md).
 [tool.hatch.build.targets.sdist]
 only-include = [
-  ".editorconfig", ".gitattributes", ".github", ".gitignore", "CHANGELOG.md", "CONTRIBUTING.md", "README.md", "ROADMAP.md", "SECURITY.md", "AI-INSTALL.md", "AGENTS.md", "CLAUDE.md",
+  ".editorconfig", ".gitattributes", ".github", ".gitignore", "CHANGELOG.md", "CONTRIBUTING.md", "LICENSE", "NOTICE", "README.md", "ROADMAP.md", "SECURITY.md", "AI-INSTALL.md", "AGENTS.md", "CLAUDE.md",
   "bin", "install.cmd", "install.sh", "scripts", "core", "defaults", "dev", "docs", "examples", "gui", "integrations", "manual", "providers/pi-agent/settings.json", "sandbox", "schemas",
   "skills/atlas", "starter", "templates", "tests", "uv.lock",
 ]
