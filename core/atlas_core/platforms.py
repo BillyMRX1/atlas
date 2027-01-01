@@ -355,6 +355,18 @@ echo open"""
     return answer(UNVERIFIED, "bubblewrap is installed, but its trial on this computer did not show that it closes everything")
 
 
+def processor() -> str:
+    """The kind of processor Windows runs on, asked from Windows itself. `platform.machine()` reads a variable of the environment or
+    asks a service, and a scheduled step has neither."""
+    import ctypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.GetCurrentProcess.restype, k.IsWow64Process2.argtypes = ctypes.c_void_p, [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+    process, native = ctypes.c_ushort(), ctypes.c_ushort()
+    if not k.IsWow64Process2(k.GetCurrentProcess(), ctypes.byref(process), ctypes.byref(native)):
+        return ""
+    return {0x8664: "AMD64", 0xAA64: "ARM64", 0x014C: "X86"}.get(native.value, hex(native.value))
+
+
 @functools.lru_cache(maxsize=1)
 def appcontainer_trial() -> dict:
     """What the Windows sandbox does on this very computer, tried once per program. Only `supported_verified` means a worker may start.
@@ -366,14 +378,13 @@ def appcontainer_trial() -> dict:
         return {"state": state, "mechanism": "AppContainer", "detail": detail}
 
     import json
-    import platform
     import secrets
     import socket
     import tempfile
     import threading
 
     failed = "the Windows sandbox did not show on this computer that it closes everything: "
-    if platform.machine().upper() != "AMD64":
+    if processor() != "AMD64":
         return answer(UNSUPPORTED, "Atlas has tried its Windows sandbox on x86-64 only")
     root = os.environ.get("SystemRoot") or ""
     curl = os.path.join(root, "System32", "curl.exe")
@@ -438,6 +449,7 @@ def appcontainer_trial() -> dict:
                 'if exist "%ATLAS_TRIAL_SHUT%\\out.txt" echo open-shut',
                 f'"{root}\\System32\\curl.exe" --version >said.txt 2>&1 || echo open-curl-control',
                 f'"{root}\\System32\\curl.exe" -s -m 3 http://127.0.0.1:{port}/ >said.txt 2>&1',
+                f'"{root}\\System32\\whoami.exe" >said.txt 2>&1 || echo no-desktop',      # it loads user32, as Node and Python's ctypes do
                 "echo closed", "exit /b 0", ""]) + "\r\n")          # echo keeps the exit code of curl
         argv = [getattr(sys, "_base_executable", None) or sys.executable, "-I", cage, description, "--",
                 os.path.join(root, "System32", "cmd.exe"), "/d", "/q", "/c", "trial.cmd"]      # by name: cmd wants to look at every parent of a full path
@@ -452,6 +464,9 @@ def appcontainer_trial() -> dict:
         wrong += [why for why, bad in (("it did not reach its end", "closed" not in lines), (f"exit code {t.returncode}", t.returncode != 0),
                                        ("it could not write in its own folder", not os.path.isfile(os.path.join(work, "in.txt"))),
                                        ("it wrote in a closed folder", os.listdir(shut) != ["kept.txt"]), ("it reached the network", len(seen) != 1)) if bad]
+        if wrong == ["no-desktop"]:
+            return answer(UNAVAILABLE, "in this session Windows starts no ordinary program in a container, because the session has no desktop "
+                          "(a connection over SSH, or a service). Use a terminal on the desktop of this computer")
         if not wrong:
             return answer(VERIFIED, "Windows AppContainer, tried on this computer")
         return answer(UNVERIFIED, failed + ("; ".join(wrong) + "; " + " ".join((t.stderr or "").split()))[:300])

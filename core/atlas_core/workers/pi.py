@@ -22,6 +22,7 @@ PROVIDER_ID = "atlas-local"
 KEY_ENV = HARNESSES["pi"].key_env
 PROFILE = "local-worker.sb"
 READ, WRITE = "read,grep,find,ls", "read,grep,find,ls,edit,write"
+SEARCH = ("grep", "find")          # Pi starts a program of its own for these and reads its output; a Windows container forbids that pipe
 THINKING = frozenset({"off", "minimal", "low", "medium", "high"})
 
 
@@ -111,12 +112,13 @@ def install_folder(program: Path) -> Path:
     return program.parent.parent / "install"
 
 
-def options(program_file: str, *, model, write, fs, no_tools: bool = False, thinking: str = "low") -> list[str]:
+def options(program_file: str, *, model, write, fs, no_tools: bool = False, thinking: str = "low", search: bool = True) -> list[str]:
     """Pi's own options, from the program and '-p' to the last '--'; the prompt follows as the last argument."""
     argv = [program_file, "-p", "--mode", "json", "--no-session", "--offline", "--no-extensions", "--no-skills",
             "--no-prompt-templates", "--no-themes", "--no-mcp", "--no-approve",
             "--provider", PROVIDER_ID, "--model", model, "--thinking", thinking]
-    argv += ["--no-tools"] if (fs == "none" or no_tools) else ["--tools", WRITE if write else READ]
+    tools = [t for t in (WRITE if write else READ).split(",") if search or t not in SEARCH]
+    argv += ["--no-tools"] if (fs == "none" or no_tools) else ["--tools", ",".join(tools)]
     return [*argv, "--"]
 
 
@@ -169,20 +171,6 @@ def build(program_file: str, *, model, write, fs, job_dir: Path, cwd, paths: Atl
             "-D", f"ATLAS_SOURCE={program}", "-D", f"WORK_DIR_RE={regex_escape(str(work.resolve()))}", "-D", f"LLM={llm}", *guard_params,
             ]
     return [*argv, *options(program_file, model=model, write=write, fs=fs, no_tools=no_tools, thinking=thinking)]
-
-
-# Node asks Windows for the real name of a path by looking at every parent folder, and a container may not see those.
-# Pi's edit and write tools stop at that error. Loaded first, this leaves a path as it is where the system forbids the
-# look. What the worker can reach is decided by the container, never by this name.
-REAL_NAMES = """'use strict';
-const fs = require('fs'), path = require('path');
-const kept = (e, p) => { if (e && (e.code === 'EPERM' || e.code === 'EACCES')) { fs.lstatSync(p); return path.resolve(String(p)); } throw e; };
-const sync = fs.realpathSync, later = fs.promises.realpath;
-fs.realpathSync = Object.assign((p, o) => { try { return sync(p, o); } catch (e) { return kept(e, p); } }, { native: (p, o) => fs.realpathSync(p, o) });
-fs.promises.realpath = async (p, o) => { try { return await later(p, o); } catch (e) { return kept(e, p); } };
-fs.realpath = Object.assign((p, o, done) => { const cb = done || o; fs.promises.realpath(p).then((r) => cb(null, r), cb); }, { native: (p, o, done) => fs.realpath(p, o, done) });
-require('module').syncBuiltinESMExports();
-"""
 
 
 def script_of(program: Path, search_path: str | None = None) -> list[Path]:
@@ -300,8 +288,8 @@ def boxed(run: Run, agent_dir: Path, *, inside: int | None = None) -> tuple[winf
     start = script_of(program, run.env.get("PATH"))
     read = [install_folder(start[1]).resolve(), start[0]] if len(start) > 1 else [program]
     if len(start) > 1:
-        names = Path(agent_dir).resolve() / "real-names.cjs"
-        names.write_text(REAL_NAMES, encoding="utf-8")
+        names = Path(agent_dir).resolve() / "node-first.cjs"
+        names.write_text(vsandbox.NODE_FIRST, encoding="utf-8")
         start[1:1] = ["--preserve-symlinks", "--preserve-symlinks-main", "--require", names]
     keep, manifest = _fence(run, agent_dir, read, always_stage=True)
     at = config.local_endpoint(run.provider.get("endpoint"))
@@ -312,7 +300,7 @@ def boxed(run: Run, agent_dir: Path, *, inside: int | None = None) -> tuple[winf
     try:
         box = winfence.prepare(keep, [*map(str, start),
                                       *options(str(program), model=run.model, write=run.write,
-                                                fs=run.filesystem, no_tools=run.no_tools)[1:]],
+                                                fs=run.filesystem, no_tools=run.no_tools, search=False)[1:]],
                                env, run.job_dir, inside_port=inside)
     except owned.SandboxUnavailable as e:
         if (run.job_dir / "stage").exists():

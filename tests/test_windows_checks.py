@@ -1,6 +1,8 @@
 """tests/test_windows_checks.py — the Windows branches of vsandbox judged by the contract, on every
 system, and the real runs, only on Windows with a working sandbox."""
+import json
 import os
+import shutil
 import sys
 import tempfile
 import textwrap
@@ -170,7 +172,13 @@ def test_largest_never_follows_a_link(tmp_path):
     (a / "sub").mkdir()
     (a / "sub" / "big").write_bytes(b"y" * 100)
     (tmp_path / "outside").write_bytes(b"z" * 1000)
-    platforms.make_link(b / "link", str(tmp_path / "outside"))
+    try:
+        platforms.make_link(b / "link", str(tmp_path / "outside"))
+    except OSError as e:                     # an ordinary Windows user may make a link to a folder, not to a file
+        assert getattr(e, "winerror", None) == 1314, e
+    (tmp_path / "far").mkdir()
+    (tmp_path / "far" / "huge").write_bytes(b"z" * 1000)
+    platforms.make_link(b / "folder", str(tmp_path / "far"))
     (tmp_path / "target").mkdir()
     platforms.make_link(a / "dlink", str(tmp_path / "target"))
     assert vsandbox._largest(a, b) == 100
@@ -337,6 +345,26 @@ def test_real_a_pytest_run_of_a_project(box):
             "'no:cacheprovider', 'test_x.py']).returncode)")
     r = box.py(code, toolchains=[str(sys.base_prefix), str(site)], env={"PYTHONPATH": str(site)})
     assert r.returncode == 1 and "1 failed, 1 passed" in r.stdout, r.stdout + r.stderr
+
+
+@WIN
+def test_real_node_in_a_check_answers_at_once(box):
+    """Node asks for its pipes by a name that a container may not use, and asked again for ever. A program without pipes does start."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("needs node")
+    (box.project / "t.cjs").write_text(
+        "const cp = require('child_process'), cmd = process.env.ComSpec; const out = [];"
+        "out.push(cp.spawnSync(cmd, ['/d', '/c', 'echo hi']).error.code);"
+        "try { cp.execFileSync(cmd, ['/d', '/c', 'echo hi']); } catch (e) { out.push(e.code); }"
+        "try { cp.spawn(cmd, ['/d', '/c', 'echo hi']); } catch (e) { out.push(e.code); }"
+        "out.push(cp.spawnSync(cmd, ['/d', '/c', 'exit 3'], {stdio: 'inherit'}).status);"
+        "out.push(require('fs').realpathSync('t.cjs').endsWith('t.cjs')); console.log(JSON.stringify(out));")
+    cap = vsandbox.capability(CAPS, "python")
+    cap["executables"] = [*cap["executables"], "node"]
+    cap["toolchains"] = [str(Path(node).resolve().parent)]
+    r = vsandbox.run(["node", "--preserve-symlinks", "--preserve-symlinks-main", "t.cjs"], cap=cap, project_root=str(box.project), evidence_dir=box.ev, timeout=60)
+    assert r.returncode == 0 and json.loads(r.stdout.strip().splitlines()[-1]) == ["EACCES", "EACCES", "EACCES", 3, True], r.stdout + r.stderr
 
 
 def test_secret_files_in_any_letter_case_on_windows(tmp_path, monkeypatch):

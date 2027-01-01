@@ -40,7 +40,7 @@ if which=="windows":
             if k in held: raise BlockingIOError(11,"locked")
             held[k]=fd
         else: held.pop(k,None)
-    p._windows_lock=lock; p.started=lambda pid:"1"; p.alive=lambda pid:True
+    p._windows_lock=lock; p.started=lambda pid:"1"; p.alive=lambda pid:True; p.processor=lambda:"ARM64"
     p.memory=lambda:{"total":None,"available":None}
 import atlas_core
 for m in pkgutil.walk_packages(atlas_core.__path__,"atlas_core."):

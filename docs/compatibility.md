@@ -75,7 +75,8 @@ A server fits if it runs on this Mac, offers an OpenAI-compatible API with strea
 |---|---|
 | macOS 27 on Apple silicon | tested |
 | Windows Server 2025, Ubuntu 26.04, macOS 26 | tested automatically at GitHub, without AI tools. Local workers with Pi and sandboxed checks run there on Ubuntu and Windows Server 2025. ARM64 only in a container on a developer's computer. [linux.md](linux.md), [windows.md](windows.md) |
-| Windows 10 and 11, other Linux systems, other macOS versions, Intel Macs | not tested |
-| Python | 3.12 and 3.14 tested on all three; 3.13 on macOS only |
+| Windows 11 | one Windows 11 computer (x86-64, Home, a preview build), controlled over SSH with the rights of an ordinary user: sandboxed checks, and workers with Pi 1.12.0 and a real local model |
+| Windows 10, other Linux systems, other macOS versions, Intel Macs | not tested |
+| Python | 3.12 and 3.14 tested on all three; 3.13 on macOS and Windows 11 |
 
 Per feature: [platforms.md](platforms.md).

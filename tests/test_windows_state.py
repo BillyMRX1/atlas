@@ -1,5 +1,6 @@
 """Atlas judges the Windows sandbox by its contract: one real trial per program, and every way the trial can be
 wrong gives `supported_unverified`, never a weaker answer."""
+import ctypes
 import json
 import os
 import platform
@@ -8,6 +9,7 @@ import socket
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -65,7 +67,7 @@ def win(monkeypatch, tmp_path):
     (root / "System32" / "curl.exe").write_bytes(b"")
     monkeypatch.setattr(platforms, "NAME", "windows")
     monkeypatch.setattr(platforms, "WINDOWS", True)
-    monkeypatch.setattr(platform, "machine", lambda: "AMD64")
+    monkeypatch.setattr(platforms, "processor", lambda: "AMD64")
     monkeypatch.setenv("SystemRoot", str(root))
     stand = Stand()
     monkeypatch.setattr(platforms.subprocess, "run", stand)
@@ -153,9 +155,9 @@ def test_a_trial_that_breaks(win, fault):
     assert folder and not os.path.exists(folder)
 
 
-@pytest.mark.parametrize("machine", ["ARM64", "x86_64", "i386", ""])
+@pytest.mark.parametrize("machine", ["ARM64", "X86", "0x1c4", ""])
 def test_another_machine(win, monkeypatch, machine):
-    monkeypatch.setattr(platform, "machine", lambda: machine)
+    monkeypatch.setattr(platforms, "processor", lambda: machine)
     s = platforms.sandbox()
     assert s["state"] == platforms.UNSUPPORTED
     assert s["detail"] == "Atlas has tried its Windows sandbox on x86-64 only"
@@ -163,12 +165,39 @@ def test_another_machine(win, monkeypatch, machine):
     assert not win.calls
 
 
-@pytest.mark.parametrize("machine", ["amd64", "Amd64", "AMD64"])
-def test_machine_case_does_not_matter(win, monkeypatch, machine):
-    monkeypatch.setattr(platform, "machine", lambda: machine)
+@pytest.mark.parametrize("native,answers,name", [(0x8664, 1, "AMD64"), (0xAA64, 1, "ARM64"), (0x014C, 1, "X86"), (0x01C4, 1, "0x1c4"), (0x8664, 0, "")])
+def test_the_processor_is_asked_from_windows(monkeypatch, native, answers, name):
+    """A scheduled step has no PROCESSOR_ARCHITECTURE, and `platform.machine()` was then empty: every scheduled worker was refused."""
+    class Call:
+        def __init__(self, f): self.f = f
+        def __call__(self, *a): return self.f(*a)
+
+    def ask(_, process, own):
+        own._obj.value = native
+        return answers
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *a, **k: SimpleNamespace(GetCurrentProcess=Call(lambda: -1), IsWow64Process2=Call(ask)), raising=False)
+    monkeypatch.setattr(platform, "machine", lambda: "")
+    assert platforms.processor() == name
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="needs Windows")
+def test_real_processor_without_the_variable():
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("PROCESSOR")} | {"PYTHONPATH": os.path.dirname(os.path.dirname(CAGE))}
+    r = subprocess.run([sys.executable, "-c", "from atlas_core import platforms; print(platforms.processor())"], env=env, capture_output=True, text=True)
+    assert r.stdout.split() == [platforms.processor()] and r.stdout.strip() in ("AMD64", "ARM64"), r.stderr
+
+
+def test_a_session_without_a_desktop_is_refused_with_its_reason(win):
+    """Over SSH every Node and many system programs die at their start in a container; before, the sandbox still said it works."""
+    win.out = "no-desktop\nclosed\n"
     s = platforms.sandbox()
-    assert s["state"] == platforms.VERIFIED and len(win.calls) == 1
-    assert platforms.sandbox_refusal() is None
+    assert s["state"] == platforms.UNAVAILABLE and "SSH" in s["detail"] and "desktop" in s["detail"]
+    assert platforms.sandbox_refusal()
+
+
+def test_a_session_without_a_desktop_hides_no_hole(win):
+    win.out = "open-read\nno-desktop\nclosed\n"
+    assert platforms.sandbox()["state"] == platforms.UNVERIFIED
 
 
 def test_no_curl(win, monkeypatch):

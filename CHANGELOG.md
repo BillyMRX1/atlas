@@ -4,10 +4,11 @@
 
 - **Linux:** local workers with Pi and sandboxed checks (`atlas verify`) run confined with bubblewrap. What to install, what is protected, and what is still refused: [docs/linux.md](docs/linux.md). Schedules can start them too: the scheduler now reads the memory pressure of Linux and Windows.
 - A writing worker on Linux works on a copy of the project, and Atlas brings the allowed changes back afterwards. A file that changed in the project meanwhile keeps the project's version, and the job ends with `workspace_conflict` and names the folder with the worker's version.
-- **Windows:** local workers with Pi and sandboxed checks (`atlas verify`) run in a sandbox made of Windows' own parts, also from a schedule, where a short trial on your computer shows that it closes. No administrator rights are needed. Seen on GitHub's Windows Server 2025 only, not on an ordinary computer yet: [docs/windows.md](docs/windows.md).
+- **Windows:** local workers with Pi and sandboxed checks (`atlas verify`) run in a sandbox made of Windows' own parts, also from a schedule, where a short trial on your computer shows that it closes. No administrator rights are needed. Seen on GitHub's Windows Server 2025 and on one Windows 11 computer: [docs/windows.md](docs/windows.md).
 - The verification kits for Linux and Windows run the same sandbox tests as GitHub, also with the real Pi if you have it, and count a skipped test as not checked.
 - A worker that was lost now says where its changes are.
 - A list of what works on which system, `dev/capabilities.toml`, is checked by `python3 dev/check.py` and fills the table in [docs/platforms.md](docs/platforms.md).
+- **Corrected on Windows,** found on a Windows 11 computer: a worker no longer hangs with a busy processor when the model uses `grep` or `find` (they are not offered there); the program copies of a run, 136 MB and more, are deleted when it ends, also read-only files; a scheduled worker is no longer refused because of a missing processor name; a session without a desktop, for one over SSH, is refused with its reason instead of `nonzero_exit`; checks with pytest run with Python 3.13 also where `nul` can be opened; a project file that is open elsewhere is named; a link that Windows does not follow is refused in words.
 - **Corrected:** the self-check (`atlas setup --verify`) works when the home it tests in is another folder than your `HOME`.
 - **Corrected:** a worker's changes over 200,000 files or 4 GB are not brought back from its copy.
 

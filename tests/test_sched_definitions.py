@@ -1,6 +1,7 @@
 """Definitions: what is refused, what the owner is told, and what switches a schedule off. The guide's examples are checked too."""
 import copy
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -154,6 +155,9 @@ def _writing_command(s, project):
     c = s.paths.config / "commands.yaml"
     d = yaml.safe_load(c.read_text())
     d["commands"]["build"] = {"description": "x", "argv": ["sh", "-c", "mkdir -p dist && echo hi > dist/x"], "sandbox": "generic", "extend": {"project_writes": ["dist"]}}
+    if sys.platform == "win32":
+        d["commands"]["build"].update(sandbox="python", argv=["python", "-c", "import pathlib; pathlib.Path('dist').mkdir(exist_ok=True); pathlib.Path('dist/x').write_text('hi')"],
+                                      extend={"project_writes": ["dist"], "toolchains": [sys.base_prefix]})
     c.write_text(yaml.safe_dump(d))
     return {**command(), "project": project, "work": [{"id": "one", "kind": "command", "command": "build"}]}
 

@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from atlas_core import api, config, owned, paths, platforms, winfence
+from atlas_core import api, config, owned, paths, platforms, vsandbox, winfence
 from atlas_core.errors import AtlasError
 from atlas_core.workers import contract, pi
 from test_runner import env, make_agent, pin, wait_status  # noqa: F401
@@ -55,6 +55,27 @@ process.stdin.on("end", async () => {
 """
 
 
+def command_lines() -> str:
+    """The command line of every process this user may ask, from Windows itself: its management service answers no ordinary user over SSH."""
+    import ctypes
+    from ctypes import wintypes as W
+    k, n = ctypes.WinDLL("kernel32", use_last_error=True), ctypes.WinDLL("ntdll")
+    k.OpenProcess.restype, k.CloseHandle.argtypes = W.HANDLE, [W.HANDLE]
+    n.NtQueryInformationProcess.argtypes = [W.HANDLE, ctypes.c_int, ctypes.c_void_p, W.ULONG, ctypes.c_void_p]
+    pids, got, found = (W.DWORD * 8192)(), W.DWORD(), []
+    assert k.K32EnumProcesses(pids, ctypes.sizeof(pids), ctypes.byref(got))
+    for pid in pids[:got.value // 4]:
+        h = k.OpenProcess(0x1000, False, pid)              # limited information, no more
+        if not h:
+            continue
+        b = ctypes.create_string_buffer(70000)
+        if n.NtQueryInformationProcess(h, 60, b, len(b), None) == 0:
+            size, at = int.from_bytes(b.raw[:2], "little"), int.from_bytes(b.raw[8:16], "little")
+            found.append(ctypes.string_at(at, size).decode("utf-16-le", "replace"))
+        k.CloseHandle(h)
+    return "\n".join(found)
+
+
 # ------------------------------------------------------------------ script_of, on every system
 
 def test_script_of_reads_the_npm_shim(tmp_path):
@@ -77,7 +98,7 @@ def test_a_name_that_windows_does_not_show_stays_as_it_is(tmp_path, code):
     """Only the refusal of the container is passed over; a missing file and any other error stay errors."""
     deny = ("const no = () => { throw Object.assign(new Error('no'), {code: '" + code + "'}); };"
             "require('fs').realpathSync = no; require('fs').promises.realpath = async () => no();")
-    (tmp_path / "first.cjs").write_text(deny + pi.REAL_NAMES.replace("'use strict';", ""))
+    (tmp_path / "first.cjs").write_text(deny + vsandbox.NODE_FIRST.replace("'use strict';", ""))
     (tmp_path / "ask.mjs").write_text(
         "import {realpath} from 'node:fs/promises'; import {realpathSync, realpath as old} from 'node:fs';"
         "const out = []; for (const f of [() => realpath('.'), async () => realpathSync('.'), async () => realpathSync.native('.'),"
@@ -86,6 +107,29 @@ def test_a_name_that_windows_does_not_show_stays_as_it_is(tmp_path, code):
     r = subprocess.run(["node", "--preserve-symlinks", "--preserve-symlinks-main", "--require", str(tmp_path / "first.cjs"), str(tmp_path / "ask.mjs")],
                        capture_output=True, text=True, cwd=tmp_path)
     assert json.loads(r.stdout) == ([True] * 4 + ["ENOENT"] if code == "EPERM" else [code] * 5), r.stderr
+
+
+def test_the_windows_worker_is_offered_no_tool_that_hangs():
+    """Pi's grep and find read the output of a program of their own, which a Windows container cannot do; elsewhere they stay."""
+    def tools(**kw):
+        a = pi.options("pi", model="m", fs="project", **kw)
+        return a[a.index("--tools") + 1].split(",")
+    assert tools(write=False) == ["read", "grep", "find", "ls"] and tools(write=True) == ["read", "grep", "find", "ls", "edit", "write"]
+    assert tools(write=False, search=False) == ["read", "ls"] and tools(write=True, search=False) == ["read", "ls", "edit", "write"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_node_says_no_to_a_pipe_and_yes_to_shared_output(tmp_path):
+    (tmp_path / "first.cjs").write_text(vsandbox.NODE_FIRST)
+    (tmp_path / "ask.mjs").write_text(
+        "import cp, {spawn, spawnSync, execFileSync, execSync, execFile, fork} from 'node:child_process';"
+        "const me = process.execPath, a = ['-e', 'process.exit(3)'], out = [spawnSync(me, a).error.code, spawnSync(me, a, {stdio: 'inherit'}).status,"
+        " spawnSync(me, a, {stdio: ['ignore', 'inherit', 'inherit']}).status, spawnSync(me, a, {stdio: ['ignore', 'pipe', 'inherit']}).error.code];"
+        "for (const f of [() => spawn(me, a), () => execFileSync(me, a), () => execSync('exit 3'), () => execFile(me, a, () => {}), () => fork('x.js')])"
+        " { try { f(); out.push('ran'); } catch (e) { out.push(e.code); } }"
+        "spawn(me, a, {stdio: 'ignore'}).on('exit', (c) => console.log(JSON.stringify([...out, c])));")
+    r = subprocess.run(["node", "--require", str(tmp_path / "first.cjs"), str(tmp_path / "ask.mjs")], capture_output=True, text=True, timeout=30)
+    assert json.loads(r.stdout) == ["EACCES", 3, 3, "EACCES"] + ["EACCES"] * 5 + [3], r.stderr
 
 
 def test_script_of_a_plain_program_is_itself(tmp_path):
@@ -281,8 +325,13 @@ def test_real_a_failed_or_stopped_worker_changes_nothing(box):
 
 @WIN
 def test_real_what_a_worker_leaves_behind_is_ended_first(box):
-    r = box.run("writer", STAY + sleep_js(700) + "out.write('done')")
-    assert r["status"] == "succeeded"
+    # what it writes while the worker runs is the worker's change; what it writes afterwards never arrives
+    child = ("const fs=require('fs');fs.writeFileSync('began','x');setInterval(()=>{try{process.kill(" "PARENT" ",0)}catch(e){"
+             "setTimeout(()=>fs.appendFileSync('late','x'),300)}},50)")
+    r = box.run("writer", "const cp=require('child_process'),fs=require('fs');cp.spawn(process.execPath,['-e'," + json.dumps(child) +
+                ".replace('PARENT',process.pid)],{detached:true,stdio:'ignore'}).unref();"
+                "while(!fs.existsSync('began'));out.write('done')")
+    assert r["status"] == "succeeded" and (box.proj / "began").read_text() == "x"          # the control: it did run
     mark = json.loads((box.paths.jobs / f"{r['job_id']}.json").read_text())["mark"]
     assert not owned.Marked(mark).pids()
     assert "late" not in [p.name for p in box.proj.iterdir()] and (box.proj / "a.txt").read_text() == "a"
@@ -308,9 +357,7 @@ def test_real_a_killed_supervisor_takes_its_worker_along(box):
 def test_real_the_key_is_not_in_any_command_line(box):
     j = box.run("reader", sleep_js(6000), wait=False)
     wait_status(j["job_id"], ("running",), 60)
-    seen = subprocess.run(["powershell", "-NoProfile", "-Command",
-                           "Get-CimInstance Win32_Process | ForEach-Object { $_.CommandLine }"],
-                          capture_output=True, text=True).stdout
+    seen = command_lines()
     assert "cage" in seen and KEY not in seen
     wait_status(j["job_id"], ("succeeded",), 60)
 
@@ -322,3 +369,41 @@ def test_real_cancel_of_a_run_in_the_background(box):
     api.cancel(j["job_id"])
     assert wait_status(j["job_id"], ("cancelled",), 60)
     assert (box.proj / "a.txt").read_text() == "a"
+
+
+@pytest.mark.parametrize("end", ["finish", "close"])
+def test_the_program_copies_of_a_run_are_deleted_with_its_end(env, end):
+    """Each run on Windows kept its own Python, Node and Pi: 136 MB and more, for ever."""
+    from atlas_core import runner
+    job = "j_" + "a" * 16
+    (env.paths.jobs / job / "box" / "port").mkdir(parents=True)
+    (env.paths.jobs / job / "box" / "port" / "python.exe").write_text("x")
+    (env.paths.jobs / job / "box" / "port" / "python.exe").chmod(0o400)
+    (env.paths.jobs / job / "work").mkdir()
+    (env.paths.jobs / f"{job}.json").write_text(json.dumps({"job_id": job, "status": "running"}))
+    if end == "close":
+        runner._close_job(env.paths, job, "lost", "lost", "gone")
+    else:
+        runner._drop_programs(env.paths, job)
+    assert sorted(p.name for p in (env.paths.jobs / job).iterdir()) == ["work"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="its stand-in for Pi is a shell script")
+def test_the_result_is_stored_before_the_copies_are_deleted(env, monkeypatch):
+    """Deleting the real Pi takes seconds; nobody should wait for it, least of all after a cancel."""
+    from atlas_core import runner
+    order, kept, drop = [], runner._finish, runner._drop_programs
+    monkeypatch.setattr(runner, "_finish", lambda *a, **k: (kept(*a, **k), order.append("stored"))[0])
+    monkeypatch.setattr(runner, "_drop_programs", lambda *a: (order.append("deleted"), drop(*a))[1])
+    make_agent("reader", pin("pi-local", "example-local"))
+    assert api.run("reader", "hello", cwd=str(env.proj), readonly=True)["status"] == "succeeded"
+    assert order == ["stored", "deleted"]
+
+
+def test_a_file_that_cannot_be_replaced_is_named(tmp_path, monkeypatch):
+    from atlas_core import runner, staging
+    (tmp_path / "stage" / "project").mkdir(parents=True)
+    monkeypatch.setattr(staging, "apply", lambda m: (_ for _ in ()).throw(PermissionError(13, "Access is denied", "C:\\p\\.a.txt.1.tmp", 5, "C:\\p\\a.txt")))
+    category, error, _ = runner._bring_back({"stage": str(tmp_path / "stage.json")}, clean=True, gone=True)
+    assert category == "workspace_conflict" and "C:\\p\\a.txt" in error and ".tmp" not in error and "may already be there" in error
+    assert (tmp_path / "stage" / "project").is_dir()

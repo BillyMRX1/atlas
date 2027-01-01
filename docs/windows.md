@@ -2,7 +2,7 @@
 
 For Windows 10 and 11 with PowerShell. You need no administrator rights and no WSL. WSL counts as Linux: [platforms.md](platforms.md).
 
-**What you get:** agents, skills, project permissions, approvals, the MCP server for your AI tools, handoffs, code review without a model, the web page, and schedules while you keep the scheduler open. **Workers and checks:** `atlas run` with Pi and a model server on 127.0.0.1, and `atlas verify`. How they are held stands [below](#workers-and-checks), and nobody has seen them on an ordinary Windows computer. Codex, Claude and Antigravity as workers stay refused. You can still load every agent into your own AI tool.
+**What you get:** agents, skills, project permissions, approvals, the MCP server for your AI tools, handoffs, code review without a model, the web page, and schedules while you keep the scheduler open. **Workers and checks:** `atlas run` with Pi and a model server on 127.0.0.1, and `atlas verify`. How they are held, and where that was seen, stands [below](#workers-and-checks). Codex, Claude and Antigravity as workers stay refused. You can still load every agent into your own AI tool.
 
 ## 1. What you need
 
@@ -88,13 +88,16 @@ Changes come back as on Linux: [how changes come back](linux.md#5-how-changes-co
 
 - The start is slower than on Linux, because of the copies: seconds to about half a minute for the first one.
 - A container may not open the device `nul`, so tools that need it fail. Atlas helps Python; it does not help other tools.
+- **Over SSH, or from a Windows service, workers and checks are refused.** Such a session has no desktop, and without one Windows starts no Node and few other programs in a container. Use a terminal on the desktop of the computer. Windows also follows no folder link there that an ordinary user made; Atlas then refuses the link.
 - Pi's command tool needs a bash, and a container usually cannot start one. So a worker reads and edits files, but may not run commands.
+- A worker has Pi's tools `read`, `ls`, `edit` and `write`, not `grep` and `find`: Pi starts a program for those and reads its answer through a pipe, which a container does not allow to Node. A check whose Node program starts another one that way gets the error `EACCES` at once.
+- A file that another program has open cannot be replaced. The run ends with `workspace_conflict` and names the file; the worker's version is kept.
 - A check that uses more memory than its limit shows as an error in the program, not as a stopped run.
 - A check that must listen on a port is refused.
 
 ### What has been seen
 
-Only on GitHub's own Windows Server 2025 machine. Nobody has seen it work on an ordinary Windows 10 or 11 computer. If you try it, please [say what you found](https://github.com/BillyMRX1/atlas/issues/new?template=8-evaluation.yml), or take part in the [evaluation](windows-evaluation.md).
+On GitHub's own Windows Server 2025 machine, and on one Windows 11 computer (x86-64, Home, a preview build), controlled over SSH with the rights of an ordinary user. There Pi also worked with a real local model: reading, writing, corrections after a failed check, cancelling, and a scheduled run. That session had no desktop, so the test gave its own session the right that a desktop has. Nobody has used it at the desktop of an ordinary Windows 10 or 11 computer yet. If you try it, please [say what you found](https://github.com/BillyMRX1/atlas/issues/new?template=8-evaluation.yml), or take part in the [evaluation](windows-evaluation.md).
 
 ## Good to know
 

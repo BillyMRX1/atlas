@@ -175,7 +175,10 @@ def safe_join(base: Path, rel: str | os.PathLike) -> Path:
     for part in p.parts:
         cur = cur / part
         if is_link(cur):
-            target = cur.resolve()
+            try:
+                target = cur.resolve()
+            except OSError as e:        # Windows does not follow some links, for one in a session over SSH
+                raise PathError(f"a link that this system does not follow: {s}") from e
             if not is_within(target, base_r):
                 raise PathError(f"symlink escapes base: {s}")
     if not is_within(joined.resolve() if joined.exists() else joined, base_r):

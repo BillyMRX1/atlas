@@ -56,9 +56,9 @@ Run it in the folder that you downloaded. The first replaces Atlas with itself, 
 
 ## 5. The sandbox trial (20 minutes, mostly waiting, for those who received the kit)
 
-Atlas has a sandbox for Windows that nobody has seen work on a real Windows computer. It turns itself on only where a short trial on your own computer shows that it closes; otherwise Atlas refuses workers and checks ([windows.md](windows.md#workers-and-checks)). The kit `atlas-verify-windows-VERSION.zip` tries it for us. It is not on the release page yet.
+Atlas has a sandbox for Windows that nobody has used at the desktop of an ordinary computer yet. It turns itself on only where a short trial on your own computer shows that it closes; otherwise Atlas refuses workers and checks ([windows.md](windows.md#workers-and-checks)). The kit `atlas-verify-windows-VERSION.zip` tries it for us. It is not on the release page yet.
 
-Unpack it, open its folder in PowerShell, and run it with Python 3.12 or later:
+Unpack it, open its folder in PowerShell on the computer itself, not over SSH, and run it with Python 3.12 or later:
 
 ```powershell
 py verify.py

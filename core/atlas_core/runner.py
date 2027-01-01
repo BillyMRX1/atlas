@@ -407,6 +407,8 @@ def _supervise(paths: AtlasPaths, spec: dict, slot_fh=None, project_lock: list |
                 continuity_tasks.record_run(paths, spec.get("project_cwd"), fin)
             except ImportError:         # the run is stored already; only its entry in the plan is missing
                 log_event(paths, "continuity.unavailable", job=fin.get("job_id"))
+        if left["gone"]:                # after the result is stored: Pi alone is 17,000 files, seconds to delete
+            _drop_programs(paths, job_id)
         return fin
     try:
         if (read_json(_job_file(paths, job_id), {}) or {}).get("cancel_requested"):
@@ -517,6 +519,8 @@ def _close_job(paths: AtlasPaths, job_id: str, status: str, category: str, error
             rec.update(status=status, error_category=category, error=error, ended_at=now_iso())
             write_json(f, rec, 0o600)
             finished = True
+    if finished:
+        _drop_programs(paths, job_id)
     if finished and rec.get("project"):
         # Telemetry: cancellations finalized here (no supervisor left) and supervision failures
         # are recorded too. The ledger dedupes on (attempt_id, job_id), so a result recorded
@@ -526,6 +530,13 @@ def _close_job(paths: AtlasPaths, job_id: str, status: str, category: str, error
         except (OSError, ValueError):
             log_event(paths, "contribution.unavailable", job=job_id)
     return rec
+
+
+def _drop_programs(paths: AtlasPaths, job_id: str) -> None:
+    """On Windows every run gets copies of its programs (Python, Node, Pi): hundreds of megabytes that nobody reads after it."""
+    box = paths.jobs / job_id / "box"
+    if box.is_dir() and not platforms.is_link(box):
+        vsandbox.remove_tree(box)
 
 
 def _bring_back(spec: dict, *, clean: bool, gone: bool) -> tuple[str | None, str | None, list[str]]:
@@ -542,7 +553,12 @@ def _bring_back(spec: dict, *, clean: bool, gone: bool) -> tuple[str | None, str
         return (None, None, [f"the worker did not finish, so its changes were not brought into the project; they are in {copy}"])
     try:
         r = staging.apply(Path(stage))
-    except (ValueError, OSError) as e:
+    except OSError as e:
+        name = e.filename2 or e.filename            # replacing a file names the new one first, then the one of the project
+        return ("workspace_conflict", f"the worker's changes could not all be brought into the project: {name or 'a file'}: {e.strerror or e.__class__.__name__}"
+                f"{' (is it open in another program?)' if platforms.WINDOWS and isinstance(e, PermissionError) else ''}; "
+                f"some of them may already be there, all of them are in {copy}", [])
+    except ValueError as e:
         return ("workspace_conflict", f"the worker's changes could not be brought into the project: {e.__class__.__name__}; they are in {copy}", [])
     notes: list[str] = []
     if r["refused"]:

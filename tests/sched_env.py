@@ -30,6 +30,11 @@ class _Health(http.server.BaseHTTPRequestHandler):
         pass
 
 
+MARK = "import pathlib, sys, time; pathlib.Path(sys.argv[1], 'ran.txt').write_text('ran'); time.sleep(int(sys.argv[2])); sys.exit(int(sys.argv[3]))"
+STUBBORN = ("import os, pathlib, subprocess, sys, time; p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)']); "
+            "pathlib.Path(sys.argv[1], 'pid.txt').write_text(str(p.pid)); time.sleep(600)")
+
+
 class Room:
     """A resource gate that always has room, unless told otherwise."""
     why = None
@@ -56,6 +61,12 @@ def sched(env, tmp_path):  # noqa: F811
         "mark": {"description": "leave a trace", "argv": ["sh", "-c", "echo ran > \"$1/ran.txt\"; sleep \"$2\"; exit \"$3\"", "x", "{output}", "{seconds}", "{code}"], "sandbox": "generic",
                  "params": {"seconds": {"type": "integer", "minimum": 0, "maximum": 300, "default": 0}, "code": {"type": "integer", "minimum": 0, "maximum": 9, "default": 0}}},
         "stubborn": {"description": "a child that ignores SIGTERM", "argv": ["sh", "-c", "(trap '' TERM; echo $$ > \"$1/pid.txt\"; while :; do sleep 1; done) & trap '' TERM; while :; do sleep 1; done", "x", "{output}"], "sandbox": "generic"}}}))
+    if sys.platform == "win32":               # the same two commands, for a system without sh
+        def spell(d):
+            own = {"sandbox": "python", "extend": {"toolchains": [str(sys.base_prefix)]}}
+            d["commands"]["mark"].update(own, argv=["python", "-c", MARK, "{output}", "{seconds}", "{code}"])
+            d["commands"]["stubborn"].update(own, argv=["python", "-c", STUBBORN, "{output}"])
+        set_yaml(env.paths.config / "commands.yaml", spell)
     make_agent("reader", lambda p: p["permissions"].update(filesystem="read_only"))
     make_agent("writer", lambda p: p["permissions"].update(filesystem="workspace_write"))
     s = SimpleNamespace(**vars(env), server=srv, room=Room(), seen=[], hosts=[])

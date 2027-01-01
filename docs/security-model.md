@@ -36,7 +36,7 @@ Local workers and checks use AppContainer, which belongs to Windows itself, with
 - Atlas tries the sandbox once per program start with a harmless command. Only when it can write in its own folder, and cannot read or write a closed folder, list the user folder, or reach a port of 127.0.0.1, does it say verified. Otherwise Atlas refuses workers and checks, and says why. No setting changes that.
 - Changes come back as on Linux. Refused as well on Windows: links, and names that Windows opens as another file, such as `VENDOR~1` or `con.txt`, or a name that ends with a dot or a space. Letter case does not count for closed folders.
 
-The evidence is GitHub's Windows Server 2025 machine only; nobody has seen it on an ordinary Windows 10 or 11 computer. What runs, what is refused and how to try it: [windows.md](windows.md).
+The evidence is GitHub's Windows Server 2025 machine and one Windows 11 computer (x86-64, Home, a preview build), controlled over SSH with the rights of an ordinary user; nobody has used it at the desktop of an ordinary computer yet. What runs, what is refused and how to try it: [windows.md](windows.md).
 
 ## What an approval protects
 

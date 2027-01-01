@@ -110,7 +110,8 @@ def append_event(state_dir: Path, project: str, event: dict[str, Any]) -> dict[s
     record.setdefault("recorded_at", datetime.now(timezone.utc).isoformat(timespec="seconds"))
 
     path = ledger_path(state_dir, project)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    if not platforms.is_link(path.parent):
+        path.parent.mkdir(parents=True, exist_ok=True)
     if platforms.is_link(path.parent):
         raise ContributionError("unsafe ledger directory", code="symlink")
     platforms.make_private(path.parent)

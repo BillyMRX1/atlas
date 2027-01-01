@@ -267,6 +267,8 @@ def remove_tree(folder: Path) -> None:
                 os.chmod(path, 0o700)
                 shutil.rmtree(path, ignore_errors=True)
             else:
+                if platforms.WINDOWS and not platforms.is_link(path):        # there a write-protected file cannot be deleted
+                    os.chmod(path, 0o600)
                 func(path)
         except OSError:
             pass
@@ -380,14 +382,42 @@ except OSError:
             self._devnull = os.open(name, os.O_RDWR | getattr(os, "O_TEMPORARY", 0))
         return self._devnull
     subprocess.Popen._get_devnull = _get_devnull
-    # a container may not look at the folders above its own; "is there a file?" is then answered with no, as Python 3.14 does
-    for name in ("pathlib", "pathlib._abc"):
-        try:
-            module = __import__(name, fromlist=["x"])
-            module._IGNORED_WINERRORS = (*module._IGNORED_WINERRORS, 5)
-        except (ImportError, AttributeError):
-            pass
+# a container may not look at the folders above its own; "is there a file?" is then answered with no, as Python 3.14 does
+for name in ("pathlib", "pathlib._abc"):
+    try:
+        module = __import__(name, fromlist=["x"])
+        module._IGNORED_WINERRORS = (*module._IGNORED_WINERRORS, 5)
+    except (ImportError, AttributeError):
+        pass
 '''
+
+
+# Loaded first into every Node of a Windows container; what the program can reach is decided by the container, never here.
+# 1. Node asks for the real name of a path by looking at every parent folder, and a container may not see those. Pi's edit
+#    and write tools stop at that error; this leaves a path as it is where the system forbids the look.
+# 2. Node makes a named pipe for a program whose output it reads. A container may not, and Node then tries other names for
+#    ever, with a whole processor core. This says no at once. Programs that share the output of their parent do start.
+NODE_FIRST = """'use strict';
+const fs = require('fs'), path = require('path');
+const kept = (e, p) => { if (e && (e.code === 'EPERM' || e.code === 'EACCES')) { fs.lstatSync(p); return path.resolve(String(p)); } throw e; };
+const sync = fs.realpathSync, later = fs.promises.realpath;
+fs.realpathSync = Object.assign((p, o) => { try { return sync(p, o); } catch (e) { return kept(e, p); } }, { native: (p, o) => fs.realpathSync(p, o) });
+fs.promises.realpath = async (p, o) => { try { return await later(p, o); } catch (e) { return kept(e, p); } };
+fs.realpath = Object.assign((p, o, done) => { const cb = done || o; fs.promises.realpath(p).then((r) => cb(null, r), cb); }, { native: (p, o, done) => fs.realpath(p, o, done) });
+const cp = require('child_process');
+const piped = (s) => s === undefined || s === null || s === 'pipe' || s === 'overlapped' || (Array.isArray(s) &&
+  ([0, 1, 2].some((i) => s[i] === undefined || s[i] === null) || s.some((x) => x === 'pipe' || x === 'overlapped' || x === 'ipc')));
+const refusal = (file) => Object.assign(new Error(`the Windows sandbox of Atlas starts no program through a pipe: ${file}`),
+  { code: 'EACCES', errno: -4092, syscall: `spawn ${file}`, path: file });
+const spawn = cp.ChildProcess.prototype.spawn;
+cp.ChildProcess.prototype.spawn = function (o) { if (piped(o && o.stdio)) throw refusal(o && o.file); return spawn.call(this, o); };
+const given = (a) => a.find((x, i) => i > 0 && x && typeof x === 'object' && !Array.isArray(x)) || {};
+const { spawnSync, execFileSync, execSync } = cp;
+cp.spawnSync = (...a) => piped(given(a).stdio) ? { pid: 0, output: null, stdout: null, stderr: null, status: null, signal: null, error: refusal(a[0]) } : spawnSync(...a);
+cp.execFileSync = (...a) => { if (piped(given(a).stdio)) throw refusal(a[0]); return execFileSync(...a); };
+cp.execSync = (...a) => { if (piped(given(a).stdio)) throw refusal(a[0]); return execSync(...a); };
+require('module').syncBuiltinESMExports();
+"""
 
 
 def _environment(cap: dict, scratch: Path) -> dict[str, str]:
@@ -409,10 +439,12 @@ def _environment(cap: dict, scratch: Path) -> dict[str, str]:
     if platforms.WINDOWS:
         (scratch / "python").mkdir(exist_ok=True)
         (scratch / "python" / "sitecustomize.py").write_text(NO_NUL, encoding="utf-8")
+        (scratch / "python" / "first.cjs").write_text(NODE_FIRST, encoding="utf-8")
     for k, v in cap["env"].items():
         env[k] = str(_roots([v])[0]) if isinstance(v, dict) else _expand(str(v))
     if platforms.WINDOWS:
         env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(scratch / "python"), env.get("PYTHONPATH")]))
+        env["NODE_OPTIONS"] = " ".join(filter(None, [f'--require "{(scratch / "python" / "first.cjs").as_posix()}"', env.get("NODE_OPTIONS")]))
     return env
 
 

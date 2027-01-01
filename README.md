@@ -6,7 +6,7 @@
 
 | | |
 |---|---|
-| **Systems** | macOS: everything. Linux and Windows: local workers with Pi and sandboxed checks, where a trial on this computer shows that the sandbox closes; [docs/linux.md](docs/linux.md), [docs/windows.md](docs/windows.md). This passed on GitHub's machines (Ubuntu, Windows Server 2025), not on ordinary computers. [Details](docs/platforms.md) |
+| **Systems** | macOS: everything. Linux and Windows: local workers with Pi and sandboxed checks, where a trial on this computer shows that the sandbox closes; [docs/linux.md](docs/linux.md), [docs/windows.md](docs/windows.md). This passed on GitHub's machines (Ubuntu, Windows Server 2025) and on one Windows 11 computer over SSH. [Details](docs/platforms.md) |
 | **Cost** | Atlas needs no account, no subscription and no model. It sends no telemetry. |
 | **Local AI** | Optional. Atlas can hand work to a model on your own computer, on macOS, and on Linux and Windows where a trial on this computer shows that the sandbox closes. |
 | **Needs** | [uv](https://docs.astral.sh/uv/), or Python 3.12 to 3.14 |

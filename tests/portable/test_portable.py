@@ -381,7 +381,10 @@ def test_the_content_of_a_file_is_only_trusted_if_the_system_names_it(tmp_path):
         away.mkdir()
         outside.rename(away / "secret.txt")
         platforms.make_link(inside / "link", str(away))
-        assert (inside / "link" / "secret.txt").is_file()
+        try:
+            assert (inside / "link" / "secret.txt").is_file()
+        except OSError as e:    # Windows itself follows no such link in a session over SSH: then there is nothing to read, and nothing may break
+            assert e.winerror == 448, e
         assert verify_loop.snapshot(str(inside), ["*.txt", "link/*.txt"]) == {"a.txt": "a"}
         return
     (inside / "link.txt").symlink_to(outside)
