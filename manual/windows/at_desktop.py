@@ -52,15 +52,38 @@ def _sid() -> str:
         return ""
 
 
+def _open_for(folder: Path, sid: str, call) -> str:
+    """Gives the account itself, and nobody else, its rights on this one folder: since 3.12.4 the folder of mkdtemp belongs to Administrators alone."""
+    if not sid:
+        return "the account of this connection is not known" if sys.platform == "win32" else ""
+    r = call(["icacls", str(folder), "/grant", f"*{sid}:(OI)(CI)F"], capture_output=True, text=True)
+    return "" if r.returncode == 0 else (r.stderr or r.stdout or "").strip() or "icacls failed"
+
+
+def _never_ran(name: str, call) -> bool:
+    """Has the task not run yet? 267011 says so; then nobody was logged in, and any other answer says the check ran and ended quietly."""
+    try:
+        r = call(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                  f"(Get-ScheduledTask -TaskName '{name}' | Get-ScheduledTaskInfo).LastTaskResult"], capture_output=True, text=True)
+    except OSError:
+        return True
+    answer = (r.stdout or "").strip()
+    return r.returncode != 0 or not answer.isdigit() or int(answer) == 267011
+
+
 def outer(kit, arguments, call=subprocess.run, sleep=time.sleep, say=print, clock=time.monotonic) -> int:
     """The half in the SSH session: register the task, start it, show what it says, take its code, leave nothing behind."""
     folder = Path(tempfile.mkdtemp(prefix="atlas-desktop-"))
-    name = "Atlas check " + secrets.token_hex(8)
+    name, sid = "Atlas check " + secrets.token_hex(8), _sid()
     ended = False
     try:
+        if message := _open_for(folder, sid, call):      # before any file: the inner half must find this folder open
+            say("BLOCKED  " + message)
+            ended = True
+            return 3
         (folder / "task").write_text(name, encoding="utf-8")
         argv = [str(Path(__file__).resolve()), "--inside", str(folder), str(kit), *arguments]
-        xml = task_xml(_sid(), sys.executable, subprocess.list2cmdline(argv), str(Path(kit).resolve()))      # not the folder of this run: Windows deletes no folder that a program works in
+        xml = task_xml(sid, sys.executable, subprocess.list2cmdline(argv), str(Path(kit).resolve()))      # not the folder of this run: Windows deletes no folder that a program works in
         (folder / "task.xml").write_bytes(xml.encode("utf-16"))
         for what, more in (("/Create", ["/XML", str(folder / "task.xml")]), ("/Run", [])):
             r = call(["schtasks", what, "/TN", name, *more], capture_output=True, text=True)
@@ -71,9 +94,13 @@ def outer(kit, arguments, call=subprocess.run, sleep=time.sleep, say=print, cloc
         start, limit = clock(), clock() + 7200
         while not (folder / "started").exists():
             if clock() - start >= 60:
-                say(BLOCKED)
+                if _never_ran(name, call):
+                    say(BLOCKED)
+                    ended = True
+                    return 3
+                say("FAILED  the check was started at the desktop, but it ended before it could answer")
                 ended = True
-                return 3
+                return 1
             sleep(1)
         seen, dec = 0, codecs.getincrementaldecoder("utf-8")(errors="replace")
         while True:

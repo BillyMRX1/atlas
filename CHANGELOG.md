@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0a2.dev2 (in development, not published)
+## 0.5.0a2.dev3 (in development, not published)
 
 - **Linux:** local workers with Pi and sandboxed checks (`atlas verify`) run confined with bubblewrap. What to install, what is protected, and what is still refused: [docs/linux.md](docs/linux.md). Schedules can start them too: the scheduler now reads the memory pressure of Linux and Windows.
 - A writing worker on Linux works on a copy of the project, and Atlas brings the allowed changes back afterwards. A file that changed in the project meanwhile keeps the project's version, and the job ends with `workspace_conflict` and names the folder with the worker's version.
@@ -10,7 +10,7 @@
 - **`atlas qa` and `atlas runtime`:** Android apps in an emulator work on every system, since Atlas only speaks to them through `adb`; iOS needs a Mac; a desktop build is refused on every system, because it would run with the user's own rights. `atlas runtime` supports several versions side by side on Windows too, with a directory junction instead of a link; switch and go back included.
 - The verification kits for Linux and Windows run the same sandbox tests as GitHub, also with the real Pi if you have it, and count a skipped test as not checked.
 - **The verification kits write only into their own folder,** make no file with a fixed name, leave nothing behind, and say so in their result. Do not use kits of an earlier development version: a test there wrote over the file `atlas-cage-probe.txt` in the user folder and deleted it.
-- `START-HERE.cmd --at-desktop`, typed over SSH, runs the Windows kit once in the desktop session of the same person, if they are logged in.
+- `START-HERE.cmd --at-desktop`, typed over SSH, runs the Windows kit once in the desktop session of the same person, if they are logged in. It also works when the connection has administrator rights; in 0.5.0a2.dev2 it then said wrongly that nobody was logged in.
 - A worker that was lost now says where its changes are.
 - **Corrected on Windows:** a command such as `atlas cancel` no longer fails with "permission denied" when another Atlas process replaces the same record at that moment.
 - **Corrected:** deleting a temporary folder changes no permissions outside it.

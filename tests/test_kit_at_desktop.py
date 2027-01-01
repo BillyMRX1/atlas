@@ -1,6 +1,9 @@
 """The desktop half of the kit: at_desktop.py lets the check run in the desktop session when it is started over SSH. All with fakes, on every system."""
 import importlib.util
+import shutil
 import subprocess
+import sys
+import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -36,11 +39,16 @@ def test_the_task_xml_is_exactly_what_the_contract_names():
 class Tasks:
     """Stands in for schtasks: on /Create it remembers the folder and what lies in it; on /Run it can say no."""
 
-    def __init__(self, run_ok=True):
-        self.calls, self.folder, self.run_ok, self.name, self.xml = [], None, run_ok, None, None
+    def __init__(self, run_ok=True, last_result="267011"):
+        self.calls, self.others, self.folder = [], [], None
+        self.run_ok, self.name, self.xml, self.last_result = run_ok, None, None, last_result
 
     def __call__(self, argv, **kw):
-        self.calls.append(list(argv))
+        (self.calls if argv[0] in ("schtasks", "taskkill") else self.others).append(list(argv))
+        if argv[0] == "icacls":
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if argv[0] == "powershell":
+            return subprocess.CompletedProcess(argv, 0, self.last_result, "")
         if argv[1] == "/Create":
             self.folder = Path(argv[argv.index("/XML") + 1]).parent
             self.name = (self.folder / "task").read_text(encoding="utf-8")
@@ -176,3 +184,68 @@ def test_the_source_names_no_trick_and_no_rights():
     src = (REPO / "manual" / "windows" / "at_desktop.py").read_text(encoding="utf-8")
     for word in ("/RP", "/RU", "HIGHEST", "password=", "sc.exe", "PsExec", "AutoAdminLogon"):
         assert word not in src
+
+
+def test_the_rights_are_given_for_the_sid_once_and_before_any_file(monkeypatch):
+    fake, clock = Tasks(), Clock()
+    sid, seen = "S-1-5-21-7", []
+    monkeypatch.setattr(atd, "_sid", lambda: sid)
+    real = fake.__call__
+
+    def watch(argv, **kw):
+        if argv[0] == "icacls":                           # looked at now: the folder is made and empty
+            seen.append((argv[1], sorted(p.name for p in Path(argv[1]).iterdir())))
+        return real(argv, **kw)
+
+    assert atd.outer("kit", [], call=watch, sleep=clock.sleep, say=lambda text, end="": None, clock=clock) == 3
+    assert len(seen) == 1 and seen[0][1] == []
+    assert fake.others[0] == ["icacls", seen[0][0], "/grant", f"*{sid}:(OI)(CI)F"]
+    assert f"<UserId>{sid}</UserId>" in fake.xml.decode("utf-16") and not Path(seen[0][0]).exists()
+
+
+def test_a_refusal_of_icacls_blocks_before_any_task_is_made(monkeypatch):
+    fake, clock, got = Tasks(), Clock(), []
+    monkeypatch.setattr(atd, "_sid", lambda: "S-1-5-21-7")
+
+    def deny(argv, **kw):
+        if argv[0] == "icacls":
+            fake.others.append(list(argv))
+            return subprocess.CompletedProcess(argv, 1, "", "Access is denied.")
+        return fake(argv, **kw)
+
+    assert atd.outer("kit", [], call=deny, sleep=clock.sleep, say=lambda text, end="": got.append(text), clock=clock) == 3
+    assert got == ["BLOCKED  Access is denied."] and "/Create" not in [c[1] for c in fake.calls]
+    assert fake.others and not Path(fake.others[0][1]).exists()
+
+
+def test_a_task_that_ran_but_never_answered_fails():
+    fake, clock, got = Tasks(last_result="1"), Clock(), []
+    assert atd.outer("kit", [], call=fake, sleep=clock.sleep, say=lambda text, end="": got.append(text), clock=clock) == 1
+    assert got == ["FAILED  the check was started at the desktop, but it ended before it could answer"]
+    assert [c[1] for c in fake.calls] == ["/Create", "/Run", "/Delete"] and not fake.folder.exists()
+
+
+@pytest.mark.parametrize("answer", ["267011", "", "abc"])
+def test_a_task_that_never_ran_stays_blocked(answer):
+    fake, clock, got = Tasks(last_result=answer), Clock(), []
+    assert atd.outer("kit", [], call=fake, sleep=clock.sleep, say=lambda text, end="": got.append(text), clock=clock) == 3
+    assert got == [atd.BLOCKED]
+
+
+def test_without_a_sid_on_windows_no_rights_are_given(monkeypatch):
+    called = []
+    monkeypatch.setattr(atd.sys, "platform", "win32")
+    assert atd._open_for(Path("C:\\nowhere"), "", lambda argv, **kw: called.append(argv)) == "the account of this connection is not known"
+    assert called == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows decides about these rights")
+def test_the_rights_reach_the_account_itself_on_windows(tmp_path):
+    folder = Path(tempfile.mkdtemp(prefix="atlas-desktop-"))
+    try:
+        assert atd._open_for(folder, atd._sid(), subprocess.run) == ""
+        saved = tmp_path / "saved.txt"
+        subprocess.run(["icacls", str(folder), "/save", str(saved)], capture_output=True)
+        assert atd._sid() in saved.read_text(encoding="utf-16")
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
