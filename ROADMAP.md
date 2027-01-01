@@ -6,7 +6,7 @@ Directions, not promises. There are no dates. What works today is described in t
 
 - Fixes from the first evaluations, with a test for each
 - Atlas on ordinary Windows and Linux computers, with real AI tools connected
-- A license, chosen by the owner
+- Apache License 2.0 release preparation (`v0.5.0-alpha.3`; earlier `v0.5.0-alpha.1` and `v0.5.0-alpha.2` predate license selection)
 
 ## Before 0.5.0 is stable
 

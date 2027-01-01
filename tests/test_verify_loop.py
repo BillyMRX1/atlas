@@ -160,6 +160,68 @@ def test_linux_names_the_open_file_through_proc(tmp_path, monkeypatch):
     assert paths.opened_path(7) == tmp_path / "x" and asked == ["/proc/self/fd/7"]
 
 
+PASS_WITH_SKIP = {"status": "passed", "steps": [
+    {"id": "unit", "status": "passed", "counts": {"total": 5, "passed": 5}},
+    {"id": "device", "status": "skipped", "reason": "flutter CLI not found in PATH"}]}
+
+
+def _loop_full(tmp_path, verifies, profile=None, project_root="/p", max_repairs=2, job_status="succeeded"):
+    briefs = []
+
+    def run_fn(agent, brief, **kw):
+        briefs.append(brief)
+        return {"job_id": f"j{len(briefs)}", "status": job_status, "provider": "pi-local", "model_observed": "example-local"}
+    seq = iter(verifies)
+    rec = vl.run_loop(tmp_path, agent="example-game-engineer", task="TASK", cwd="/p", project_id="demo",
+                      project_root=project_root, profile_id="unity-editmode", profile=profile or {},
+                      run_fn=run_fn, max_repairs=max_repairs, verify_fn=lambda *a: next(seq))
+    return rec, briefs
+
+
+def test_verdict_claims_only_passed_steps_and_lists_skipped(tmp_path):
+    rec, _ = _loop_full(tmp_path, [PASS_WITH_SKIP])
+    assert rec["stop_reason"] == "passed" and rec["verdict"]["profile_passed"]
+    assert rec["verdict"]["claims"] == ["profile 'unity-editmode' passed: unit"]
+    assert rec["verdict"]["skipped_steps"] == [{"id": "device", "reason": "flutter CLI not found in PATH"}]
+
+
+def test_verdict_lists_no_skipped_steps_and_no_advisory_failures_when_there_are_none(tmp_path):
+    rec, _ = _loop_full(tmp_path, [PASS])
+    assert rec["verdict"]["skipped_steps"] == [] and rec["verdict"]["advisory_failures"] == []
+    rec, _ = _loop_full(tmp_path, [FAIL, FAIL, FAIL], job_status="refused")
+    assert rec["verdict"]["skipped_steps"] == [] and rec["verdict"]["advisory_failures"] == []
+
+
+def test_failed_deterministic_check_is_advice_and_never_changes_the_stop(tmp_path):
+    (tmp_path / "bad.json").write_text("{not json")
+    (tmp_path / "good.json").write_text("{}")
+    profile = {"deterministic_checks": [{"kind": "json_valid", "path": "bad.json"},
+                                        {"kind": "file_exists", "path": "good.json"}]}
+    rec, _ = _loop_full(tmp_path, [PASS], profile=profile, project_root=str(tmp_path))
+    assert rec["stop_reason"] == "passed" and rec["verdict"]["profile_passed"]
+    assert rec["verdict"]["claims"] == ["profile 'unity-editmode' passed: editmode"]
+    assert rec["verdict"]["advisory_failures"] == ["json_valid bad.json"]
+
+
+def test_ledger_event_names_the_machine_verifier_and_counts_skipped_steps(tmp_path):
+    from atlas_core import contribution
+    _loop_full(tmp_path, [PASS_WITH_SKIP])
+    events = [e for e in contribution.load_events(tmp_path, "demo") if e["event_type"] == "verification_observed"]
+    assert len(events) == 1
+    ev = events[0]
+    assert ev["verifier_kind"] == "machine" and ev["verifier"] == "profile:unity-editmode"
+    assert ev["checks_skipped"] == 1 and ev["tests_executed"] == 5
+    assert "independent" not in ev                       # the loop cannot know who wrote the tests
+
+
+def test_ledger_event_has_no_tests_executed_when_no_step_has_counts(tmp_path):
+    from atlas_core import contribution
+    _loop_full(tmp_path, [FAIL, FAIL, FAIL])
+    events = [e for e in contribution.load_events(tmp_path, "demo") if e["event_type"] == "verification_observed"]
+    assert len(events) == 3
+    assert all("tests_executed" not in ev and ev["checks_skipped"] == 0 for ev in events)
+
+
 def test_snapshot_diff_reports_changed_files_only(tmp_path):
     (tmp_path / "A").mkdir()
     (tmp_path / "A" / "x.cs").write_text("a\n")

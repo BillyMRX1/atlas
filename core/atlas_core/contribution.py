@@ -42,6 +42,9 @@ Measurement semantics:
   The latest matching result counts, so a failure after a pass withdraws it, and a result for other
   content or another job never counts. A result naming nothing counts only while the task has one
   attempt and one acceptance. A model checking or accepting its own work earns no verified credit.
+  The older independently_verified_coverage counts a passing result even when it does not say who
+  checked, whether that was independent, or what was checked; strictly_verified_coverage keeps only
+  evidence that names who checked, that it was independent, which attempt and which content.
 - COVERAGE scopes are distinct: registered-workload coverage, declared-complete project
   coverage (only an explicit ``scope_declared`` event can claim it), and independently
   verified coverage. Unknown external work stays unknown unless explicitly declared absent.
@@ -70,8 +73,19 @@ _ACCEPTANCE_STATUS_VALUES = ("active", "revoked", "superseded", "invalidated_cha
 _ATTRIBUTION_KINDS = ("local", "frontier", "mixed", "unknown")
 _ELIGIBILITY_VALUES = ("eligible", "conditional", "lead_only", "unknown")
 _PASS_VERIFICATIONS = frozenset(("passed", "pass", "ok", "success"))
+_FAILED_VERIFICATIONS = frozenset(("failed", "fail", "tests_failed", "compile_error"))
+EVIDENCE = ("independent_review", "independent_check", "check", "partial", "unattributed",
+            "self_review", "inconclusive", "failed", "none")
+_EVIDENCE_ORDER = ("failed", "independent_review", "independent_check", "check", "partial",
+                   "unattributed", "self_review", "inconclusive")
 _BINDING_KEYS = ("acceptance_id", "artifact_id", "artifact_fingerprint", "job_id", "attempt_id")
+_TEST_VERIFICATION_CATEGORIES = frozenset(("unit_testing", "integration_testing", "runtime_testing", "tests", "test_suite"))
 _NO_USAGE_NOTE = "Unobserved usage/cost is reported as null; never estimated from wall time."
+_STRICT_REASON = ("Counted is only evidence that names who checked, that it was independent, which "
+                  "recorded attempt (unambiguously, with no conflicting identifiers or locality) and "
+                  "which content (consistent with the attempt's recorded fingerprint when present), "
+                  "checking all recorded author identities, with no unresolved failure, no cross-task "
+                  "or within-task replay, no conflicting duplicate acceptance_id, and a succeeded attempt.")
 
 
 # --------------------------------------------------------------------------- small coercers
@@ -85,10 +99,25 @@ def _positive_num(value: Any) -> float | None:
     return num
 
 
+def _same_model(a: str | None, b: str | None) -> bool:
+    """True when both are known and equal after the last '/' in lower case."""
+    if a is None or b is None:
+        return False
+    return a.rsplit("/", 1)[-1].lower() == b.rsplit("/", 1)[-1].lower()
+
+
 def _int(value: Any) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int):
         return None
     return value
+
+
+def _count_invalid(event: dict[str, Any], field: str) -> bool:
+    """True when the event carries a count that is not a whole number of at least 0; bools are no numbers."""
+    if field not in event or event[field] is None:
+        return False
+    raw = event[field]
+    return not (isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0)
 
 
 def _str(value: Any) -> str | None:
@@ -142,6 +171,19 @@ def _new_task() -> dict[str, Any]:
     }
 
 
+def _requires_executed_tests(v: dict[str, Any]) -> bool:
+    """True when a verification event explicitly requires a positive executed test count."""
+    if v.get("verdict") == "tests_failed":
+        return True
+    vcat = (v.get("verification_category") or "").lower()
+    ckind = (v.get("check_kind") or "").lower()
+    return (
+        vcat in _TEST_VERIFICATION_CATEGORIES
+        or ckind in _TEST_VERIFICATION_CATEGORIES
+        or bool(v.get("tests_required"))
+    )
+
+
 def _new_attempt(event: dict[str, Any], key: str) -> dict[str, Any]:
     fps = event.get("artifact_fingerprints")
     fingerprints = {}
@@ -156,12 +198,15 @@ def _new_attempt(event: dict[str, Any], key: str) -> dict[str, Any]:
         "parent_attempt_id": _str(event.get("parent_attempt_id")),
         "provider": _str(event.get("provider")),
         "model": _str(event.get("model")),
+        "author": _str(event.get("author")),
+        "authored_by": _str(event.get("authored_by")),
         "local": event.get("local") if isinstance(event.get("local"), bool) else None,
         "process_status": job_states.ledger_status(event.get("process_status") or event.get("status")),
         "execution_s": finite(event.get("execution_s")),
         "queue_s": finite(event.get("queue_s")),
         "failure_category": _str(event.get("failure_category") or event.get("error_category")),
         "artifacts": _str_list(artifacts),
+        "_strict_artifact_fingerprint": _str(event.get("artifact_fingerprint")),
         "artifact_fingerprints": fingerprints,
         "revision": _str(event.get("revision")),
         "context_delivery_state": _str(event.get("context_delivery_state")),
@@ -275,7 +320,138 @@ def _final_acceptance(event: dict[str, Any], fraction: float | None) -> str:
     return "pending"
 
 
-def _apply_event(task: dict[str, Any], event: dict[str, Any], warnings: list[dict[str, Any]]) -> None:
+def _match_attempts(task: dict[str, Any], aid: str | None, jid: str | None,
+                    attempts: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """All recorded attempts matching every supplied execution identifier."""
+    if not aid and not jid:
+        return []
+    pool = attempts if attempts is not None else list(task["attempt_map"].values())
+    return [
+        r for r in pool
+        if (not aid or r["attempt_id"] == aid) and (not jid or r["job_id"] == jid)
+    ]
+
+
+def _attempts_for_acceptance(task: dict[str, Any], rec: dict[str, Any]) -> list[dict[str, Any]]:
+    """Attempts that already existed when the acceptance was recorded (never future attempts)."""
+    keys = rec.get("attempt_keys_at_acceptance")
+    if keys is None:
+        return list(task["attempt_map"].values())
+    return [task["attempt_map"][k] for k in keys if k in task["attempt_map"]]
+
+
+def _author_identities(attempt: dict[str, Any] | None, rec: dict[str, Any]) -> tuple[str, ...]:
+    """Every known author identity from the bound attempt and acceptance record."""
+    raw = (
+        attempt.get("author") if attempt else None,
+        attempt.get("authored_by") if attempt else None,
+        attempt.get("model") if attempt else None,
+        rec.get("author"),
+        rec.get("authored_by"),
+        rec.get("model"),
+        rec.get("event_model"),
+    )
+    out: list[str] = []
+    for item in raw:
+        if item and item not in out:
+            out.append(item)
+    return tuple(out)
+
+
+def _artifact_fingerprint_conflict(attempt: dict[str, Any] | None, rec: dict[str, Any]) -> bool:
+    """True when an acceptance claims a fingerprint that contradicts the attempt's recorded content."""
+    rec_fp = rec.get("artifact_fingerprint")
+    if attempt is None or not rec_fp:
+        return False
+    rec_art = rec.get("artifact_id")
+    fps = attempt.get("artifact_fingerprints") or {}
+    single_fp = attempt.get("_strict_artifact_fingerprint")
+    if rec_art and rec_art in fps and fps[rec_art] != rec_fp:
+        return True
+    if single_fp and single_fp != rec_fp:
+        return True
+    if not rec_art and fps and rec_fp not in fps.values():
+        return True
+    return False
+
+
+def _attempt_matches_fingerprint(attempt: dict[str, Any], fp: str | None) -> bool:
+    if not fp:
+        return False
+    if attempt.get("_strict_artifact_fingerprint") == fp:
+        return True
+    return fp in (attempt.get("artifact_fingerprints") or {}).values()
+
+
+def _resolve_execution_binding(
+    task: dict[str, Any],
+    rec: dict[str, Any],
+) -> tuple[dict[str, Any] | None, dict[str, Any], bool, str | None]:
+    """Single owner resolving an acceptance's attempt binding for both strict verification and acceptance.
+
+    Returns ``(attempt_or_none, effective_binding_dict, unresolved_binding, problem_code)``.
+    Only attempts recorded at or before the acceptance are consulted so future events cannot
+    retroactively resolve an earlier acceptance.
+    """
+    visible = _attempts_for_acceptance(task, rec)
+    problem = rec.get("attribution_problem")
+    if problem:
+        return None, rec, True, problem
+    if rec.get("attempt_id") or rec.get("job_id"):
+        matches = _match_attempts(task, rec["attempt_id"], rec["job_id"], visible)
+        if len(matches) != 1:
+            return None, rec, True, "unresolved_execution_binding"
+        attempt = matches[0]
+        eff = dict(rec)
+        eff["attempt_id"] = rec["attempt_id"] or attempt["attempt_id"]
+        eff["job_id"] = rec["job_id"] or attempt["job_id"]
+        return attempt, eff, False, None
+    if visible:
+        fp = rec.get("artifact_fingerprint")
+        if fp:
+            fp_matches = [a for a in visible if _attempt_matches_fingerprint(a, fp)]
+            if len(fp_matches) == 1:
+                attempt = fp_matches[0]
+                eff = dict(rec)
+                eff["attempt_id"] = attempt["attempt_id"]
+                eff["job_id"] = attempt["job_id"]
+                return attempt, eff, False, None
+            if len(fp_matches) > 1:
+                return None, rec, True, "ambiguous_execution_binding"
+        rec_art = rec.get("artifact_id")
+        if rec_art and any(
+            rec_art in (a.get("artifacts") or ()) or rec_art in (a.get("artifact_fingerprints") or {})
+            for a in visible
+        ):
+            return None, rec, True, "unresolved_execution_binding"
+        declared_author = rec.get("author") or rec.get("authored_by")
+        worker_ids = [
+            x for a in visible for x in (a.get("author"), a.get("authored_by"), a.get("model")) if x
+        ]
+        author_matches_worker = declared_author is not None and any(
+            _same_model(declared_author, w) for w in worker_ids
+        )
+        if rec.get("explicit_provider") == "human" and not author_matches_worker:
+            return None, rec, False, None
+        if (
+            rec.get("explicit_attribution")
+            and rec.get("attribution_kind") in ("local", "frontier", "mixed")
+            and declared_author is not None
+            and not author_matches_worker
+        ):
+            return None, rec, False, None
+        return None, rec, True, "unresolved_execution_binding"
+    return None, rec, False, None
+
+
+def _apply_event(
+    task: dict[str, Any],
+    event: dict[str, Any],
+    warnings: list[dict[str, Any]],
+    *,
+    seen_refs: dict[str, str] | None = None,
+    strict_findings: list[dict[str, Any]] | None = None,
+) -> None:
     etype = event["event_type"]
     task_id = event["task_id"]
     if etype == "task_registered":
@@ -343,7 +519,7 @@ def _apply_event(task: dict[str, Any], event: dict[str, Any], warnings: list[dic
             if (elig := _str(event.get("eligibility"))) in _ELIGIBILITY_VALUES:
                 task["eligibility"] = elig
     elif etype == "acceptance_recorded":
-        _apply_acceptance(task, event, warnings)
+        _apply_acceptance(task, event, warnings, strict_findings=strict_findings)
     elif etype == "acceptance_revoked":
         aid = _str(event.get("acceptance_id"))
         artifact = _str(event.get("artifact_id"))
@@ -378,9 +554,34 @@ def _apply_event(task: dict[str, Any], event: dict[str, Any], warnings: list[dic
         if replay:
             warnings.append({"code": "verification_replayed", "task_id": task_id,
                              "message": f"evidence {ref} on task {task_id} was already used for something else; it does not count again"})
+            if strict_findings is not None and not any(names.values()):
+                strict_findings.append({
+                    "code": "ambiguous_evidence_replay", "task_id": task_id,
+                    "message": f"replayed evidence_ref {ref} on task {task_id} carries no binding names; withdrawal stays fail-closed",
+                })
+        cross_task_replay = False
+        if ref and seen_refs is not None:
+            owner_task = seen_refs.get(ref)
+            if owner_task is not None and owner_task != task_id:
+                cross_task_replay = True
+                if strict_findings is not None:
+                    strict_findings.append({
+                        "code": "cross_task_evidence_replayed", "task_id": task_id,
+                        "message": f"evidence_ref {ref} on task {task_id} was already used on task {owner_task}; strict credit denied",
+                    })
+            elif owner_task is None:
+                seen_refs[ref] = task_id
         task["verifications"].append({
             "passed": verdict in _PASS_VERIFICATIONS and not replay, "names": names, "evidence_ref": ref,
             "verifier_model": _str(event.get("verifier_model")), "independent": event.get("independent"),
+            "verdict": verdict or None, "verifier_kind": _str(event.get("verifier_kind")), "verifier": _str(event.get("verifier")),
+            "tests_executed": _int(event.get("tests_executed")), "checks_skipped": _int(event.get("checks_skipped")),
+            "count_invalid": _count_invalid(event, "tests_executed") or _count_invalid(event, "checks_skipped"),
+            "replay": replay,
+            "cross_task_replay": cross_task_replay,
+            "verification_category": _str(event.get("verification_category")),
+            "check_kind": _str(event.get("check_kind")),
+            "tests_required": event.get("tests_required") is True,
         })
         # Invalidation of an accepted artifact observed during verification.
         if event.get("artifact_changed") is True or event.get("fingerprint_mismatch") is True:
@@ -393,7 +594,13 @@ def _apply_event(task: dict[str, Any], event: dict[str, Any], warnings: list[dic
                     rec["status"] = "invalidated_changed"
 
 
-def _apply_acceptance(task: dict[str, Any], event: dict[str, Any], warnings: list[dict[str, Any]]) -> None:
+def _apply_acceptance(
+    task: dict[str, Any],
+    event: dict[str, Any],
+    warnings: list[dict[str, Any]],
+    *,
+    strict_findings: list[dict[str, Any]] | None = None,
+) -> None:
     task_id = event["task_id"]
     key = _acceptance_key(task_id, event)
     fraction = fraction_like(event.get("accepted_fraction"))
@@ -413,7 +620,21 @@ def _apply_acceptance(task: dict[str, Any], event: dict[str, Any], warnings: lis
         final, fraction = "pending", None
 
     existing = task["acceptances"].get(key)
+    aid_conflict = False
     if existing is not None:
+        existing_aid = existing["acceptance_id"]
+        existing_art = existing["artifact_id"]
+        new_art = _str(event.get("artifact_id"))
+        if existing_aid and existing_art and new_art and existing_art != new_art:
+            aid_conflict = True
+            existing["acceptance_id_conflict"] = True
+            if strict_findings is not None:
+                strict_findings.append({
+                    "code": "duplicate_acceptance_id_conflict", "task_id": task_id,
+                    "message": f"acceptance_id {existing_aid} on task {task_id} names conflicting artifacts ({existing_art} vs {new_art}); strict credit denied",
+                })
+        elif existing.get("acceptance_id_conflict"):
+            aid_conflict = True
         same = (
             existing["final_acceptance"] == final
             and existing["accepted_fraction"] == fraction
@@ -440,14 +661,27 @@ def _apply_acceptance(task: dict[str, Any], event: dict[str, Any], warnings: lis
         "artifact_fingerprint": _str(event.get("artifact_fingerprint")),
         "accepted_revision": _str(event.get("accepted_revision")),
         "provider": attr["provider"],
+        "explicit_provider": _str(event.get("provider")),
         "model": attr["model"],
+        "event_model": _str(event.get("model")),
+        "author": _str(event.get("author")),
+        "authored_by": _str(event.get("authored_by")),
         "local": attr["local"],
         "attribution_kind": attr["attribution_kind"],
+        "attribution_problem": attr["problem"],
+        "explicit_attribution": (
+            _str(event.get("attribution_kind")) is not None
+            or isinstance(event.get("local"), bool)
+            or _str(event.get("provider")) is not None
+        ),
+        "attempt_keys_at_acceptance": tuple(task["attempt_map"].keys()),
         "local_share": attr["local_share"],
         "accepted_fraction": fraction,
         "final_acceptance": final,
         "status": "active",
         "verified_by_ref": _str(event.get("verified_by_ref")),
+        "accepted_by": _str(event.get("accepted_by")) or _str(event.get("accepted_by_model")),
+        "acceptance_id_conflict": aid_conflict,
     }
     task["acceptances"][key] = record
 
@@ -545,6 +779,119 @@ def _verified(task: dict[str, Any], rec: dict[str, Any]) -> bool:
     return verdict
 
 
+def _evidence_detail(task: dict[str, Any], rec: dict[str, Any]) -> tuple[str, bool, bool, bool]:
+    """Classify strict evidence for one acceptance.
+
+    Returns ``(evidence_class, has_executed_test_proof, non_succeeded_attempt, has_aid_conflict)``.
+    Unresolved failures from a verifier remain unresolved until that same verifier submits valid,
+    attributed, independent passing evidence for the same resolved attempt and artifact content
+    (and for test obligations, with ``tests_executed > 0``).
+    """
+    lone = len(task["attempt_map"]) == 1 and len(_decision_acceptances(task)) == 1
+    rec_attempt, eff_rec, _unresolved, binding_problem = _resolve_execution_binding(task, rec)
+    fp_conflict = _artifact_fingerprint_conflict(rec_attempt, rec)
+    authors = _author_identities(rec_attempt, rec)
+    non_succeeded = rec_attempt is not None and rec_attempt["process_status"] != "succeeded"
+    aid_conflict = bool(rec.get("acceptance_id_conflict"))
+
+    def _klass(v: dict[str, Any]) -> str:
+        independent = v["independent"] is True
+        checked = v["verifier_model"]
+        own = any(_same_model(checked, a) or _same_model(v["verifier"], a) for a in authors)
+        verdict = v["verdict"]
+        if verdict in _FAILED_VERIFICATIONS:
+            return "failed"
+        if v["passed"] and v["count_invalid"]:
+            return "inconclusive"          # a count that is not a whole number of at least 0 proves nothing
+        if verdict == "partial" or (v["passed"] and (v["checks_skipped"] or 0) > 0):
+            return "partial"
+        if not v["passed"] or v["tests_executed"] == 0:
+            return "inconclusive"
+        if _requires_executed_tests(v) and not (
+            isinstance(v["tests_executed"], int) and v["tests_executed"] > 0
+        ):
+            return "inconclusive"          # test verification must show meaningful executed tests
+        if v["independent"] is False or own:
+            return "self_review"
+        named = v["names"]
+        ver_matches = _match_attempts(task, named["attempt_id"], named["job_id"])
+        same_attempt = (
+            rec_attempt is not None
+            and len(ver_matches) == 1
+            and ver_matches[0]["_key"] == rec_attempt["_key"]
+        )
+        kind = v["verifier_kind"]
+        if not same_attempt \
+                or eff_rec["artifact_fingerprint"] is None or eff_rec["artifact_fingerprint"] != named["artifact_fingerprint"] \
+                or kind not in ("machine", "model", "human") \
+                or (v["verifier"] is None and checked is None) \
+                or (kind == "model" and (checked is None or not authors)):
+            return "unattributed"
+        if independent:
+            return "independent_review" if kind in ("model", "human") else "independent_check"
+        return "check" if kind == "machine" else "unattributed"
+
+    latest_class: dict[tuple, str] = {}
+    latest_exec_tests: dict[tuple, bool] = {}
+    unresolved_fail: dict[tuple, str | None] = {}
+    for v in task["verifications"]:
+        if v["replay"]:
+            continue
+        if v.get("cross_task_replay") and v["passed"]:
+            continue
+        names = v["names"]
+        if any(names.values()):
+            both = [k for k in _BINDING_KEYS if names[k] and eff_rec[k]]
+            if not both or not all(names[k] == eff_rec[k] for k in both):
+                continue
+        elif v["passed"] and not lone:
+            continue
+        vk = (v["verifier_kind"], v["verifier"], v["verifier_model"])
+        k = _klass(v)
+        if k == "failed":
+            # Preserve the strongest outstanding obligation: a generic failure cannot weaken a test obligation.
+            if unresolved_fail.get(vk) != "tests_failed":
+                unresolved_fail[vk] = "tests_failed" if _requires_executed_tests(v) else "failed"
+            latest_class[vk] = "failed"
+            latest_exec_tests[vk] = False
+        elif unresolved_fail.get(vk):
+            can_clear = k in ("independent_review", "independent_check") and (
+                unresolved_fail[vk] != "tests_failed"
+                or (isinstance(v["tests_executed"], int) and v["tests_executed"] > 0)
+            )
+            if can_clear:
+                unresolved_fail[vk] = None
+                latest_class[vk] = k
+                latest_exec_tests[vk] = isinstance(v["tests_executed"], int) and v["tests_executed"] > 0
+            # else: partial, inconclusive, unattributed, self_review, check, zero-test, or missing fingerprint
+            # must NOT erase an unresolved failure from this verifier.
+        else:
+            latest_class[vk] = k
+            latest_exec_tests[vk] = isinstance(v["tests_executed"], int) and v["tests_executed"] > 0
+
+    if any(unresolved_fail.values()):
+        return "failed", False, non_succeeded, aid_conflict
+    classes = list(latest_class.values())
+    chosen = "none"
+    for klass in _EVIDENCE_ORDER:
+        if klass in classes:
+            chosen = klass
+            break
+    if aid_conflict or non_succeeded or fp_conflict or binding_problem == "locality_conflict":
+        return ("failed" if chosen == "failed" else "inconclusive"), False, non_succeeded, aid_conflict
+    has_exec_tests = any(
+        latest_exec_tests.get(vk, False)
+        for vk, k in latest_class.items()
+        if k in ("independent_review", "independent_check")
+    )
+    return chosen, has_exec_tests, non_succeeded, aid_conflict
+
+
+def _evidence(task: dict[str, Any], rec: dict[str, Any]) -> str:
+    """Class of evidence for one acceptance: who proved it, how, on which attempt and content."""
+    return _evidence_detail(task, rec)[0]
+
+
 def _task_credit(task: dict[str, Any]) -> dict[str, Any]:
     """Split a task's accepted weight across attribution buckets.
 
@@ -555,12 +902,21 @@ def _task_credit(task: dict[str, Any]) -> dict[str, Any]:
     an invention), ``mixed`` without a share lands wholly in the mixed bucket; ``unknown`` lands
     wholly in the unknown bucket. Lead takeovers earn no local credit (the lead did that work)
     but the task stays in every denominator. ``verified`` is the part of the credited weight whose own
-    acceptance has a passing verification (:func:`_verified`).
+    acceptance has a passing verification (:func:`_verified`). ``evidence`` splits the same credited
+    weight by the class of proof of :func:`_evidence`; ``strict_local`` is the counted part of it
+    (independent review or check, credited as local) and ``accepter_unknown`` is the part nobody says
+    who accepted. Both stay ``None`` with no decisions and without a weight.
     """
     view = _task_acceptance_view(task)
     decisions = view["decisions"]
     out = {"local": None, "frontier": None, "mixed": None, "unknown": None,
-           "verified": None, "accepted_fraction": view["accepted_fraction"], "final_acceptance": view["final_acceptance"]}
+           "verified": None, "accepted_fraction": view["accepted_fraction"], "final_acceptance": view["final_acceptance"],
+           "evidence": None, "strict_local": None, "accepter_unknown": None,
+           "unknown_accepter": None, "unknown_author": None, "unresolved_execution_binding": None,
+           "independently_accepted": None, "self_accepted": None,
+           "strict_and_indep_accepted": None, "strict_and_indep_accepted_local": None,
+           "verified_with_tests": None, "verified_without_test_count": None,
+           "non_succeeded_accepted": None, "strict_findings": []}
     if not decisions:
         return out
     weight = _task_weight(task)
@@ -578,6 +934,20 @@ def _task_credit(task: dict[str, Any]) -> dict[str, Any]:
     scale = (1.0 / total) if total > 1.0 else 1.0
     takeover = task.get("takeover_reason") is not None
     buckets = {"local": 0.0, "frontier": 0.0, "mixed": 0.0, "unknown": 0.0, "verified": 0.0}
+    evidence = dict.fromkeys(EVIDENCE, 0.0)
+    strict_local = 0.0
+    accepter_unknown = 0.0
+    unknown_accepter = 0.0
+    unknown_author = 0.0
+    unresolved_binding_w = 0.0
+    indep_accepted = 0.0
+    self_accepted = 0.0
+    strict_and_indep = 0.0
+    strict_and_indep_local = 0.0
+    with_tests = 0.0
+    without_test_count = 0.0
+    non_succeeded_acc = 0.0
+    strict_findings: list[dict[str, Any]] = []
     for rec, frac0 in zip(decisions, fracs):
         frac = frac0 * scale
         kind = rec["attribution_kind"]
@@ -587,8 +957,90 @@ def _task_credit(task: dict[str, Any]) -> dict[str, Any]:
             buckets["frontier"] += frac * (1.0 - share)
         else:
             buckets[kind] += frac
+        credited = frac * (1.0 - share) if takeover and kind in ("local", "mixed") else frac
         if _verified(task, rec):
-            buckets["verified"] += frac * (1.0 - share) if takeover and kind in ("local", "mixed") else frac
+            buckets["verified"] += credited
+        klass, has_exec_tests, non_succeeded, aid_conflict = _evidence_detail(task, rec)
+        if non_succeeded:
+            non_succeeded_acc += credited
+            strict_findings.append({
+                "code": "non_succeeded_attempt_accepted",
+                "task_id": None,
+                "message": f"acceptance {rec.get('acceptance_id') or rec.get('artifact_id') or 'default'} binds a non-succeeded attempt; strict credit denied",
+            })
+        if klass in ("independent_review", "independent_check") and not _verified(task, rec):
+            klass = "inconclusive"          # a later blocked result withdrew the older rule's credit; strict never earns more
+            has_exec_tests = False
+        evidence[klass] += credited
+        is_strict = klass in ("independent_review", "independent_check")
+        if is_strict:
+            if has_exec_tests:
+                with_tests += credited
+            else:
+                without_test_count += credited
+            if not takeover:
+                strict_local += credited * (rec["local_share"] or 0.0)
+        bound_attempt, _, unresolved_binding, binding_problem = _resolve_execution_binding(task, rec)
+        fp_conflict = _artifact_fingerprint_conflict(bound_attempt, rec)
+        authors = _author_identities(bound_attempt, rec)
+        bound_non_succeeded = non_succeeded or (
+            bound_attempt is not None and bound_attempt["process_status"] != "succeeded"
+        )
+        acc_label = rec.get("acceptance_id") or rec.get("artifact_id") or "default"
+        if bound_non_succeeded and not non_succeeded:
+            non_succeeded_acc += credited
+            strict_findings.append({
+                "code": "non_succeeded_attempt_accepted",
+                "task_id": None,
+                "message": f"acceptance {acc_label} binds a non-succeeded attempt; strict credit denied",
+            })
+        if fp_conflict:
+            strict_findings.append({
+                "code": "artifact_fingerprint_contradiction",
+                "task_id": None,
+                "message": f"acceptance {acc_label} claims a fingerprint that contradicts the recorded attempt content; strict credit denied",
+            })
+        accepter = rec["accepted_by"]
+        is_self_acc = accepter is not None and any(_same_model(accepter, cand) for cand in authors)
+        is_unknown_acc = accepter is None or is_self_acc
+        if is_self_acc:
+            self_accepted += credited
+        if accepter is None:
+            unknown_accepter += credited
+        if unresolved_binding:
+            unresolved_binding_w += credited
+            finding_code = (
+                binding_problem
+                if binding_problem in ("locality_conflict", "ambiguous_execution_binding")
+                else "unresolved_execution_binding"
+            )
+            strict_findings.append({
+                "code": finding_code,
+                "task_id": None,
+                "message": f"acceptance {acc_label} has an unresolved or contradictory execution binding ({binding_problem or 'unresolved'}); independent acceptance denied",
+            })
+        if not authors:
+            unknown_author += credited
+            if not unresolved_binding:
+                strict_findings.append({
+                    "code": "unknown_author_for_acceptance",
+                    "task_id": None,
+                    "message": f"acceptance {acc_label} has no known author identity; independent acceptance denied",
+                })
+        if is_unknown_acc:
+            accepter_unknown += credited
+        elif (
+            not aid_conflict
+            and not bound_non_succeeded
+            and not unresolved_binding
+            and not fp_conflict
+            and authors
+        ):
+            indep_accepted += credited
+            if is_strict:
+                strict_and_indep += credited
+                if not takeover:
+                    strict_and_indep_local += credited * (rec["local_share"] or 0.0)
     if weight is None:
         # Unweighted tasks: bucket shares are reported as fractions of accepted work, not weights.
         return {**out, **{k: (round(v, 6) if decisions else None) for k, v in buckets.items()},
@@ -600,6 +1052,20 @@ def _task_credit(task: dict[str, Any]) -> dict[str, Any]:
         "mixed": round(buckets["mixed"] * weight, 6),
         "unknown": round(buckets["unknown"] * weight, 6),
         "verified": round(buckets["verified"] * weight, 6),
+        "evidence": {k: round(v * weight, 6) for k, v in evidence.items()},
+        "strict_local": round(strict_local * weight, 6),
+        "accepter_unknown": round(accepter_unknown * weight, 6),
+        "unknown_accepter": round(unknown_accepter * weight, 6),
+        "unknown_author": round(unknown_author * weight, 6),
+        "unresolved_execution_binding": round(unresolved_binding_w * weight, 6),
+        "independently_accepted": round(indep_accepted * weight, 6),
+        "self_accepted": round(self_accepted * weight, 6),
+        "strict_and_indep_accepted": round(strict_and_indep * weight, 6),
+        "strict_and_indep_accepted_local": round(strict_and_indep_local * weight, 6),
+        "verified_with_tests": round(with_tests * weight, 6),
+        "verified_without_test_count": round(without_test_count * weight, 6),
+        "non_succeeded_accepted": round(non_succeeded_acc * weight, 6),
+        "strict_findings": strict_findings,
         "accepted_fraction": view["accepted_fraction"],
         "final_acceptance": view["final_acceptance"],
         "unweighted": False,
@@ -615,17 +1081,24 @@ def _standing_passes(task: dict[str, Any]) -> list[dict[str, Any]]:
 Tasks = dict[str, dict[str, Any]]
 
 
-def _fold(events: list[dict[str, Any]], warnings: list[dict[str, Any]]) -> tuple[Tasks, dict[str, Any] | None]:
+def _fold(
+    events: list[dict[str, Any]],
+    warnings: list[dict[str, Any]],
+    *,
+    strict_findings: list[dict[str, Any]] | None = None,
+) -> tuple[Tasks, dict[str, Any] | None]:
     """The state of every task after all events, and the last declaration about the whole project."""
     tasks: Tasks = {}
     scope_declared: dict[str, Any] | None = None
+    seen_refs: dict[str, str] = {}
     for event in events:
         if event.get("event_type") == "scope_declared":
             scope_declared = event  # last declaration wins; project-level, never a task
             continue
         tid = _str(event.get("task_id"))
         if tid:
-            _apply_event(tasks.setdefault(tid, _new_task()), event, warnings)
+            _apply_event(tasks.setdefault(tid, _new_task()), event, warnings,
+                         seen_refs=seen_refs, strict_findings=strict_findings)
     return tasks, scope_declared
 
 
@@ -764,8 +1237,99 @@ def _whole_project(tasks: Tasks, credits: dict[str, dict[str, Any]], scope_decla
     }
 
 
+def _strict(credits: dict[str, dict[str, Any]], weighted: list[str], accepted_total: float,
+            measurable: bool, *, strict_findings: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Build the strictly_verified_coverage section from pre-computed task credits."""
+    findings = list(strict_findings or [])
+    for tid in weighted:
+        for f in credits[tid].get("strict_findings") or []:
+            findings.append({**f, "task_id": f.get("task_id") or tid})
+    if not (measurable and accepted_total > 0):
+        return {
+            "measurable": False,
+            "ratio": None,
+            "verified_accepted_weight": None,
+            "verified_local_weight": None,
+            "total_accepted_weight": accepted_total,
+            "by_evidence": None,
+            "accepter_unknown_weight": None,
+            "unknown_accepter_weight": None,
+            "unknown_author_weight": None,
+            "unresolved_execution_binding_weight": None,
+            "independently_accepted_weight": None,
+            "self_accepted_weight": None,
+            "strictly_verified_and_independently_accepted_weight": None,
+            "strictly_verified_and_independently_accepted_ratio": None,
+            "strictly_verified_and_independently_accepted_local_weight": None,
+            "verified_with_executed_tests_weight": None,
+            "verified_without_test_count_weight": None,
+            "non_succeeded_attempt_accepted_weight": None,
+            "integrity_findings": findings,
+            "reason": _STRICT_REASON,
+        }
+    by_evidence = dict.fromkeys(EVIDENCE, 0.0)
+    strict_local = 0.0
+    accepter_unknown = 0.0
+    unknown_accepter = 0.0
+    unknown_author = 0.0
+    unresolved_binding_w = 0.0
+    indep_accepted = 0.0
+    self_accepted = 0.0
+    strict_and_indep = 0.0
+    strict_and_indep_local = 0.0
+    with_tests = 0.0
+    without_test_count = 0.0
+    non_succeeded_acc = 0.0
+    for tid in weighted:
+        classes = credits[tid].get("evidence")
+        if not classes:
+            continue
+        for klass, amount in classes.items():
+            by_evidence[klass] += amount
+        strict_local += credits[tid]["strict_local"] or 0.0
+        accepter_unknown += credits[tid]["accepter_unknown"] or 0.0
+        unknown_accepter += credits[tid]["unknown_accepter"] or 0.0
+        unknown_author += credits[tid]["unknown_author"] or 0.0
+        unresolved_binding_w += credits[tid]["unresolved_execution_binding"] or 0.0
+        indep_accepted += credits[tid]["independently_accepted"] or 0.0
+        self_accepted += credits[tid]["self_accepted"] or 0.0
+        strict_and_indep += credits[tid]["strict_and_indep_accepted"] or 0.0
+        strict_and_indep_local += credits[tid]["strict_and_indep_accepted_local"] or 0.0
+        with_tests += credits[tid]["verified_with_tests"] or 0.0
+        without_test_count += credits[tid]["verified_without_test_count"] or 0.0
+        non_succeeded_acc += credits[tid]["non_succeeded_accepted"] or 0.0
+    by_evidence = {k: round(v, 6) for k, v in by_evidence.items()}
+    strict_verified = round(sum(by_evidence[k] for k in ("independent_review", "independent_check")), 6)
+    strict_and_indep_r = round(strict_and_indep, 6)
+    return {
+        "measurable": True,
+        "ratio": (round(strict_verified / accepted_total, 4) if accepted_total else None),
+        "verified_accepted_weight": strict_verified,
+        "verified_local_weight": round(strict_local, 6),
+        "total_accepted_weight": accepted_total,
+        "by_evidence": by_evidence,
+        "accepter_unknown_weight": round(accepter_unknown, 6),
+        "unknown_accepter_weight": round(unknown_accepter, 6),
+        "unknown_author_weight": round(unknown_author, 6),
+        "unresolved_execution_binding_weight": round(unresolved_binding_w, 6),
+        "independently_accepted_weight": round(indep_accepted, 6),
+        "self_accepted_weight": round(self_accepted, 6),
+        "strictly_verified_and_independently_accepted_weight": strict_and_indep_r,
+        "strictly_verified_and_independently_accepted_ratio": (
+            round(strict_and_indep_r / accepted_total, 4) if accepted_total else None
+        ),
+        "strictly_verified_and_independently_accepted_local_weight": round(strict_and_indep_local, 6),
+        "verified_with_executed_tests_weight": round(with_tests, 6),
+        "verified_without_test_count_weight": round(without_test_count, 6),
+        "non_succeeded_attempt_accepted_weight": round(non_succeeded_acc, 6),
+        "integrity_findings": findings,
+        "reason": _STRICT_REASON,
+    }
+
+
 def _coverage(tasks: Tasks, credits: dict[str, dict[str, Any]], scope_declared: dict[str, Any] | None,
-              accepted_local_weight: float | None, whole_project: dict[str, Any]) -> dict[str, Any]:
+              accepted_local_weight: float | None, whole_project: dict[str, Any],
+              *, strict_findings: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Registered, declared complete, and independently verified: three questions with three answers."""
     registered_tasks = [t for t in tasks.values() if t["registered"]]
     unregistered_tasks = len(tasks) - len(registered_tasks)
@@ -790,6 +1354,9 @@ def _coverage(tasks: Tasks, credits: dict[str, dict[str, Any]], scope_declared: 
     if accepted_total > 0 and not _unweighted(credits):
         verified_accepted_weight = round(sum(credits[tid]["verified"] or 0.0 for tid in weighted), 6)
         measurable_verified = True
+    strictly_verified_coverage = _strict(credits, weighted, accepted_total,
+                                          measurable_verified and verified_accepted_weight is not None and accepted_total > 0,
+                                          strict_findings=strict_findings)
     return {
         "registered_workload_coverage": {
             "measurable": bool(registered_weighted) and invalid_weight_tasks == 0,
@@ -814,6 +1381,7 @@ def _coverage(tasks: Tasks, credits: dict[str, dict[str, Any]], scope_declared: 
             "total_accepted_weight": accepted_total,
             "reason": "Accepted weight whose own artifact, job or attempt has a passing latest verification, over all accepted weight.",
         },
+        "strictly_verified_coverage": strictly_verified_coverage,
         "unknown_external_work": not _scope_complete(scope_declared),
     }
 
@@ -876,7 +1444,8 @@ def summarize(
     unresolvable attribution) are appended by this function.
     """
     internal_warnings: list[dict[str, Any]] = []
-    tasks, scope_declared = _fold(events, internal_warnings)
+    strict_findings: list[dict[str, Any]] = []
+    tasks, scope_declared = _fold(events, internal_warnings, strict_findings=strict_findings)
     credits = {tid: _task_credit(t) for tid, t in tasks.items()}
     ran, made, owned = _execution(tasks), _deliverables(tasks), _ownership(tasks, credits, events)
     whole = _whole_project(tasks, credits, scope_declared)
@@ -911,7 +1480,7 @@ def summarize(
         "execution": ran,
         "deliverables": made,
         "contribution": owned,
-        "coverage": _coverage(tasks, credits, scope_declared, local_weight, whole),
+        "coverage": _coverage(tasks, credits, scope_declared, local_weight, whole, strict_findings=strict_findings),
         "F_frontier_lead_work": {
             "lead_tasks": sum(1 for t in tasks.values() if t["takeover_reason"] is not None or t["lead_edits"] > 0 or t["rework_weight"] is not None),
             "takeover_count": owned["takeovers"],
@@ -959,6 +1528,10 @@ def render_markdown(summary: dict[str, Any]) -> str:
     h = summary.get("H_observed_usage_and_cost") or {}
     rw = cv.get("registered_workload_coverage") or {}
     iv = cv.get("independently_verified_coverage") or {}
+    sv = cv.get("strictly_verified_coverage") or {}
+    ev = sv.get("by_evidence")
+    ev_row = ("| evidence by class | yes | "
+              + ", ".join(f"{k} {_fmt(v)}" for k, v in ev.items() if (v or 0) > 0) + " |") if ev else None
 
     lines = [
         f"# Contribution summary{f' — {summary["project"]}' if summary.get('project') else ''}",
@@ -1007,8 +1580,16 @@ def render_markdown(summary: dict[str, Any]) -> str:
         f"{_fmt(rw.get('ratio')) if rw.get('measurable') else 'unmeasurable — ' + str(rw.get('reason', ''))} |",
         f"| declared-complete project | {'yes' if e.get('measurable') else 'no'} | "
         f"{_fmt(e.get('ratio')) if e.get('measurable') else 'unmeasurable — ' + str(e.get('reason', ''))} |",
-        f"| independently verified | {'yes' if iv.get('measurable') else 'no'} | "
+        f"| verified, older rule | {'yes' if iv.get('measurable') else 'no'} | "
         f"{_fmt(iv.get('ratio')) if iv.get('measurable') else 'unmeasurable — ' + str(iv.get('reason', ''))} |",
+        f"| strictly verified | {'yes' if sv.get('measurable') else 'no'} | "
+        f"{_fmt(sv.get('ratio')) if sv.get('measurable') else 'unmeasurable — ' + str(sv.get('reason', ''))} |",
+        *([f"| strictly verified & independently accepted | yes | "
+           f"{_fmt(sv.get('strictly_verified_and_independently_accepted_ratio'))} "
+           f"({_fmt(sv.get('strictly_verified_and_independently_accepted_weight'))} of {_fmt(sv.get('total_accepted_weight'))}; "
+           f"with executed tests {_fmt(sv.get('verified_with_executed_tests_weight'))}, "
+           f"without test count {_fmt(sv.get('verified_without_test_count_weight'))}) |"] if sv.get("measurable") else []),
+        *([ev_row] if ev_row else []),
         f"| accepted eligible workload | {'yes' if d.get('measurable') else 'no'} | "
         f"{_fmt(d.get('ratio')) if d.get('measurable') else 'unmeasurable — ' + str(d.get('reason', ''))} |",
         f"| unknown external work | {'yes' if cv.get('unknown_external_work') else 'no'} | declared absent only via scope_declared |",
@@ -1020,7 +1601,7 @@ def render_markdown(summary: dict[str, Any]) -> str:
 
 
 def render_cli(summary: dict[str, Any]) -> str:
-    """Concise human-readable CLI report answering the nine operator questions."""
+    """Concise human-readable CLI report answering the operator questions."""
     a = summary.get("A_jobs") or {}
     ex = summary.get("execution") or {}
     dl = summary.get("deliverables") or {}
@@ -1029,6 +1610,7 @@ def render_cli(summary: dict[str, Any]) -> str:
     d = summary.get("D_accepted_eligible_workload") or {}
     e = summary.get("E_whole_project_contribution") or {}
     iv = cv.get("independently_verified_coverage") or {}
+    sv = cv.get("strictly_verified_coverage") or {}
     h = summary.get("H_observed_usage_and_cost") or {}
     lines = [
         "Contribution report",
@@ -1054,12 +1636,21 @@ def render_cli(summary: dict[str, Any]) -> str:
         f"6. Lead work: {co.get('takeover_tasks', 0)} taken-over tasks, {co.get('takeovers', 0)} takeover events",
         f"7. Whole-project coverage: "
         + (f"{_fmt(e.get('ratio'))}" if e.get("measurable") else "unmeasurable (no explicit complete-coverage declaration)"),
-        f"8. Independently verified accepted weight: "
+        f"8. Verified accepted weight, older rule: "
         f"{_fmt(iv.get('verified_accepted_weight'), unobserved='unobserved')} of "
         f"{_fmt(iv.get('total_accepted_weight'), unobserved='unobserved')}",
         f"9. Observed usage: tokens {_fmt(h.get('input_tokens'), unobserved='unobserved')} in / "
         f"{_fmt(h.get('output_tokens'), unobserved='unobserved')} out; cost {_fmt(h.get('cost_usd'), unobserved='unobserved')} "
         f"(unobserved stays null; never estimated)",
+        f"10. Strictly verified accepted weight: "
+        f"{_fmt(sv.get('verified_accepted_weight'), unobserved='unobserved')} of "
+        f"{_fmt(sv.get('total_accepted_weight'), unobserved='unobserved')}"
+        + (" (" + ", ".join(f"{k} {_fmt(v)}" for k, v in sv["by_evidence"].items() if (v or 0) > 0) + ")"
+           if sv.get("by_evidence") else "")
+        + (f"; independently accepted {_fmt(sv.get('independently_accepted_weight'))}, "
+           f"with executed tests {_fmt(sv.get('verified_with_executed_tests_weight'))}, "
+           f"without test count {_fmt(sv.get('verified_without_test_count_weight'))}"
+           if sv.get("measurable") else ""),
     ]
     if summary.get("ledger_warnings"):
         lines.append(f"Warnings: {len(summary['ledger_warnings'])} (see ledger_warnings in JSON output)")

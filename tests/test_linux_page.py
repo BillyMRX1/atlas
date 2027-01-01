@@ -20,14 +20,46 @@ def test_the_page():
         assert "linux.md" in (REPO / other).read_text(encoding="utf-8"), other
 
 
+def _check_changelog_sections(text: str, version: str) -> None:
+    sections = text.split("\n## ")[1:]
+    assert sections, "CHANGELOG.md has no version sections"
+    top = sections[0]
+    head = top.split("\n")[0]
+    assert head.startswith(version + " "), f"top changelog entry {head!r} does not start with {version!r}"
+    if ".dev" in version:
+        assert "not published" in head, f"dev changelog entry {head!r} must say 'not published'"
+    else:                                                       # a release names its tag and its day, and no longer says so
+        assert "not published" not in head and re.search(r"\(tag `v[^`]+`\), \d{4}-\d\d-\d\d$", head), head
+    alpha2 = next((s for s in sections if s.startswith("0.5.0a2 ")), None)
+    assert alpha2 is not None, "historical 0.5.0a2 changelog section is missing"
+    assert "Linux" in alpha2 and "bubblewrap" in alpha2, "historical 0.5.0a2 section must mention Linux and bubblewrap"
+
+
 def test_the_security_model_and_changelog():
     model = (REPO / "docs/security-model.md").read_text(encoding="utf-8")
     assert "bubblewrap" in model and "linux.md" in model
-    top = (REPO / "CHANGELOG.md").read_text(encoding="utf-8").split("\n## ")[1]
-    head = top.split("\n")[0]
-    assert head.startswith(atlas_core.__version__ + " ")
-    if ".dev" in atlas_core.__version__:
-        assert "not published" in head
-    else:                                                       # a release names its tag and its day, and no longer says so
-        assert "not published" not in head and re.search(r"\(tag `v[^`]+`\), \d{4}-\d\d-\d\d$", head)
-    assert "Linux" in top and "bubblewrap" in top
+    _check_changelog_sections((REPO / "CHANGELOG.md").read_text(encoding="utf-8"), atlas_core.__version__)
+
+
+def test_changelog_check_rejects_broken_history_and_bad_headers():
+    import pytest
+
+    good_future = (
+        "# Changelog\n\n"
+        "## 0.5.0a3.dev1 (not published)\n\n"
+        "- Evidence fixes.\n\n"
+        "## 0.5.0a2 (tag `v0.5.0-alpha.2`), 2027-01-01\n\n"
+        "- Linux workers run confined with bubblewrap.\n"
+    )
+    _check_changelog_sections(good_future, "0.5.0a3.dev1")
+
+    for bad_text, ver in (
+        (good_future.replace("bubblewrap", "sandbox"), "0.5.0a3.dev1"),
+        (good_future.replace("Linux", "POSIX"), "0.5.0a3.dev1"),
+        (good_future.replace("## 0.5.0a2 ", "## 0.5.0a9 "), "0.5.0a3.dev1"),
+        (good_future.replace(" (not published)", ""), "0.5.0a3.dev1"),
+        (good_future.replace("0.5.0a3.dev1 (not published)", "0.5.0a3 (not published)"), "0.5.0a3"),
+        (good_future.replace("0.5.0a3.dev1 (not published)", "0.5.0a3"), "0.5.0a3"),
+    ):
+        with pytest.raises(AssertionError):
+            _check_changelog_sections(bad_text, ver)

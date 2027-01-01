@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0a3 (tag `v0.5.0-alpha.3`), 2027-01-02
+
+Prepared as the first Apache-2.0 open-source preview release.
+
+- **License (Apache License 2.0):** added unmodified Apache License 2.0 (`LICENSE`), `NOTICE` (`Atlas`, `Copyright 2026-2027 Brilian Ade Putra`), `License-Expression: Apache-2.0` package metadata, and updated contributor guidance ([decision 0016](docs/decisions/0016-apache-2-0-license.md)). Previously published `v0.5.0-alpha.1` and `v0.5.0-alpha.2` assets predate license selection.
+- **Verification and accounting integrity (`strictly_verified_coverage`):** added strict evidence accounting beside the unchanged older measure ([decision 0015](docs/decisions/0015-strict-verification.md)). Enforces persistent, monotonic unresolved failures (`tests_failed`, test-based `verification_category`/`check_kind`, `tests_required: true`), single unified execution binding and acceptance-time event ordering (rejecting `locality_conflict`, ambiguous multi-attempt bindings, and future attempts), artifact fingerprint consistency against recorded worker content (retaining singular `artifact_fingerprint` under `_strict_artifact_fingerprint` for strict checks only so legacy attribution matches `v0.5.0-alpha.2`), checks across all known author identities (`author`, `authored_by`, `model`), non-succeeded attempt denial, cross-task `evidence_ref` replay denial, conflicting duplicate `acceptance_id` denial, and separation of `independently_accepted_weight`, `self_accepted_weight`, `unknown_accepter_weight`, `unknown_author_weight`, `unresolved_execution_binding_weight`, `verified_with_executed_tests_weight`, and `verified_without_test_count_weight`.
+- **Verified runs (`verify_loop.py`):** verdicts claim only steps that actually passed, report skipped steps and failed advisory `deterministic_checks`, and record `verifier_kind`, `verifier`, `tests_executed`, and `checks_skipped` in the ledger.
+- **Documentation & tests:** redesigned `README.md` with categorized `AVAILABLE TODAY`, `EXPERIMENTAL`, `PLANNED`, and `UNSUPPORTED OR REFUSED` tables, a multi-tool/no-local-AI workflow separating preview (`--dry-run`), staging, inspection (`atlas changes show`), and approval/apply, and clarified that `atlas resources` currently manages local coordination and locks; added portable contribution invariant tests (`tests/test_contribution_invariants.py`); extended cross-platform CI to run portable contribution and release-document checks on Windows, Linux, and macOS; fixed `tests/test_linux_page.py` so future releases do not fail the historical `0.5.0a2` Linux/bubblewrap check; refreshed `uv.lock`.
+
 ## 0.5.0a2 (tag `v0.5.0-alpha.2`), 2027-01-01
 
 The second preview, for evaluation: workers and sandboxed checks on Linux and Windows. The systems are still not equal: [known limits](README.md#known-limits).

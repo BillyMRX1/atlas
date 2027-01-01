@@ -121,10 +121,10 @@ Paths are below `core/atlas_core/` unless they start with another folder.
 - **Module:** `contribution.py`: a section function that `contribution.summarize` puts into the report, and a line in `contribution.render_cli` or `contribution.render_markdown`.
 - **Existing:** `_execution`, `_deliverables`, `_ownership`, `_coverage` in that file.
 - **Call:** the folded tasks. Only `_apply_event` interprets events.
-- **Tests:** `tests/test_contribution.py`, `tests/test_contribution_25b2.py`, `tests/test_contribution_binding_25d.py`
+- **Tests:** `tests/test_contribution.py`, `tests/test_contribution_25b2.py`, `tests/test_contribution_binding_25d.py`, `tests/test_contribution_evidence.py`
 - **Documents:** the docstring of the module defines the terms
 - **Not here:** sums in the command line or the gateway. A process that ended well is not accepted work.
-- **Limits:** unknown stays unknown (`None`), never zero and never estimated. Keys of the report stay.
+- **Limits:** unknown stays unknown (`None`), never zero and never estimated. Keys of the report stay. For a benchmark, quote the strict measure.
 
 ## 12 A verification condition
 

@@ -1,6 +1,6 @@
 # Contributing
 
-> No license has been chosen yet. Until there is one, please open an issue to talk about an idea and do not send code: it would be unclear how it may be used.
+> Contributions are accepted under the [Apache License 2.0](LICENSE) (see Section 5: Submission of Contributions). Only submit work you have the right to license under these terms. No separate CLA or DCO sign-off is required at this stage; that remains a separate project decision.
 
 ## Set up
 

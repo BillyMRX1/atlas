@@ -837,10 +837,15 @@ def run_loop(state_dir: Path, *, agent: str, task: str, cwd: str, project_id: st
                 a["deterministic_checks_error"] = str(exc)[:200]
         if project_id:
             from . import contribution
+            v_steps = v.get("steps") or []
+            event = {"event_type": "verification_observed", "task_id": assignment or loop_id, "parent_task": loop_id, "job_id": a["job_id"],
+                     "attempt": attempt, "verification": v["status"], "correction": attempt > 0,
+                     "verifier_kind": "machine", "verifier": f"profile:{profile_id}",
+                     "checks_skipped": sum(1 for s in v_steps if s.get("status") == "skipped")}
+            if any(s.get("counts") for s in v_steps):     # no counts, no claim about how many tests ran
+                event["tests_executed"] = _total_tests_executed(v)
             try:
-                contribution.append_event(state_dir, project_id, {
-                    "event_type": "verification_observed", "task_id": assignment or loop_id, "parent_task": loop_id, "job_id": a["job_id"],
-                    "attempt": attempt, "verification": v["status"], "correction": attempt > 0})
+                contribution.append_event(state_dir, project_id, event)
             except (OSError, ValueError):
                 a["ledger_unavailable"] = True
         cur_total = _total_tests_executed(v)
@@ -879,12 +884,22 @@ def run_loop(state_dir: Path, *, agent: str, task: str, cwd: str, project_id: st
             break
         brief = repair_brief(task, attempt + 1, v)
     record["stop_reason"] = stop = stop or "repairs_exhausted"
+    verified = [a for a in record["attempts"] if isinstance(a.get("verify"), dict)]
+    last_verify = verified[-1]["verify"] if verified else {}
+    last_steps = last_verify.get("steps") or []
+    last_att = record["attempts"][-1] if record["attempts"] else {}
+    advisory = (last_att.get("deterministic_checks") or {}).get("checks") or []
     record["verdict"] = {
         "operation_completed": stop in ("passed", "repairs_exhausted"),
         "profile_passed": stop == "passed",
         # Narrow claims only: compile/tests. Never standalone, visual or owner acceptance.
+        # Only steps that really passed are named; a skipped step is reported, never claimed.
         "claims": ([f"profile '{profile_id}' passed: " + ", ".join(
-            s["id"] for s in record["attempts"][-1]["verify"]["steps"])] if stop == "passed" else []),
+            s["id"] for s in last_steps if s.get("status") == "passed")] if stop == "passed" else []),
+        "skipped_steps": [{"id": s.get("id"), "reason": s.get("reason", "")}
+                          for s in last_steps if s.get("status") == "skipped"],
+        # Failed deterministic checks are advice: shown, never a stop and never a pass.
+        "advisory_failures": [f"{c.get('kind')} {c.get('path')}" for c in advisory if c.get("ok") is False],
         "not_claimed": ["standalone player behaviour", "visual/motion", "owner acceptance"],
     }
     record["finished_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
