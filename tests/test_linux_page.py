@@ -1,5 +1,8 @@
 """The Linux page tells the truth of the code, in plain words."""
+import re
 from pathlib import Path
+
+import atlas_core
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -21,4 +24,10 @@ def test_the_security_model_and_changelog():
     model = (REPO / "docs/security-model.md").read_text(encoding="utf-8")
     assert "bubblewrap" in model and "linux.md" in model
     top = (REPO / "CHANGELOG.md").read_text(encoding="utf-8").split("\n## ")[1]
-    assert "not published" in top.split("\n")[0] and "Linux" in top and "bubblewrap" in top
+    head = top.split("\n")[0]
+    assert head.startswith(atlas_core.__version__ + " ")
+    if ".dev" in atlas_core.__version__:
+        assert "not published" in head
+    else:                                                       # a release names its tag and its day, and no longer says so
+        assert "not published" not in head and re.search(r"\(tag `v[^`]+`\), \d{4}-\d\d-\d\d$", head)
+    assert "Linux" in top and "bubblewrap" in top
