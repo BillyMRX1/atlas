@@ -76,12 +76,13 @@ def _plan(program: str, home: str, env: dict) -> dict | None:
 def _write(plan: dict) -> bool:
     """Step 2: the file must be new; then it is written where the plan says, in the encoding the system wants."""
     f = Path(plan["file"])
-    if f.exists():
-        _say(False, f"2. the file already exists, so nothing is touched: {f}")
-        return False
     try:
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(plan["content"], encoding="utf-16" if plan["system"] == "windows" else "utf-8", newline="\n")
+        with open(f, "x", encoding="utf-16" if plan["system"] == "windows" else "utf-8", newline="\n") as new:      # "x": looking first and writing then would leave a gap
+            new.write(plan["content"])
+    except FileExistsError:
+        _say(False, f"2. the file already exists, so nothing is touched: {f}")
+        return False
     except OSError as e:
         _say(False, f"2. cannot write {f}: {e}")
         return False

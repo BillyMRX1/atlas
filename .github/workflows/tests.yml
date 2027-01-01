@@ -79,14 +79,36 @@ jobs:
           system=$(python -c 'import sys; print({"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux"))')
           mkdir "$RUNNER_TEMP/kit" && cd "$RUNNER_TEMP/kit"
           python -m zipfile -e "$RUNNER_TEMP"/kits/atlas-verify-$system-*.zip .
+          py=$(uv python find ${{ matrix.python }})
+          # files of an imaginary person, one with the name that the sandbox test once used; then a picture of every place where the kit could leave something
+          ATLAS_TRACES=1 "$py" "$GITHUB_WORKSPACE/dev/traces.py" plant
+          "$py" "$GITHUB_WORKSPACE/dev/traces.py" before "$RUNNER_TEMP/traces.json"
           code=0
           if [ "$system ${{ matrix.python }}" = "windows 3.14" ]; then      # as a person starts it, with what it brings itself
             ATLAS_NO_PAUSE=1 cmd //c "atlas-verify-windows\\START-HERE.cmd" --out "$(cygpath -w "$RUNNER_TEMP")" || code=$?
           else
-            uv run --no-project --python ${{ matrix.python }} atlas-verify-$system/verify.py --out "$RUNNER_TEMP" || code=$?
+            "$py" atlas-verify-$system/verify.py --out "$RUNNER_TEMP" || code=$?
           fi
           test $code -eq 0 -o $code -eq 3 || python -c "import sys, zipfile; print(zipfile.ZipFile(sys.argv[1]).read('log.txt').decode()[-30000:])" "$RUNNER_TEMP"/atlas-evidence-*.zip
+          "$py" "$GITHUB_WORKSPACE/dev/traces.py" after "$RUNNER_TEMP/traces.json"
           test $code -eq 0 -o $code -eq 3      # 3: nothing failed, something could not be checked here
+      - name: The starter where only uv is there leaves nothing of uv's
+        if: matrix.python == '3.12'
+        run: |
+          mkdir "$RUNNER_TEMP/only" && cd "$RUNNER_TEMP/only" && mkdir k bin t
+          cp "$(command -v uv)" bin/
+          echo 'import os, pathlib, sys; p = pathlib.Path(os.environ["UV_CACHE_DIR"]).parent; print("own folder", p.is_dir(), sys.version_info[:2]); sys.exit(7)' > k/verify.py
+          code=0
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp "$GITHUB_WORKSPACE/manual/windows/START-HERE.cmd" k/
+            cmd //c "set PATH=$(cygpath -w "$PWD/bin");C:\\Windows\\System32&& set TEMP=$(cygpath -w "$PWD/t")&& set ATLAS_NO_PAUSE=1&& k\\START-HERE.cmd" > out.txt || code=$?
+          else
+            mkdir k/s; cp "$GITHUB_WORKSPACE/manual/linux/verify.sh" k/s/
+            for p in python3 python3.12 python3.13 python3.14; do printf '#!/bin/sh\nexit 1\n' > bin/$p; chmod +x bin/$p; done
+            TMPDIR="$PWD/t" PATH="$PWD/bin:/usr/bin:/bin" sh k/s/verify.sh > out.txt || code=$?
+          fi
+          cat out.txt; grep -q "own folder True" out.txt; test $code -eq 7
+          test -z "$(ls -A t)"
 
   install:
     name: install as a user, ${{ matrix.os }}, ${{ matrix.method }}

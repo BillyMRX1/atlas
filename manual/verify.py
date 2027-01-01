@@ -17,8 +17,9 @@ import os
 import platform
 import re
 import runpy
+import secrets
 import shutil
-import stat
+import signal
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,10 @@ import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+import own
+
 WINDOWS = sys.platform == "win32"
 SYSTEM = {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux")
 SCRIPTS, EXE = ("Scripts", ".exe") if WINDOWS else ("bin", "")
@@ -150,17 +155,25 @@ def kit_xml(data: bytes, *temps) -> bytes:
     return evidence["clean_xml"](data, [(re.compile(pattern, flags), replacement) for pattern, flags, replacement in rules_for(*temps)])
 
 
-def discard(base: Path) -> None:
-    """Removes the whole temporary folder; a read-only file must not stop it."""
-    def unwritable(func, path, _):
+def command(argv, env: dict, cwd, timeout: float) -> tuple[int, str]:
+    """(exit code, everything it printed). At the time limit it ends with its children, and what it printed until then stays; -1 when there is no exit code."""
+    try:
+        p = subprocess.Popen([str(x) for x in argv], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", env=env, cwd=cwd, start_new_session=not WINDOWS)
+    except OSError as e:
+        return -1, str(e)
+    try:
+        out, err = p.communicate(timeout=timeout)
+        return p.returncode, out + err
+    except subprocess.TimeoutExpired:
+        own.stop(p)
         try:
-            os.chmod(path, stat.S_IWRITE)
-            func(path)
-        except OSError:
-            pass
-    shutil.rmtree(base, onexc=unwritable)
-    if base.exists():
-        print(f"left behind: {base}", flush=True)
+            out, err = p.communicate(timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            out = err = ""
+        return -1, f"{out}{err}\n[ended at the limit of {timeout:g} s]"
+    except BaseException:
+        own.stop(p)
+        raise
 
 
 def main() -> int:
@@ -178,18 +191,17 @@ def main() -> int:
     if a.with_pi:
         print("about 20 minutes; please leave this window open", flush=True)
     base = Path(tempfile.mkdtemp(prefix="atlas-check-")).resolve()
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("ATLAS_", "PYTHON", "UV_", "PIP_", "VIRTUAL_ENV"))}
-    env |= {"ATLAS_TARGET_HOME": str(base / "user"), "ATLAS_COORDINATION_DIR": str(base / "coordination"), "PYTHONDONTWRITEBYTECODE": "1"}
-    (base / "user").mkdir()
+    try:
+        env = own.private_env(os.environ, base)
+        (base / "user").mkdir()
+    except BaseException:
+        own.discard(base)
+        raise
     uv = shutil.which("uv")
 
     def run(label, *argv, ok=(0,), timeout=600, cwd=None, **more):
         t = time.monotonic()
-        try:
-            r = subprocess.run([str(x) for x in argv], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, env={**env, **{k: str(v) for k, v in more.items()}}, cwd=cwd or base)
-            text, code = r.stdout + r.stderr, r.returncode
-        except (OSError, subprocess.TimeoutExpired) as e:
-            text, code = str(e), -1
+        code, text = command(argv, {**env, **{k: str(v) for k, v in more.items()}}, cwd or base, timeout)
         logs[label] = f"$ {' '.join(map(str, argv))}\n{text}\n[exit {code}, {time.monotonic() - t:.1f} s]\n"
         return code in ok, code, text
 
@@ -206,6 +218,7 @@ def main() -> int:
         return run(label or f"atlas {' '.join(map(str, args))}", venv / SCRIPTS / f"atlas{EXE}", "--home", home, *args, **k)
 
     before = {p: p.stat().st_mtime_ns for p in (Path.home() / ".atlas", Path.home() / ".atlas" / "config") if p.exists()}
+    profiles_before = own.profiles()
     try:
         if (session := seat(SYSTEM, os.environ)) is not None:
             report("a session with a desktop", session[0], session[1], core=False)
@@ -215,7 +228,7 @@ def main() -> int:
         report("this system", "PASSED", f"{SYSTEM}, {platform.machine()}, {platform.release()}, Python {platform.python_version()}" + (", with uv" if uv else ", with pip"))
         venv, installed = environment("current", wheel, "pytest==8.4.2")
         if not report("install the package", "PASSED" if installed else "BLOCKED", "" if installed else "see the log; downloading needs a network, or use --wheels"):
-            return finish(a, base, before)
+            return finish(a, base, before, profiles_before)
         version = wheel.name.split("-")[1]
         home = base / "home ä 日本"
         _, _, text = atlas(venv, home, "version")
@@ -304,24 +317,21 @@ def main() -> int:
         remover = [uv, "pip", "uninstall", "--python", python(venv), "atlas-core"] if uv else [python(venv), "-m", "pip", "uninstall", "-y", "atlas-core"]
         ok = run("uninstall", *remover)[0]
         report("uninstalling removes the program and keeps the home", "PASSED" if ok and not (venv / SCRIPTS / f"atlas{EXE}").exists() and (home / "atlas-home.json").is_file() else "FAILED")
-        return finish(a, base, before)
+        return finish(a, base, before, profiles_before)
     except KeyboardInterrupt:
         report("finished", "BLOCKED", "stopped by a person")
-        return finish(a, base, before)
+        return finish(a, base, before, profiles_before)
+    except BaseException:
+        own.discard(base)
+        raise
 
 
 def fingerprint(home: Path) -> dict:
     return {f.relative_to(home).as_posix(): hashlib.sha256(f.read_bytes()).hexdigest() for f in home.rglob("*") if f.is_file() and not f.is_symlink()}
 
 
-def finish(a, base: Path, before: dict) -> int:
-    after = {p: p.stat().st_mtime_ns for p in before if p.exists()}
-    report("your own ~/.atlas was left alone", "PASSED" if after == before else "FAILED", "" if after == before else "it changed during the check; another Atlas may be running")
-    states = {r["state"] for r in rows}
-    result, code = ("FAILED", 1) if "FAILED" in states else ("BLOCKED", 3) if any(r["state"] == "BLOCKED" and r["core"] for r in rows) else ("PASSED", 0)
-    summary = {"schema": "atlas-verification/1", "result": result, "system": SYSTEM, "release": platform.release(), "machine": platform.machine(), "python": platform.python_version(),
-               "evidence": "native run on this system", "package": next(iter((HERE / "dist").glob("*.whl"))).name, "checks": rows}
-    summary["package_sha256"] = hashlib.sha256((HERE / "dist" / summary["package"]).read_bytes()).hexdigest()
+def finish(a, base: Path, before: dict, profiles_before: set[str] | None = None) -> int:
+    """Ends the check: takes what base holds into memory first, ends and names what is left of it, then writes the archive."""
     left: list[str] = []
     extra: dict[str, bytes] = {}
     if (base / "sandbox.json").is_file():
@@ -336,11 +346,42 @@ def finish(a, base: Path, before: dict) -> int:
             extra["sandbox.xml"] = kit_xml((base / "sandbox.xml").read_bytes(), base, HERE)
         except Exception:
             left.append("sandbox.xml")
+    ended, unseen = [], ""
+    try:
+        for pid, _text in own.own_processes(base):
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+            ended.append(pid)
+    except OSError as e:
+        unseen = str(e)
+    fresh = own.profiles() - (profiles_before or set())
+    if a.keep:
+        report("the check left nothing behind", "PASSED", "kept on request: the folder")
+    else:
+        why = []
+        left_behind = not own.discard(base)
+        if ended:
+            why.append("ended the processes " + ", ".join(map(str, ended)))
+        if fresh:
+            why.append("profiles that were not there before: " + ", ".join(sorted(fresh)))
+        if left_behind:
+            print(f"left behind: {base}", flush=True)
+            why.append(f"left behind: {base}")
+        report("the check left nothing behind", "FAILED" if why else "BLOCKED" if unseen else "PASSED", "; ".join([*why, unseen]).strip("; "))
+    after = {p: p.stat().st_mtime_ns for p in before if p.exists()}
+    report("your own ~/.atlas was left alone", "PASSED" if after == before else "FAILED", "" if after == before else "it changed during the check; another Atlas may be running")
+    states = {r["state"] for r in rows}
+    result, code = ("FAILED", 1) if "FAILED" in states else ("BLOCKED", 3) if any(r["state"] == "BLOCKED" and r["core"] for r in rows) else ("PASSED", 0)
+    summary = {"schema": "atlas-verification/1", "result": result, "system": SYSTEM, "release": platform.release(), "machine": platform.machine(), "python": platform.python_version(),
+               "evidence": "native run on this system", "package": next(iter((HERE / "dist").glob("*.whl"))).name, "checks": rows}
+    summary["package_sha256"] = hashlib.sha256((HERE / "dist" / summary["package"]).read_bytes()).hexdigest()
     if left:
         summary["left_out"] = left
     a.out.mkdir(parents=True, exist_ok=True)
-    archive = a.out / f"atlas-evidence-{SYSTEM}-{time.strftime('%Y%m%d-%H%M%S')}.zip"
-    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
+    archive = a.out / f"atlas-evidence-{SYSTEM}-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}.zip"
+    with zipfile.ZipFile(archive, "x", zipfile.ZIP_DEFLATED) as z:          # "x": never over a file that is there
         z.writestr("log.txt", clean("\n".join(f"===== {k}\n{v}" for k, v in logs.items()), base, HERE))
         for name, data in extra.items():
             z.writestr(name, data)
@@ -351,10 +392,6 @@ def finish(a, base: Path, before: dict) -> int:
             left.append("result.json")
             text = json.dumps({"schema": "atlas-verification/1", "result": result, "left_out": sorted(set(left))})
         z.writestr("result.json", text)
-    if a.keep:
-        print(f"kept: {base}")
-    else:
-        discard(base)
     print(f"\n{result}: {sum(r['state'] == 'PASSED' for r in rows)} passed, {sum(r['state'] == 'FAILED' for r in rows)} failed, {sum(r['state'] == 'BLOCKED' for r in rows)} blocked\nevidence: {archive}")
     return code
 

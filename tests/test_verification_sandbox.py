@@ -521,3 +521,26 @@ def test_licence_helper_must_come_from_a_signed_hub_install(tmp_path):
     fake.write_text("")
     with pytest.raises(vsandbox.SandboxUnavailable), vsandbox.unity_licensing([str(fake)]):
         pass
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Unix mode bits")
+def test_deleting_a_folder_changes_no_rights_outside_it(tmp_path):
+    """A virtual environment holds links to the real Python of the person; its folder may be read-only."""
+    real, parent = tmp_path / "python", tmp_path / "parent"
+    real.write_text("P")
+    real.chmod(0o755)
+    shut = parent / "ours" / "bin"
+    shut.mkdir(parents=True)
+    (shut / "python").symlink_to(real)
+    (shut / "folder").symlink_to(tmp_path)
+    shut.chmod(0o500)
+    before = [f.stat().st_mode for f in (real, tmp_path, parent)]
+    vsandbox.remove_tree(parent / "ours")
+    assert not (parent / "ours").exists() and real.read_text() == "P" and [f.stat().st_mode for f in (real, tmp_path, parent)] == before
+    (parent / "ours").mkdir()
+    parent.chmod(0o500)          # the last step fails here: the rights of a folder that is not ours are no business of ours
+    try:
+        vsandbox.remove_tree(parent / "ours")
+        assert parent.stat().st_mode & 0o777 == 0o500
+    finally:
+        parent.chmod(0o700)

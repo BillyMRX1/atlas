@@ -259,11 +259,12 @@ def disposable_copy(project_root: str, inside: dict | None = None) -> Path:
 
 
 def remove_tree(folder: Path) -> None:
-    """Delete a folder of ours, also when it holds write-protected folders (module caches are)."""
+    """Delete a folder of ours, also when it holds write-protected folders (module caches are). Rights change only inside it, and never through a link."""
     def retry(func, path, _exc):
         try:
-            os.chmod(os.path.dirname(path), 0o700)
-            if os.path.isdir(path) and not os.path.islink(path):
+            if os.path.normcase(path) != os.path.normcase(folder):
+                os.chmod(os.path.dirname(path), 0o700)
+            if os.path.isdir(path) and not platforms.is_link(path):
                 os.chmod(path, 0o700)
                 shutil.rmtree(path, ignore_errors=True)
             else:

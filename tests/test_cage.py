@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from atlas_core import cage
+from ownfile import own_file
 
 WIN = pytest.mark.skipif(sys.platform != "win32", reason="Windows")
 MARK = "atlas.run.0123456789abcdef0123456789abcdef"
@@ -108,16 +109,13 @@ def test_real_control(tmp_path):
 @WIN
 def test_real_files(tmp_path):
     a = tmp_path / "a"
-    secret, own = tmp_path / "secret.txt", Path.home() / "atlas-cage-probe.txt"
-    secret.write_text("S")
-    own.write_text("S")
-    try:
+    probe = tmp_path / "secret.txt"
+    probe.write_text("S")
+    with own_file(Path.home(), "S") as own:
         out, err = go(a, TRY + "print(t(lambda: open(sys.argv[1]).read()), t(lambda: open(sys.argv[2]).read()), t(lambda: open(sys.argv[3], 'w')), t(lambda: open('new', 'w').write('x')), t(lambda: open(sys.argv[4], 'w')), t(lambda: os.listdir(sys.argv[5])))",
-                      secret, own, tmp_path / "planted", a / "tools" / "planted", Path.home())
+                      probe, own, tmp_path / "planted", a / "tools" / "planted", Path.home())
         assert out.split() == ["no", "no", "no", "yes", "no", "no"], (out, err)
-        assert (a / "work/new").read_text() == "x" and not (tmp_path / "planted").exists() and secret.read_text() == "S"
-    finally:
-        own.unlink()
+        assert (a / "work/new").read_text() == "x" and not (tmp_path / "planted").exists() and probe.read_text() == "S" and own.read_text() == "S"
 
 
 @WIN

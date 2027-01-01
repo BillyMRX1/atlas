@@ -19,6 +19,7 @@ REPO = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location("atlas_kit_desktop_verify", REPO / "manual" / "verify.py")
 verify = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(verify)
+import own  # verify.py put its own folder at the front of sys.path
 
 CMD = (REPO / "manual/windows/START-HERE.cmd").read_bytes().decode("ascii")
 READ_ME = (REPO / "manual/windows/READ-ME-FIRST.txt").read_text(encoding="utf-8")
@@ -165,13 +166,13 @@ def test_a_broken_sandbox_json_is_left_out_and_said(tmp_path, monkeypatch):
         assert json.loads(z.read("result.json"))["left_out"] == ["sandbox.json"]
 
 
-def test_discard_removes_a_read_only_file(tmp_path):
+def test_own_discard_removes_a_read_only_file(tmp_path):
     base = tmp_path / "base"
     (base / "sub").mkdir(parents=True)
     locked = base / "sub" / "locked.txt"
     locked.write_text("x")
     locked.chmod(stat.S_IREAD)
-    verify.discard(base)
+    assert own.discard(base)
     assert not base.exists()
 
 
@@ -195,4 +196,7 @@ def test_the_search_programs_come_only_as_the_known_files(tmp_path, monkeypatch)
 
 def test_the_window_stays_open_also_when_nothing_could_start():
     text = (Path(__file__).parents[1] / "manual/windows/START-HERE.cmd").read_text(encoding="utf-8")
-    assert "exit /b 3" not in text and text.count("goto :wait") == 2 and text.rstrip().endswith("exit /b %code%")
+    ways = [line for line in text.splitlines() if 'set "code=3"' in line]
+    after = [text.splitlines()[text.splitlines().index(line) + 1] for line in ways]
+    assert len(ways) == 3 and all("goto :wait" in line + following for line, following in zip(ways, after))
+    assert "exit /b 3" not in text and text.rstrip().endswith("exit /b %code%")

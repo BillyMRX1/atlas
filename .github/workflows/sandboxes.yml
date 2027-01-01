@@ -76,9 +76,14 @@ jobs:
 
   # A connection over SSH has no desktop. The same program, the same account, but started through a real sshd of this machine.
   ssh:
-    name: sandbox, windows-latest, over SSH
+    name: "sandbox, windows-latest, over SSH, ${{ matrix.account }}"
     runs-on: windows-latest
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        account: [an administrator, an ordinary user]
+    env: {UV_PYTHON_INSTALL_DIR: "C:/uv-python"}           # where the ordinary user may read it
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: {persist-credentials: false}
@@ -105,29 +110,69 @@ jobs:
           Copy-Item "$env:RUNNER_TEMP\key.pub" "$env:ProgramData\ssh\administrators_authorized_keys"
           icacls "$env:ProgramData\ssh\administrators_authorized_keys" /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F' | Out-Null
           icacls "$env:RUNNER_TEMP\key" /inheritance:r /grant "${env:USERNAME}:F" | Out-Null
+          $root, $who, $out = "$env:GITHUB_WORKSPACE", $env:USERNAME, "$env:RUNNER_TEMP"
+          if ('${{ matrix.account }}' -eq 'an ordinary user') {          # a new account of this throw-away machine, only in the group Users, with a copy of its own
+            $who, $root, $out = 'atlas-plain', 'C:\atlas-plain', 'C:\atlas-plain'
+            $word = ConvertTo-SecureString ([guid]::NewGuid().ToString() + 'Aa1!') -AsPlainText -Force
+            New-LocalUser -Name $who -Password $word | Out-Null
+            Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $who
+            robocopy "$env:GITHUB_WORKSPACE" $root /E /NFL /NDL /NJH /NP | Out-Null
+            New-Item -ItemType Directory -Force 'C:\atlas-search' | Out-Null
+            Copy-Item "$env:RUNNER_TEMP\search\rg.exe", "$env:RUNNER_TEMP\search\fd.exe" 'C:\atlas-search'
+            icacls $root /grant "${who}:(OI)(CI)M" /T /Q | Out-Null
+            icacls "$env:ProgramData\ssh\administrators_authorized_keys" /grant "${who}:R" | Out-Null
+            $env:PATH = "C:\atlas-search;$env:PATH"
+          }
+          "ATLAS_WHO=$who", "ATLAS_OUT=$out", "ATLAS_ROOT=$root" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           Start-Service sshd
-          $root = "$env:GITHUB_WORKSPACE"
-          Set-Content "$env:RUNNER_TEMP\inside.cmd" @"
+          Set-Content "$root\inside.cmd" @"
           @echo off
           cd /d "$root"
           set "PATH=$env:PATH"
           set ATLAS_VM=1
           set ATLAS_REAL_PI=1
           set "PYTHONPATH=$root\core"
-          .venv\Scripts\python.exe -c "import os; from atlas_core import platforms; print('over SSH:', bool(os.environ.get('SSH_CONNECTION')), platforms.sandbox())"
-          .venv\Scripts\python.exe -m pytest -rs --junitxml="$env:RUNNER_TEMP\ssh.xml" tests/test_cage.py tests/test_cage_desktop.py tests/test_windows_worker.py tests/test_windows_checks.py tests/test_real_pi.py
+          whoami /groups | findstr /c:"S-1-5-32-544" && echo in the group of administrators || echo not in the group of administrators
+          .venv\Scripts\python.exe -c "import ctypes, os; from atlas_core import platforms; print('over SSH:', bool(os.environ.get('SSH_CONNECTION')), 'administrator rights:', bool(ctypes.windll.shell32.IsUserAnAdmin()), platforms.sandbox())"
+          .venv\Scripts\python.exe -m pytest -rs --junitxml="$out\ssh.xml" tests/test_cage.py tests/test_cage_desktop.py tests/test_windows_worker.py tests/test_windows_checks.py tests/test_real_pi.py
           "@
+          exit 0
       - name: The sandboxes in that session
         shell: pwsh
         run: |
-          ssh -i "$env:RUNNER_TEMP\key" -o StrictHostKeyChecking=accept-new -o BatchMode=yes "$env:USERNAME@127.0.0.1" "$env:RUNNER_TEMP\inside.cmd"
+          ssh -i "$env:RUNNER_TEMP\key" -o StrictHostKeyChecking=accept-new -o BatchMode=yes "$env:ATLAS_WHO@127.0.0.1" "$env:ATLAS_ROOT\inside.cmd"
           exit $LASTEXITCODE
+      # The kit, started over this connection, for the desktop where the same account is logged in. Nobody is logged in as the ordinary user: that has to be said, and nothing may run.
+      - name: The kit from this session at the desktop
+        if: always() && env.ATLAS_ROOT != ''
+        timeout-minutes: 25
+        shell: pwsh
+        run: |
+          Write-Host 'who is logged in on this machine:'; quser; Write-Host "this step runs in session $((Get-Process -Id $PID).SessionId)"
+          uv run --frozen --no-sync python manual/make_kits.py "$env:RUNNER_TEMP\kits" --online
+          New-Item -ItemType Directory 'C:\atlas-kit' | Out-Null
+          Expand-Archive (Get-Item "$env:RUNNER_TEMP\kits\atlas-verify-windows-*.zip") 'C:\atlas-kit'
+          icacls 'C:\atlas-kit' /grant "${env:ATLAS_WHO}:(OI)(CI)M" /T /Q | Out-Null
+          Set-Content 'C:\atlas-kit\go.cmd' "@echo off`nset `"PATH=$env:PATH`"`nset ATLAS_NO_PAUSE=1`ncall C:\atlas-kit\atlas-verify-windows\START-HERE.cmd --at-desktop --out C:\atlas-kit\out`nexit /b %errorlevel%"
+          uv run --frozen --no-sync python dev/traces.py before "$env:RUNNER_TEMP\traces.json"
+          ssh -i "$env:RUNNER_TEMP\key" -o StrictHostKeyChecking=accept-new -o BatchMode=yes "$env:ATLAS_WHO@127.0.0.1" 'C:\atlas-kit\go.cmd' | Tee-Object "$env:RUNNER_TEMP\desktop.txt"
+          $code = $LASTEXITCODE
+          Write-Host "exit code $code"
+          if (schtasks /Query /FO CSV /NH | Select-String 'Atlas check') { Write-Host 'the task is still there'; exit 1 }
+          uv run --frozen --no-sync python dev/traces.py after "$env:RUNNER_TEMP\traces.json"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if ('${{ matrix.account }}' -eq 'an ordinary user') {
+            if ($code -ne 3 -or -not (Select-String -Quiet 'nobody is logged in' "$env:RUNNER_TEMP\desktop.txt")) { exit 1 }
+            exit 0
+          }
+          if ($code -ne 0 -and $code -ne 3) { exit 1 }
+          exit 0
       - name: Nothing was skipped for want of a sandbox
         if: always()
-        run: uv run --frozen --no-sync python dev/evidence.py count "$RUNNER_TEMP/ssh.xml" && ! grep -q "needs Windows with a working sandbox" "$RUNNER_TEMP/ssh.xml"
+        run: uv run --frozen --no-sync python dev/evidence.py count "$ATLAS_OUT/ssh.xml" && ! grep -q "needs Windows with a working sandbox" "$ATLAS_OUT/ssh.xml"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
-        with: {name: sandbox-windows-over-ssh, path: "${{ runner.temp }}/ssh.xml", retention-days: 14}
+        with: {name: "sandbox-windows-over-ssh, ${{ matrix.account }}", path: "${{ env.ATLAS_OUT }}/ssh.xml", retention-days: 14}
 
   # A question, not a check: what Codex's own sandbox keeps on Windows without its privileged setup. Atlas refuses Codex workers there.
   codex-on-windows:

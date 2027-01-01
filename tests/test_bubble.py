@@ -1,6 +1,7 @@
 """The Linux backend. The first part looks at the command line; the second runs it, where bubblewrap works."""
 import json
 import os
+import secrets
 import shutil
 import socket
 import subprocess
@@ -118,9 +119,10 @@ for a in sys.argv[1:]:
 @REAL
 def test_real_files(w):
     p = w / "project"
-    r = run(w, TRY, f"r{p}/a.txt", f"w{p}/a.txt", f"w{w}/job/x", f"r{w}/other/secret.txt", f"r{Path.home()}", "r/etc/shadow", "r/etc/passwd", "w/usr/x", "w/tmp/x")
+    usr, tmp = f"/usr/atlas-probe-{secrets.token_hex(16)}", f"/tmp/atlas-probe-{secrets.token_hex(16)}"
+    r = run(w, TRY, f"r{p}/a.txt", f"w{p}/a.txt", f"w{w}/job/x", f"r{w}/other/secret.txt", f"r{Path.home()}", "r/etc/shadow", "r/etc/passwd", f"w{usr}", f"w{tmp}")
     assert r.stdout.split() == ["yes", "no", "yes", "no", "no", "no", "yes", "no", "yes"], r.stderr
-    assert not Path("/tmp/x").exists()          # its /tmp is its own
+    assert not Path(usr).exists() and not Path(tmp).exists()      # its /tmp is its own
 
 
 @REAL

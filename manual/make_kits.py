@@ -39,7 +39,8 @@ with tempfile.TemporaryDirectory() as t:
             put(Path(t, "constraints.txt"), "constraints.txt")
             if a.previous:
                 put(a.previous, f"dist/previous/{a.previous.name}")
-            put(tree / "manual/verify.py", "verify.py")
+            for name in ("verify.py", "own.py"):
+                put(tree / "manual" / name, name)
             at_top = ("START-HERE.cmd", "READ-ME-FIRST.txt") if system == "windows" else ()
             for name in at_top:
                 put(tree / "manual" / system / name, name)
