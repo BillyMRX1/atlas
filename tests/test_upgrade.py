@@ -861,19 +861,33 @@ def test_rev28a7_unknown_job_status_empty_scheduler_and_unhealthy_rollback_recov
 def test_verify_production_health_validates_real_location_field(tmp_path: Path, monkeypatch):
     paths, prev_id, _ = _make_managed_env(tmp_path, monkeypatch, "0.5.0a1")
     ver_dir = paths.runtime / "versions" / prev_id
-    exe = ver_dir / "bin" / "atlas"
     os.chmod(ver_dir / "bin", 0o755)
-    os.chmod(exe, 0o755)
     # Write a version script emitting real CLI 'location' outside expected dir
-    exe.write_text(
-        '#!/bin/sh\n'
-        'if [ "$1" = "--json" ] && [ "$2" = "version" ]; then\n'
-        '  echo \'{"version": "0.5.0a1", "location": "/tmp/wrong-place"}\'\n'
-        '  exit 0\n'
-        'fi\n'
-        'exit 0\n',
-        encoding="utf-8",
-    )
+    if platforms.WINDOWS:
+        exe = ver_dir / "bin" / "atlas.cmd"
+        if exe.exists():
+            os.chmod(exe, 0o644)
+        exe.write_text(
+            '@echo off\r\n'
+            'if "%~1"=="--json" if "%~2"=="version" (\r\n'
+            '  echo {"version": "0.5.0a1", "location": "C:\\\\wrong-place"}\r\n'
+            '  exit /b 0\r\n'
+            ')\r\n'
+            'exit /b 0\r\n',
+            encoding="utf-8",
+        )
+    else:
+        exe = ver_dir / "bin" / "atlas"
+        os.chmod(exe, 0o755)
+        exe.write_text(
+            '#!/bin/sh\n'
+            'if [ "$1" = "--json" ] && [ "$2" = "version" ]; then\n'
+            '  echo \'{"version": "0.5.0a1", "location": "/tmp/wrong-place"}\'\n'
+            '  exit 0\n'
+            'fi\n'
+            'exit 0\n',
+            encoding="utf-8",
+        )
     hc = upgrade.verify_production_health(paths, prev_id, "0.5.0a1")
     assert hc["ok"] is False
     cli_chk = next(c for c in hc["checks"] if c["check"] == "cli_version")

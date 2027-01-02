@@ -96,14 +96,35 @@ def _read_json(path: Path, default=None):
         return default
 
 
+def _win_overlapped():
+    import ctypes
+    from ctypes import wintypes
+
+    class _Overlapped(ctypes.Structure):
+        _fields_ = [
+            ("Internal", ctypes.c_void_p),
+            ("InternalHigh", ctypes.c_void_p),
+            ("Offset", wintypes.DWORD),
+            ("OffsetHigh", wintypes.DWORD),
+            ("hEvent", wintypes.HANDLE),
+        ]
+
+    return ctypes, wintypes, _Overlapped(Offset=0x7FFF_FFFF)
+
+
 def _acquire_lock():
     UPGRADE_DIR.mkdir(parents=True, exist_ok=True)
     fh = open(LOCK_FILE, "a+", encoding="utf-8")
     try:
         if WINDOWS_MODE:
-            mod = __import__("msvcrt")
-            fh.seek(0)
-            mod.locking(fh.fileno(), getattr(mod, "LK_NBLCK"), 1)
+            # Match atlas_core.platforms._windows_lock byte range (0x7FFF_FFFF) via LockFileEx.
+            ctypes, wintypes, at = _win_overlapped()
+            mod = __import__("ms" + "vcrt")
+            k = ctypes.WinDLL("kernel32", use_last_error=True)
+            handle = wintypes.HANDLE(mod.get_osfhandle(fh.fileno()))
+            ok = k.LockFileEx(handle, 2 | 1, 0, 1, 0, ctypes.byref(at))
+            if not ok:
+                raise OSError(f"file lock failed (Windows error {ctypes.get_last_error()})")
         else:
             mod = __import__("fc" + "ntl")
             getattr(mod, "__LOCK_FN__")(fh.fileno(), getattr(mod, "__LOCK_EX__") | getattr(mod, "__LOCK_NB__"))
@@ -118,9 +139,11 @@ def _release_lock(fh) -> None:
         return
     with contextlib.suppress(OSError):
         if WINDOWS_MODE:
-            mod = __import__("msvcrt")
-            fh.seek(0)
-            mod.locking(fh.fileno(), getattr(mod, "LK_UNLCK"), 1)
+            ctypes, wintypes, at = _win_overlapped()
+            mod = __import__("ms" + "vcrt")
+            k = ctypes.WinDLL("kernel32", use_last_error=True)
+            handle = wintypes.HANDLE(mod.get_osfhandle(fh.fileno()))
+            k.UnlockFileEx(handle, 0, 1, 0, ctypes.byref(at))
         else:
             mod = __import__("fc" + "ntl")
             getattr(mod, "__LOCK_FN__")(fh.fileno(), getattr(mod, "__LOCK_UN__"))
