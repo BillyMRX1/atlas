@@ -240,7 +240,11 @@ def test_failed_health_check_auto_rolls_back_and_suppresses_failed_release(tmp_p
     res = upgrade.perform_upgrade(
         paths, channel="preview", fetcher=fetcher, downloader=downloader,
         build_env=_fake_build_env, verifier=_unverified_auth,
-        health_check=lambda p, rid, ver: {"ok": False, "checks": [{"check": "smoke", "ok": False}]},
+        health_check=lambda p, rid, ver: (
+            {"ok": True, "status": "healthy", "checks": [{"check": "restored", "ok": True}]}
+            if rid == prev_id
+            else {"ok": False, "status": "failed", "checks": [{"check": "smoke", "ok": False}]}
+        ),
         confirm_activation=lambda rid: True,
     )
     assert res["state"] == "rolled_back"
@@ -761,3 +765,110 @@ with fsutil.file_lock(Path({str(lock_file)!r}), blocking=False):
     assert release.active(paths) == prev_id
     assert fsutil.read_json(tx_file)["state"] == "recovered_externally"
     assert coordination.maintenance_gate_active() is None
+
+
+def test_rev28a7_unknown_job_status_empty_scheduler_and_unhealthy_rollback_recovery(tmp_path: Path, monkeypatch):
+    from atlas_core.sched import daemon as sched_daemon
+
+    paths, prev_id, _ = _make_managed_env(tmp_path, monkeypatch, "0.5.0a1")
+    paths.jobs.mkdir(parents=True, exist_ok=True)
+
+    # 1. Unknown job status fails closed
+    uf = paths.jobs / "j_mystery01.json"
+    fsutil.write_json(uf, {"job_id": "j_mystery01", "status": "mystery_state"})
+    idle_u = upgrade.check_idle(paths)
+    assert idle_u["idle"] is False
+    assert idle_u["unreadable_jobs"] == 1
+    assert any("unknown or missing status" in m for m in idle_u["unknown_activity"])
+    uf.unlink()
+
+    # 2. Empty scheduler status dict {} fails closed
+    monkeypatch.setattr(sched_daemon, "status", lambda p: {})
+    idle_s = upgrade.check_idle(paths)
+    assert idle_s["idle"] is False
+    assert any("boolean 'running'" in m for m in idle_s["unknown_activity"])
+    assert upgrade.inspect_scheduler_service(paths)["mode"] == "unknown"
+    monkeypatch.setattr(sched_daemon, "status", lambda p: {"running": False})
+
+    # 3. rollback_upgrade distinguishes switch from failed health verification
+    arc = tmp_path / "atlas_core-0.5.0a3.tar.gz"
+    arc.write_bytes(_make_source_tarball("0.5.0a3"))
+    cand = release.install_archive(
+        paths, arc, version="0.5.0a3", source_ref="v0.5.0-alpha.3",
+        source_name="BillyMRX1/atlas", build_env=_fake_build_env,
+    )
+    release.activate(paths, cand["id"])
+    paths_cand = AtlasPaths(root=paths.root, home=paths.home, source=paths.runtime / "versions" / cand["id"])
+    rb = upgrade.rollback_upgrade(
+        paths_cand,
+        confirm_rollback=lambda rid: True,
+        health_check=lambda p, rid, ver: {"ok": False, "status": "failed", "checks": []},
+    )
+    assert rb["switched"] is True
+    assert rb["health_verified"] is False
+    assert rb["state"] == "rollback_unhealthy"
+    assert rb["status"] == "rollback_health_failed"
+    assert release.active(paths) == prev_id
+
+    # 4. Automatic rollback in perform_upgrade when restored release is also unhealthy
+    f_ok, d_ok = _mock_release_transport("0.5.0a4", "v0.5.0-alpha.4")
+    monkeypatch.setattr(upgrade, "__version__", "0.5.0a1")
+    auto_rb = upgrade.perform_upgrade(
+        paths,
+        channel="preview",
+        fetcher=f_ok,
+        downloader=d_ok,
+        build_env=_fake_build_env,
+        verifier=_unverified_auth,
+        health_check=lambda p, rid, ver: {"ok": False, "status": "failed", "checks": []},
+        confirm_activation=lambda rid: True,
+    )
+    assert auto_rb["switched"] is True
+    assert auto_rb["health_verified"] is False
+    assert auto_rb["state"] == "rollback_unhealthy"
+    assert auto_rb["status"] == "rollback_health_failed"
+
+    # 5. Standalone recover.py exits 2 with recovered_unhealthy when restored binary is broken
+    bad_arc = tmp_path / "atlas_core-0.5.0a0.tar.gz"
+    bad_arc.write_bytes(_make_source_tarball("0.5.0a0", broken_bin=True))
+    bad_prev = release.install_archive(
+        paths, bad_arc, version="0.5.0a0", source_ref="v0.5.0-alpha.0",
+        source_name="BillyMRX1/atlas", build_env=_fake_build_env,
+    )
+    tx_file = paths.runtime / "upgrade" / "transaction.json"
+    fsutil.write_json(tx_file, {
+        "state": "verifying",
+        "previous_id": bad_prev["id"],
+        "candidate_id": cand["id"],
+        "candidate_version": "0.5.0a3",
+    })
+    wrapper = upgrade_plan.write_recovery_wrapper(paths)
+    rec_proc = subprocess.run([sys.executable, "-I", str(wrapper)], capture_output=True, text=True, timeout=30)
+    assert rec_proc.returncode == 2
+    rec_out = json.loads(rec_proc.stdout)
+    assert rec_out["switched"] is True
+    assert rec_out["health_verified"] is False
+    assert rec_out["state"] == "recovered_unhealthy"
+
+
+def test_verify_production_health_validates_real_location_field(tmp_path: Path, monkeypatch):
+    paths, prev_id, _ = _make_managed_env(tmp_path, monkeypatch, "0.5.0a1")
+    ver_dir = paths.runtime / "versions" / prev_id
+    exe = ver_dir / "bin" / "atlas"
+    os.chmod(ver_dir / "bin", 0o755)
+    os.chmod(exe, 0o755)
+    # Write a version script emitting real CLI 'location' outside expected dir
+    exe.write_text(
+        '#!/bin/sh\n'
+        'if [ "$1" = "--json" ] && [ "$2" = "version" ]; then\n'
+        '  echo \'{"version": "0.5.0a1", "location": "/tmp/wrong-place"}\'\n'
+        '  exit 0\n'
+        'fi\n'
+        'exit 0\n',
+        encoding="utf-8",
+    )
+    hc = upgrade.verify_production_health(paths, prev_id, "0.5.0a1")
+    assert hc["ok"] is False
+    cli_chk = next(c for c in hc["checks"] if c["check"] == "cli_version")
+    assert cli_chk["ok"] is False
+    assert "location" in cli_chk["detail"].lower()

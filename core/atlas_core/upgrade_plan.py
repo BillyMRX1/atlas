@@ -29,6 +29,7 @@ NON_TERMINAL_STATES = PRE_ACTIVATION_STATES + POST_ACTIVATION_STATES
 TERMINAL_STATES = (
     "committed",
     "rolled_back",
+    "rollback_unhealthy",
     "cancelled",
     "deferred",
     "failed_staging",
@@ -37,6 +38,7 @@ TERMINAL_STATES = (
     "blocked_migration",
     "recovered",
     "recovered_externally",
+    "recovered_unhealthy",
 )
 
 # Standalone stdlib-only recovery helper. Never imports atlas_core or the release's .venv.
@@ -250,6 +252,27 @@ def _clean_leftovers() -> list[str]:
     return cleaned
 
 
+def _verify_restored_starts(release_id: str) -> tuple[bool, str]:
+    rec = _read_json(RUNTIME / "versions" / release_id / "RELEASE.json", {}) or {}
+    expected_ver = rec.get("version") if isinstance(rec, dict) else None
+    bin_name = "atlas.cmd" if WINDOWS_MODE else "atlas"
+    exe = CURRENT / "bin" / bin_name
+    if not exe.exists():
+        return False, f"restored executable missing: {exe}"
+    try:
+        res = subprocess.run([str(exe), "--json", "version"], capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
+        if res.returncode != 0:
+            return False, f"restored binary exited {res.returncode}"
+        info = json.loads(res.stdout)
+        if not isinstance(info, dict) or not info.get("version"):
+            return False, "restored binary returned invalid version payload"
+        if expected_ver and info.get("version") != expected_ver:
+            return False, f"restored binary reported {info.get('version')!r}, expected {expected_ver!r}"
+        return True, f"version={info.get('version')}"
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return False, f"restored binary startup check failed: {exc}"
+
+
 def _active_starts() -> bool:
     bin_name = "atlas.cmd" if WINDOWS_MODE else "atlas"
     exe = CURRENT / "bin" / bin_name
@@ -304,15 +327,22 @@ def recover_if_needed() -> dict:
                 if cand_id and cand_id != prev_id:
                     _record_failed(cand_id, f"external recovery: interrupted in state '{st}'", version=cand_ver)
                 _clear_maintenance_hold()
-                tx["state"] = "recovered_externally"
+                health_ok, health_detail = _verify_restored_starts(prev_id)
+                final_state = "recovered_externally" if health_ok else "recovered_unhealthy"
+                tx["state"] = final_state
                 tx["recovered_from"] = st
                 tx["restored"] = prev_id
+                tx["health_verified"] = health_ok
+                tx["health_detail"] = health_detail
                 tx["recovered_at"] = int(time.time())
                 tx["recovered_by"] = "recover.py"
                 _write_json(TX_FILE, tx)
                 return {
                     "recovered": True,
-                    "state": "recovered_externally",
+                    "switched": True,
+                    "health_verified": health_ok,
+                    "health_detail": health_detail,
+                    "state": final_state,
                     "restored": prev_id,
                     "failed": cand_id,
                     "previous_active": cur_before,
@@ -341,7 +371,7 @@ def recover_if_needed() -> dict:
 
 def main() -> int:
     result = recover_if_needed()
-    if result.get("state") == "rollback_failed":
+    if result.get("state") in ("rollback_failed", "recovered_unhealthy") or result.get("health_verified") is False:
         print(json.dumps(result))
         return 2
     if "--tick" in sys.argv:

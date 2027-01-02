@@ -411,9 +411,11 @@ def check_idle(paths: AtlasPaths, *, ignore_maintenance: bool = False) -> dict[s
                     active_jobs += 1
                 elif st == "queued":
                     queued_jobs += 1
-                elif not st:
+                elif st in job_states.ENDED:
+                    pass
+                else:
                     unreadable_jobs += 1
-                    unknown_activity.append(f"job record {jf.name} missing status")
+                    unknown_activity.append(f"job record {jf.name} has unknown or missing status {rec.get('status')!r}")
         if active_jobs:
             reasons.append(f"{active_jobs} active Atlas job(s) (starting/running)")
         if queued_jobs:
@@ -428,9 +430,15 @@ def check_idle(paths: AtlasPaths, *, ignore_maintenance: bool = False) -> dict[s
             if not isinstance(dstat, dict):
                 unknown_activity.append("scheduler status returned unexpected shape")
             else:
-                scheduler_running = bool(dstat.get("running"))
-                scheduler_source = dstat.get("source") if isinstance(dstat.get("source"), str) else None
-                scheduler_pid = dstat.get("pid") if isinstance(dstat.get("pid"), int) else None
+                daemon_obj = dstat.get("daemon")
+                raw_running = dstat.get("running") if "running" in dstat else (daemon_obj.get("running") if isinstance(daemon_obj, dict) else None)
+                if not isinstance(raw_running, bool):
+                    unknown_activity.append("scheduler status missing boolean 'running' field")
+                else:
+                    scheduler_running = raw_running
+                    src_obj = daemon_obj if isinstance(daemon_obj, dict) else dstat
+                    scheduler_source = src_obj.get("source") if isinstance(src_obj.get("source"), str) else None
+                    scheduler_pid = src_obj.get("pid") if isinstance(src_obj.get("pid"), int) and not isinstance(src_obj.get("pid"), bool) else None
             db = paths.scheduler / "scheduler.db"
             if db.is_file():
                 from .sched import host as _sched_host
@@ -497,9 +505,19 @@ def inspect_scheduler_service(paths: AtlasPaths, idle_info: dict[str, Any] | Non
         try:
             from .sched import daemon as _sched_daemon
             dstat = _sched_daemon.status(paths)
-            running = bool(dstat.get("running"))
-            pid = dstat.get("pid") if isinstance(dstat.get("pid"), int) else None
-            source = dstat.get("source") if isinstance(dstat.get("source"), str) else None
+            daemon_obj = dstat.get("daemon") if isinstance(dstat, dict) else None
+            raw_running = dstat.get("running") if isinstance(dstat, dict) and "running" in dstat else (daemon_obj.get("running") if isinstance(daemon_obj, dict) else None)
+            if not isinstance(raw_running, bool):
+                return {
+                    "running": None,
+                    "mode": "unknown",
+                    "manageable": False,
+                    "detail": "scheduler status missing boolean 'running' field",
+                }
+            running = raw_running
+            src_obj = daemon_obj if isinstance(daemon_obj, dict) else dstat
+            pid = src_obj.get("pid") if isinstance(src_obj.get("pid"), int) and not isinstance(src_obj.get("pid"), bool) else None
+            source = src_obj.get("source") if isinstance(src_obj.get("source"), str) else None
         except Exception as exc:
             return {
                 "running": None,
@@ -731,16 +749,16 @@ def verify_production_health(
             elif info.get("version") != expected_version:
                 add("cli_version", "failed", f"got version {info.get('version')!r}, expected {expected_version!r}")
             else:
-                src = info.get("source")
+                src = info.get("location") or info.get("source")
                 if isinstance(src, str) and src.strip():
                     try:
                         src_real = Path(src).resolve()
                         if src_real != expected_dir and not is_within(src_real, expected_dir):
-                            add("cli_version", "failed", f"CLI reported source {src_real}, outside {expected_dir}")
+                            add("cli_version", "failed", f"CLI reported location {src_real}, outside {expected_dir}")
                         else:
-                            add("cli_version", "healthy", f"version={info['version']}, source={src_real}")
+                            add("cli_version", "healthy", f"version={info['version']}, location={src_real}")
                     except OSError as exc:
-                        add("cli_version", "inconclusive", f"could not resolve CLI source {src!r}: {exc}")
+                        add("cli_version", "inconclusive", f"could not resolve CLI location {src!r}: {exc}")
                 else:
                     add("cli_version", "healthy", f"version={info['version']}")
     except ValueError as exc:
@@ -1370,20 +1388,62 @@ def perform_upgrade(
                     f"`{paths.command('runtime activate ' + str(previous_id))}`.",
                     "rollback_failed",
                 ) from rb_exc
-            tx_state["state"] = "rolled_back"
-            tx_state["error"] = reason
+            # Verify restored release health after automatic rollback
+            if health_check is not None:
+                rb_hc = health_check(paths, previous_id, inst["version"])
+                if not isinstance(rb_hc, dict):
+                    rb_hc = {"ok": False, "status": "inconclusive", "checks": []}
+                rb_ok = bool(rb_hc.get("ok") is True and rb_hc.get("status", "healthy") == "healthy")
+                if "status" not in rb_hc:
+                    rb_hc = {**rb_hc, "status": "healthy" if rb_ok else "failed"}
+            else:
+                rb_hc = verify_production_health(
+                    paths,
+                    previous_id,
+                    inst["version"],
+                    service_expected_running=bool(idle["scheduler_running"] and svc_info["mode"] == "launchd_current"),
+                    service_managed=svc_info["manageable"],
+                )
+                rb_ok = bool(rb_hc.get("ok") is True and rb_hc.get("status") == "healthy")
+
             tx_state["rolled_back_to"] = previous_id
             tx_state["ended_at"] = events.now_iso()
+            if rb_ok:
+                tx_state["state"] = "rolled_back"
+                tx_state["error"] = reason
+                fsutil.write_json(_tx_file(paths), tx_state)
+                _record_outcome(paths, {"state": "rolled_back", "version": target_ver, "release_id": candidate_id, "reason": reason})
+                return {
+                    "state": "rolled_back",
+                    "status": "rolled_back",
+                    "switched": True,
+                    "health_verified": True,
+                    "reason": reason,
+                    "failed_release_id": candidate_id,
+                    "restored_release_id": previous_id,
+                    "health_check": hc,
+                    "restored_health_check": rb_hc,
+                    "recovery_note": f"{candidate_id} has been recorded as failed and will not be retried automatically.",
+                }
+            rb_reason = f"{reason}; restored release {previous_id} health check {rb_hc.get('status', 'failed')}"
+            tx_state["state"] = "rollback_unhealthy"
+            tx_state["error"] = rb_reason
             fsutil.write_json(_tx_file(paths), tx_state)
-            _record_outcome(paths, {"state": "rolled_back", "version": target_ver, "release_id": candidate_id, "reason": reason})
+            _record_outcome(paths, {"state": "rollback_unhealthy", "version": inst["version"], "release_id": previous_id, "reason": rb_reason})
             return {
-                "state": "rolled_back",
-                "status": "rolled_back",
-                "reason": reason,
+                "state": "rollback_unhealthy",
+                "status": "rollback_health_failed",
+                "switched": True,
+                "health_verified": False,
+                "reason": rb_reason,
                 "failed_release_id": candidate_id,
                 "restored_release_id": previous_id,
                 "health_check": hc,
-                "recovery_note": f"{candidate_id} has been recorded as failed and will not be retried automatically.",
+                "restored_health_check": rb_hc,
+                "recovery_note": (
+                    f"Runtime switched back to {previous_id}, but restored health verification failed ({rb_hc.get('status')}). "
+                    f"Inspect `{paths.command('runtime verify ' + str(previous_id))}` and `{paths.command('doctor --system')}`."
+                ),
             }
 
         # Step 13 & 14: Commit & record outcome
@@ -1479,14 +1539,39 @@ def rollback_upgrade(
         target_ver = str(rec.get("version") or "")
         hc_fn = health_check or _default_health_check
         hc = hc_fn(paths, target_id, target_ver) if target_ver else {"ok": False, "status": "inconclusive", "checks": []}
-        _record_outcome(paths, {"state": "rolled_back", "release_id": target_id, "version": target_ver, "reason": "manual rollback"})
+        if not isinstance(hc, dict):
+            hc = {"ok": False, "status": "inconclusive", "checks": []}
+        hc_ok = bool(hc.get("ok") is True and hc.get("status", "healthy") == "healthy")
+        if "status" not in hc:
+            hc = {**hc, "status": "healthy" if hc_ok else "failed"}
+        if hc_ok:
+            _record_outcome(paths, {"state": "rolled_back", "release_id": target_id, "version": target_ver, "reason": "manual rollback verified"})
+            return {
+                "state": "rolled_back",
+                "status": "rolled_back",
+                "switched": True,
+                "health_verified": True,
+                "previous_id": res["previous"],
+                "restored_id": target_id,
+                "restored_version": target_ver,
+                "health_check": hc,
+            }
+        reason = f"runtime switched to {target_id}, but post-rollback health verification returned '{hc.get('status')}'"
+        _record_outcome(paths, {"state": "rollback_unhealthy", "release_id": target_id, "version": target_ver, "reason": reason})
         return {
-            "state": "rolled_back",
-            "status": "rolled_back",
+            "state": "rollback_unhealthy",
+            "status": "rollback_health_failed",
+            "switched": True,
+            "health_verified": False,
+            "reason": reason,
             "previous_id": res["previous"],
             "restored_id": target_id,
             "restored_version": target_ver,
             "health_check": hc,
+            "recovery_note": (
+                f"Active symlink switched to {target_id}, but health verification failed ({hc.get('status')}). "
+                f"Inspect `{paths.command('runtime verify ' + str(target_id))}` and `{paths.command('doctor --system')}`."
+            ),
         }
     finally:
         if services_stopped and "start_services" in hooks:
@@ -1561,13 +1646,37 @@ def recover_upgrade(paths: AtlasPaths, *, service_hooks: dict[str, Callable[[], 
                 _record_failed_release(paths, cand_id, f"interrupted upgrade recovered from state '{prev_state}'", version=tx.get("candidate_version"))
 
         coordination.release_maintenance_gate(by="upgrade")
-        tx["state"] = "recovered"
+        rb_hc: dict[str, Any] | None = None
+        health_verified: bool | None = None
+        if restored:
+            rec = fsutil.read_json(paths.runtime / "versions" / restored / "RELEASE.json", {}) or {}
+            prev_ver = str(rec.get("version") or "")
+            rb_hc = verify_production_health(paths, restored, prev_ver) if prev_ver else {"ok": False, "status": "inconclusive", "checks": []}
+            health_verified = bool(rb_hc.get("ok") is True and rb_hc.get("status") == "healthy")
+        final_state = "recovered" if (restored is None or health_verified) else "recovered_unhealthy"
+        tx["state"] = final_state
         tx["recovered_from"] = prev_state
         tx["restored_id"] = restored
         tx["recovered_at"] = events.now_iso()
         fsutil.write_json(_tx_file(paths), tx)
-        _record_outcome(paths, {"state": "rolled_back" if restored else "blocked", "release_id": restored, "reason": "interrupted upgrade recovered"})
-        return {"recovered": True, "state": "recovered", "restored_id": restored, "failed_id": cand_id, "cleaned": cleaned}
+        _record_outcome(
+            paths,
+            {
+                "state": "rolled_back" if (restored and health_verified) else ("rollback_unhealthy" if restored else "blocked"),
+                "release_id": restored,
+                "reason": "interrupted upgrade recovered" if final_state == "recovered" else f"recovered to {restored}, but health verification failed",
+            },
+        )
+        return {
+            "recovered": True,
+            "switched": bool(restored),
+            "health_verified": health_verified,
+            "state": final_state,
+            "restored_id": restored,
+            "failed_id": cand_id,
+            "restored_health_check": rb_hc,
+            "cleaned": cleaned,
+        }
     finally:
         lock_cm.__exit__(None, None, None)
 

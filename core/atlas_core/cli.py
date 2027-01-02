@@ -905,7 +905,11 @@ def cmd_upgrade(a):
         return
     if a.recover:
         r = api.upgrade_recover()
-        return out(r, f"recovery: {r['state']}" + (f" (restored {r['restored_id']})" if r.get("restored_id") else ""))
+        if JSON:
+            out(r)
+        else:
+            say(f"recovery: {r['state']}" + (f" (restored {r['restored_id']})" if r.get("restored_id") else ""))
+        return 2 if r.get("state") == "recovered_unhealthy" or r.get("health_verified") is False else 0
     if a.rollback:
         inst = api.upgrade_active_id()
         rid = inst.get("active_release_id") or ""
@@ -914,7 +918,15 @@ def cmd_upgrade(a):
         if not _confirm_owner_release("Roll back from release", rid):
             raise AtlasError("not confirmed; nothing changed", "cancelled")
         r = api.upgrade_rollback(owner_channel="cli-tty", reviewed_id=rid)
-        return out(r, f"rolled back to {r['restored_id']} ({r['restored_version']})")
+        if JSON:
+            out(r)
+        elif r.get("health_verified") is False or r.get("state") != "rolled_back":
+            say(f"rollback switched to {r['restored_id']} ({r['restored_version']}), but health verification FAILED: {r.get('reason') or r.get('state')}")
+            if r.get("recovery_note"):
+                say(f"  {r['recovery_note']}")
+        else:
+            say(f"rolled back to {r['restored_id']} ({r['restored_version']})")
+        return 0 if r.get("state") == "rolled_back" and r.get("health_verified") is not False else 2
     dry = api.upgrade_dry_run(channel=a.channel, version=a.target_version, allow_major=a.allow_major, retry_failed=a.retry_failed)
     if not dry.get("ready"):
         if JSON:
@@ -932,8 +944,12 @@ def cmd_upgrade(a):
         retry_failed=a.retry_failed, owner_channel="cli-tty", reviewed_version=target_ver,
     )
     if JSON:
-        return out(r)
-    say(f"{r['state']}: {r.get('reason') or r.get('release_id') or target_ver}")
+        out(r)
+    else:
+        say(f"{r['state']}: {r.get('reason') or r.get('release_id') or target_ver}")
+        if r.get("recovery_note"):
+            say(f"  {r['recovery_note']}")
+    return 0 if r.get("state") in ("production_verified", "up_to_date") else 2
 
 
 def cmd_discover(a):

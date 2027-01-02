@@ -125,3 +125,35 @@ def test_real_api_paths_without_injected_service_hooks(tmp_path: Path, monkeypat
     with pytest.raises(AtlasError) as exc_rb:
         api.upgrade_rollback(owner_channel="mcp")
     assert exc_rb.value.code == "approval_required"
+
+
+def test_cli_rollback_and_recover_exit_nonzero_when_health_unverified(tmp_path: Path, monkeypatch):
+    from atlas_core import api
+
+    monkeypatch.setattr(cli, "is_tty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda prompt: "01a945")
+    monkeypatch.setattr(api, "upgrade_active_id", lambda: {"self_upgrade_supported": True, "active_release_id": "0.5.0a3-01a945"})
+    monkeypatch.setattr(
+        api,
+        "upgrade_rollback",
+        lambda **kw: {
+            "state": "rollback_unhealthy",
+            "status": "rollback_health_failed",
+            "switched": True,
+            "health_verified": False,
+            "restored_id": "0.5.0a1-8236743e3a50",
+            "restored_version": "0.5.0a1",
+            "reason": "health failed",
+            "recovery_note": "check doctor --system",
+        },
+    )
+    rc_rb = cli.main(["upgrade", "--rollback"])
+    assert rc_rb == 2
+
+    monkeypatch.setattr(
+        api,
+        "upgrade_recover",
+        lambda: {"recovered": True, "switched": True, "health_verified": False, "state": "recovered_unhealthy", "restored_id": "0.5.0a1-8236743e3a50"},
+    )
+    rc_rec = cli.main(["upgrade", "--recover"])
+    assert rc_rec == 2
