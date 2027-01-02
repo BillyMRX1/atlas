@@ -84,3 +84,44 @@ def test_cli_auto_enable_requires_owner_approval_non_tty(tmp_path: Path):
     assert rs.returncode == 0
     plan = json.loads(rs.stdout)
     assert plan["requires_owner_approval"] is True
+
+
+def test_real_api_paths_without_injected_service_hooks(tmp_path: Path, monkeypatch):
+    """Exercise api.upgrade_* entry points directly without injected service hooks."""
+    from atlas_core import api
+    from atlas_core.errors import AtlasError
+
+    (tmp_path / "u").mkdir(exist_ok=True)
+    monkeypatch.setenv("HOME", str(tmp_path / "u"))
+    monkeypatch.setenv("ATLAS_HOME", str(tmp_path / "h"))
+    monkeypatch.setenv("ATLAS_TARGET_HOME", str(tmp_path / "u"))
+    monkeypatch.setenv("ATLAS_RUNTIME_DIR", str(tmp_path / "rt"))
+    monkeypatch.setenv("ATLAS_COORDINATION_DIR", str(tmp_path / "c"))
+
+    st = api.upgrade_auto_status()
+    for key in (
+        "preference_enabled",
+        "owner_authorized",
+        "recovery_helper",
+        "timer_registered",
+        "timer_healthy",
+        "publisher_verification_available",
+        "unattended_eligible",
+        "last_check",
+        "last_upgrade",
+    ):
+        assert key in st, f"missing 9-dimension key: {key}"
+    assert st["preference_enabled"] is False
+    assert st["unattended_eligible"] is False
+
+    rec = api.upgrade_recover()
+    assert rec["recovered"] is False
+    assert rec["state"] == "clean"
+
+    with pytest.raises(AtlasError) as exc_run:
+        api.upgrade_run(owner_channel="mcp")
+    assert exc_run.value.code == "approval_required"
+
+    with pytest.raises(AtlasError) as exc_rb:
+        api.upgrade_rollback(owner_channel="mcp")
+    assert exc_rb.value.code == "approval_required"

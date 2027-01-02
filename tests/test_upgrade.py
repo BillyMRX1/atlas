@@ -687,3 +687,77 @@ def test_scheduler_idle_detection_service_restart_and_runtime_version_consistenc
     assert calls == ["stop", "start"]
     assert hc_seen == [(res["release_id"], "0.5.0a3", res["release_id"])]
     assert release.active(paths) != prev_id
+
+
+def test_real_subprocess_sigkill_during_verifying_recovers_via_standalone_wrapper(tmp_path: Path, monkeypatch):
+    """Spawn a real child process that holds upgrade.lock, activates candidate, writes verifying, and sleeps.
+    SIGKILL it, verify OS released upgrade.lock, and run standalone `python -I recover.py` without atlas_core."""
+    paths, prev_id, _ = _make_managed_env(tmp_path, monkeypatch, "0.5.0a1")
+    arc = tmp_path / "atlas_core-0.5.0a3.tar.gz"
+    arc.write_bytes(_make_source_tarball("0.5.0a3"))
+    cand = release.install_archive(
+        paths, arc, version="0.5.0a3", source_ref="v0.5.0-alpha.3",
+        source_name="BillyMRX1/atlas", build_env=_fake_build_env,
+    )
+    wrapper = upgrade_plan.write_recovery_wrapper(paths)
+    ready_file = tmp_path / "child-ready"
+    tx_file = paths.runtime / "upgrade" / "transaction.json"
+    lock_file = paths.runtime / "upgrade" / "upgrade.lock"
+    repo_core = str(Path(__file__).resolve().parents[1] / "core")
+
+    child_code = f"""
+import json, os, sys, time
+from pathlib import Path
+sys.path.insert(0, {repo_core!r})
+from atlas_core import fsutil, release, coordination
+from atlas_core.paths import AtlasPaths
+paths = AtlasPaths(root=Path({str(paths.root)!r}), home=Path({str(paths.home)!r}), source=Path({str(paths.source)!r}))
+Path({str(lock_file)!r}).parent.mkdir(parents=True, exist_ok=True)
+with fsutil.file_lock(Path({str(lock_file)!r}), blocking=False):
+    coordination.acquire_maintenance_gate(reason="crash test", by="upgrade")
+    release.activate(paths, {cand["id"]!r})
+    fsutil.write_json(Path({str(tx_file)!r}), {{
+        "state": "verifying",
+        "previous_id": {prev_id!r},
+        "candidate_id": {cand["id"]!r},
+        "candidate_version": "0.5.0a3",
+    }})
+    Path({str(ready_file)!r}).write_text("ready", encoding="utf-8")
+    time.sleep(60)
+"""
+    env = {
+        **os.environ,
+        "ATLAS_RUNTIME_DIR": str(paths.runtime),
+        "ATLAS_HOME": str(paths.root),
+        "ATLAS_TARGET_HOME": str(paths.home),
+        "ATLAS_COORDINATION_DIR": os.environ["ATLAS_COORDINATION_DIR"],
+    }
+    proc = subprocess.Popen([sys.executable, "-c", child_code], env=env, stdin=subprocess.DEVNULL)
+    import time
+    deadline = time.monotonic() + 15
+    while not ready_file.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert ready_file.exists(), "child never entered verifying state"
+    assert release.active(paths) == cand["id"]
+
+    # While child is alive and holding upgrade.lock, recover.py must stand down
+    mid = subprocess.run([sys.executable, "-I", str(wrapper)], env=env, capture_output=True, text=True, timeout=15)
+    assert mid.returncode == 0
+    assert json.loads(mid.stdout)["state"] == "upgrade_in_progress"
+    assert release.active(paths) == cand["id"]
+
+    # Simulate abrupt crash (SIGKILL / TerminateProcess)
+    proc.kill()
+    proc.wait(timeout=10)
+
+    # Standalone recovery runs with isolated Python (-I) and NO atlas_core on PYTHONPATH
+    clean_env = {k: v for k, v in env.items() if k != "PYTHONPATH"}
+    rec = subprocess.run([sys.executable, "-I", str(wrapper)], env=clean_env, capture_output=True, text=True, timeout=30)
+    assert rec.returncode == 0, rec.stdout + rec.stderr
+    out = json.loads(rec.stdout)
+    assert out["recovered"] is True
+    assert out["state"] == "recovered_externally"
+    assert out["restored"] == prev_id
+    assert release.active(paths) == prev_id
+    assert fsutil.read_json(tx_file)["state"] == "recovered_externally"
+    assert coordination.maintenance_gate_active() is None
