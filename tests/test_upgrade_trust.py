@@ -169,3 +169,26 @@ def test_verified_attestation_allows_unattended_and_failed_attestation_blocks_al
     with pytest.raises(ut.TrustError) as exc:
         ut.enforce_trust_policy(bad_report, unattended=False)
     assert exc.value.code == "authenticity_failed"
+
+
+def test_download_redirect_handler_blocks_untrusted_hop_and_signer_binds_repo(tmp_path: Path):
+    handler = ut._TrustedDownloadRedirectHandler()
+    with pytest.raises(ut.TrustError) as exc:
+        handler.redirect_request(None, None, 302, "Found", {}, "https://evil.example/payload.tar.gz")
+    assert exc.value.code == "untrusted_origin"
+
+    arc = tmp_path / "pkg.tar.gz"
+    arc.write_bytes(b"ok")
+    seen_argv = []
+
+    def capture_runner(argv, **kw):
+        seen_argv.extend(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout="ok", stderr="")
+
+    res = ut.verify_publisher_authenticity(arc, runner=capture_runner)
+    assert res["verified"] is True
+    assert "BillyMRX1/atlas/.github/workflows/release.yml" in seen_argv
+
+    bad_repo = ut.verify_publisher_authenticity(arc, repo="attacker/atlas", runner=capture_runner)
+    assert bad_repo["verified"] is False
+    assert bad_repo["state"] == "failed"

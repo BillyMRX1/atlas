@@ -86,6 +86,15 @@ def verify_checksum(file_path: Path, expected_sha256: str) -> dict[str, Any]:
     return {"ok": True, "algorithm": "sha256", "expected": expected, "actual": actual}
 
 
+class _TrustedDownloadRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Validate every HTTP redirect hop stays on an approved HTTPS download host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not is_trusted_download_url(newurl):
+            raise TrustError(f"download redirected to untrusted origin: {newurl}", code="untrusted_origin")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def safe_download(
     url: str,
     dest_dir: Path,
@@ -112,9 +121,10 @@ def safe_download(
                 raise TrustError(f"download exceeds size limit ({max_bytes} bytes)", code="download_too_large")
         else:
             req = urllib.request.Request(url, headers={"User-Agent": "atlas-updater"}, method="GET")
+            opener = urllib.request.build_opener(_TrustedDownloadRedirectHandler())
             total = 0
             try:
-                with urllib.request.urlopen(req, timeout=timeout) as resp, open(tmp, "wb") as out_f:
+                with opener.open(req, timeout=timeout) as resp, open(tmp, "wb") as out_f:
                     if not is_trusted_download_url(resp.geturl()):
                         raise TrustError(f"download redirected to untrusted origin: {resp.geturl()}", code="untrusted_origin")
                     while True:
@@ -125,6 +135,8 @@ def safe_download(
                         if total > max_bytes:
                             raise TrustError(f"download exceeds size limit ({max_bytes} bytes)", code="download_too_large")
                         out_f.write(chunk)
+            except TrustError:
+                raise
             except (urllib.error.URLError, TimeoutError, OSError) as exc:
                 raise TrustError(f"download failed for {filename}: {exc}", code="download_failed") from exc
         if expected_sha256 is not None:
@@ -245,7 +257,14 @@ def verify_publisher_authenticity(
             "detail": "Attestation bundle present but `gh` CLI is not installed to verify Sigstore provenance.",
         }
     run_fn = runner or subprocess.run
-    argv = [gh or "gh", "attestation", "verify", str(artifact_path), "--repo", repo, "--signer-workflow", signer_workflow]
+    if repo != TRUSTED_REPO:
+        return {
+            "state": "failed",
+            "verified": False,
+            "mechanism": "github_artifact_attestations_sigstore",
+            "detail": f"Refused attestation check for untrusted repository {repo!r}; expected {TRUSTED_REPO!r}.",
+        }
+    argv = [gh or "gh", "attestation", "verify", str(artifact_path), "--repo", repo, "--signer-workflow", f"{repo}/{signer_workflow}"]
     try:
         res = run_fn(argv, capture_output=True, text=True, timeout=30, encoding="utf-8")
     except (OSError, subprocess.SubprocessError) as exc:
@@ -344,7 +363,7 @@ def enforce_trust_policy(report: dict[str, Any], *, unattended: bool) -> None:
     pub = report["publisher_authenticity"]
     if pub.get("state") == "failed":
         raise TrustError(pub.get("detail") or "publisher authenticity verification failed", code="authenticity_failed", report=report)
-    if unattended and not pub.get("verified"):
+    if unattended and (pub.get("state") != "verified" or not pub.get("verified")):
         raise TrustError(
             "Unattended activation is disabled until releases carry verified cryptographic publisher "
             f"authenticity (current state: {pub.get('state')}). Use manual `atlas upgrade` instead.",

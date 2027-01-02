@@ -865,6 +865,8 @@ def start(paths: AtlasPaths, agent: str | None = None, task: str = "", cwd: str 
     if len(task.encode()) > MAX_TASK_BYTES:
         _fail(f"task larger than {MAX_TASK_BYTES} bytes", "invalid")
     prune_results(paths)
+    if gate := coordination.maintenance_gate_active():
+        _fail(f"Atlas runtime maintenance is in progress ({gate.get('reason') or 'upgrade'}); retry after it finishes", "upgrade_in_progress")
     # 1. resolve
     profile = ADHOC_PROFILE
     if agent:
@@ -992,7 +994,10 @@ def start(paths: AtlasPaths, agent: str | None = None, task: str = "", cwd: str 
         prepared = worker.prepare(bin_, cwdp, ask_env)
     except AtlasError as e:
         _refuse(paths, e.code, str(e), **ctx)
-    # 9. concurrency slot
+    # 9. maintenance gate & concurrency slot
+    if gate := coordination.maintenance_gate_active():
+        _refuse(paths, "upgrade_in_progress",
+                f"Atlas runtime maintenance is in progress ({gate.get('reason') or 'upgrade'}); retry after it finishes", **ctx)
     cap = min(int(ex.get("max_concurrency", 1)), int(pol["max_concurrency"]),
               prov.get("max_concurrent_runs") or (1 if prov.get("locality") == "local" else 10**6))   # a local server: one worker at a time unless configured
     rule = queue_rule(paths, res["caller"])
@@ -1014,6 +1019,9 @@ def start(paths: AtlasPaths, agent: str | None = None, task: str = "", cwd: str 
     queued = round(time.monotonic() - asked, 1)
     own_lock = None
     try:
+        if gate := coordination.maintenance_gate_active():
+            _refuse(paths, "upgrade_in_progress",
+                    f"Atlas runtime maintenance is in progress ({gate.get('reason') or 'upgrade'}); retry after it finishes", **ctx)
         if harness.local_only and prov.get("endpoint") and not switch:
             h = resolver.probe_provider(prov)
             if not h["healthy"]:

@@ -166,6 +166,23 @@ def is_trusted_api_url(url: str, repo: str = TRUSTED_REPO) -> bool:
     )
 
 
+def is_trusted_git_api_url(url: str, repo: str = TRUSTED_REPO) -> bool:
+    """Return True only if *url* is HTTPS on api.github.com pointing at *repo*'s git refs/tags endpoint."""
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except ValueError:
+        return False
+    expected_prefix = f"/repos/{repo}/git/"
+    return (
+        parsed.scheme == "https"
+        and (parsed.hostname or "").lower() in ALLOWED_API_HOSTS
+        and parsed.port in (None, 443)
+        and not parsed.username
+        and not parsed.password
+        and (parsed.path.startswith(f"{expected_prefix}ref/tags/") or parsed.path.startswith(f"{expected_prefix}tags/"))
+    )
+
+
 def is_trusted_download_url(url: str) -> bool:
     """Return True only if *url* is HTTPS on an official GitHub download host."""
     try:
@@ -181,13 +198,37 @@ def is_trusted_download_url(url: str) -> bool:
     )
 
 
+class _TrustedApiRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Validate every HTTP redirect hop stays on the trusted GitHub API endpoint."""
+
+    def __init__(self, validator: Callable[[str], bool]):
+        self._validator = validator
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not self._validator(newurl):
+            raise DiscoveryError(f"refused API redirect to untrusted location: {newurl}", code="untrusted_origin")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _api_validator(url: str, repo: str = TRUSTED_REPO) -> bool:
+    return is_trusted_api_url(url, repo) or is_trusted_git_api_url(url, repo)
+
+
 def default_fetcher(url: str, headers: dict[str, str], timeout: int) -> tuple[int, dict[str, str], bytes]:
     """Perform one unauthenticated HTTPS GET request (never reads env tokens or credentials)."""
+    if not _api_validator(url):
+        raise DiscoveryError(f"refused request to untrusted API URL: {url}", code="untrusted_origin")
     req = urllib.request.Request(url, headers=headers, method="GET")
+    opener = urllib.request.build_opener(_TrustedApiRedirectHandler(_api_validator))
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with opener.open(req, timeout=timeout) as resp:
+            final_url = resp.geturl()
+            if not _api_validator(final_url):
+                raise DiscoveryError(f"API response redirected to untrusted URL: {final_url}", code="untrusted_origin")
             resp_headers = {k.lower(): v for k, v in resp.headers.items()}
             return resp.status, resp_headers, resp.read()
+    except DiscoveryError:
+        raise
     except urllib.error.HTTPError as exc:
         resp_headers = {k.lower(): v for k, v in (exc.headers.items() if exc.headers else [])}
         body = b""
@@ -198,6 +239,73 @@ def default_fetcher(url: str, headers: dict[str, str], timeout: int) -> tuple[in
         return exc.code, resp_headers, body
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise DiscoveryError(f"network error contacting release server: {exc}", code="network_unavailable") from exc
+
+
+_SHA40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+
+
+def resolve_tag_commit(
+    tag_name: str,
+    *,
+    repo: str = TRUSTED_REPO,
+    fetcher: Callable[[str, dict[str, str], int], tuple[int, dict[str, str], bytes]] | None = None,
+    timeout: int = DEFAULT_TIMEOUT,
+) -> str:
+    """Resolve a published Git tag name to its exact 40-char commit SHA via GitHub Git Refs API.
+
+    Dereferences annotated tags to their underlying commit object instead of trusting
+    ``target_commitish``.
+    """
+    repo = _validate_repo(repo)
+    if repo != TRUSTED_REPO:
+        raise DiscoveryError(f"untrusted release repository {repo!r}; expected {TRUSTED_REPO!r}", code="untrusted_origin")
+    if not isinstance(tag_name, str) or not tag_name.strip():
+        raise DiscoveryError("tag_name must be a non-empty string", code="invalid_tag")
+    fetch = fetcher or default_fetcher
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": API_VERSION,
+        "User-Agent": f"atlas/{__version__}",
+    }
+    quoted = urllib.parse.quote(tag_name, safe="")
+    ref_url = f"https://api.github.com/repos/{repo}/git/ref/tags/{quoted}"
+    if not is_trusted_git_api_url(ref_url, repo):
+        raise DiscoveryError(f"untrusted tag ref URL: {ref_url}", code="untrusted_origin")
+    status, _hdrs, body = fetch(ref_url, dict(headers), timeout)
+    if status >= 400:
+        raise DiscoveryError(f"could not resolve tag {tag_name!r} to commit (HTTP {status})", code="tag_resolution_failed")
+    try:
+        ref_data = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise DiscoveryError(f"malformed JSON resolving tag {tag_name!r}: {exc}", code="malformed_metadata") from exc
+    obj = ref_data.get("object") if isinstance(ref_data, dict) else None
+    if not isinstance(obj, dict):
+        raise DiscoveryError(f"malformed tag reference object for {tag_name!r}", code="malformed_metadata")
+    obj_type = obj.get("type")
+    obj_sha = obj.get("sha")
+    if not isinstance(obj_sha, str) or not _SHA40_RE.fullmatch(obj_sha):
+        raise DiscoveryError(f"invalid SHA returned for tag {tag_name!r}", code="invalid_identity")
+    if obj_type == "commit":
+        return obj_sha.lower()
+    if obj_type == "tag":
+        tag_url = f"https://api.github.com/repos/{repo}/git/tags/{obj_sha.lower()}"
+        if not is_trusted_git_api_url(tag_url, repo):
+            raise DiscoveryError(f"untrusted tag object URL: {tag_url}", code="untrusted_origin")
+        t_status, _thdrs, t_body = fetch(tag_url, dict(headers), timeout)
+        if t_status >= 400:
+            raise DiscoveryError(f"could not dereference annotated tag {tag_name!r} (HTTP {t_status})", code="tag_resolution_failed")
+        try:
+            tag_data = json.loads(t_body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise DiscoveryError(f"malformed JSON dereferencing tag {tag_name!r}: {exc}", code="malformed_metadata") from exc
+        target = tag_data.get("object") if isinstance(tag_data, dict) else None
+        if not isinstance(target, dict) or target.get("type") != "commit":
+            raise DiscoveryError(f"annotated tag {tag_name!r} does not point to a commit", code="invalid_identity")
+        commit_sha = target.get("sha")
+        if not isinstance(commit_sha, str) or not _SHA40_RE.fullmatch(commit_sha):
+            raise DiscoveryError(f"invalid commit SHA for annotated tag {tag_name!r}", code="invalid_identity")
+        return commit_sha.lower()
+    raise DiscoveryError(f"unexpected Git object type {obj_type!r} for tag {tag_name!r}", code="invalid_identity")
 
 
 def _parse_next_link(link_header: str | None) -> str | None:

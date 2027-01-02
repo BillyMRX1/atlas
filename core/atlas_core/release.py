@@ -196,6 +196,7 @@ def _extract_archive(archive_path: Path, dest: Path) -> None:
 
 def _finalize_install(paths: AtlasPaths, tmp: Path, *, release_id: str, version: str,
                       commit: str | None, source_repo: str, source_ref: str | None = None,
+                      archive_sha256: str | None = None,
                       build_env: Callable[[Path], None] | None = None) -> dict:
     """Build environment, check version/existing, compute digest + coverage, freeze read-only, rename into versions/."""
     versions = _versions(paths)
@@ -204,6 +205,7 @@ def _finalize_install(paths: AtlasPaths, tmp: Path, *, release_id: str, version:
     if version and found_version != version:
         raise ReleaseError(f"archive version {found_version!r} does not match expected {version!r}", code="invalid")
     _check_id(release_id)
+    candidate_files = _digest(tmp, frozenset({".venv"}))
     final = versions / release_id
     if os.path.lexists(final):
         try:
@@ -213,6 +215,29 @@ def _finalize_install(paths: AtlasPaths, tmp: Path, *, release_id: str, version:
         if not ok:
             raise ReleaseError(f"release {release_id} is already installed but damaged", code="damaged")
         record = _load_record(paths, release_id)
+        if archive_sha256 is not None:
+            existing_sha = record.get("archive_sha256")
+            if isinstance(existing_sha, str) and existing_sha and existing_sha != archive_sha256:
+                raise ReleaseError(
+                    f"release {release_id} is already installed with a different archive SHA-256 "
+                    f"(existing {existing_sha[:12]}, candidate {archive_sha256[:12]})",
+                    code="identity_mismatch",
+                )
+            if not existing_sha and record.get("files") != candidate_files:
+                raise ReleaseError(
+                    f"release {release_id} is already installed with different file contents",
+                    code="identity_mismatch",
+                )
+        if commit and isinstance(record.get("commit"), str) and record.get("commit") and record.get("commit") != commit:
+            raise ReleaseError(
+                f"release {release_id} is already installed for commit {record['commit'][:12]}, not {commit[:12]}",
+                code="identity_mismatch",
+            )
+        if source_repo and isinstance(record.get("source_repo"), str) and record.get("source_repo") and record.get("source_repo") != source_repo:
+            raise ReleaseError(
+                f"release {release_id} is already installed from source {record['source_repo']!r}, not {source_repo!r}",
+                code="identity_mismatch",
+            )
         _discard(tmp)
         return {**record, "already_installed": True}
     lock_file = tmp / "uv.lock"
@@ -223,12 +248,14 @@ def _finalize_install(paths: AtlasPaths, tmp: Path, *, release_id: str, version:
         "commit": commit,
         "installed_at": now_iso(),
         "source_repo": source_repo,
-        "files": _digest(tmp, frozenset({".venv"})),
+        "files": candidate_files,
         "venv_coverage": {
             "excluded": [".venv", "__pycache__"],
             "lock_sha256": sha256_file(lock_file) if lock_file.is_file() else None,
         },
     }
+    if archive_sha256 is not None:
+        record["archive_sha256"] = archive_sha256
     if source_ref:
         record["source_ref"] = source_ref
     write_json(tmp / "RELEASE.json", record)
@@ -251,8 +278,9 @@ def install_archive(paths: AtlasPaths, archive_path: Path, *, version: str, sour
         raise ReleaseError(f"archive not found: {archive_path}", code="not_found")
     if not isinstance(version, str) or not version:
         raise ReleaseError(f"invalid version: {version!r}", code="invalid")
+    archive_sha256 = sha256_file(archive_path)
     suffix = (expected_commit[:12] if expected_commit and re.fullmatch(r"[0-9a-fA-F]{12,40}", expected_commit)
-              else sha256_file(archive_path)[:12])
+              else archive_sha256[:12])
     release_id = f"{version}-{suffix.lower()}"
     _check_id(release_id)
     versions = _versions(paths)
@@ -262,7 +290,8 @@ def install_archive(paths: AtlasPaths, archive_path: Path, *, version: str, sour
         _extract_archive(archive_path, tmp)
         return _finalize_install(
             paths, tmp, release_id=release_id, version=version, commit=expected_commit,
-            source_repo=source_name, source_ref=source_ref, build_env=build_env,
+            source_repo=source_name, source_ref=source_ref, archive_sha256=archive_sha256,
+            build_env=build_env,
         )
     except BaseException:
         _discard(tmp)

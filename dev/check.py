@@ -219,18 +219,25 @@ def commands(tree: ast.Module) -> set[str]:
     def names(arg, loop: dict) -> list[str]:
         return [arg.value] if isinstance(arg, ast.Constant) and isinstance(arg.value, str) else loop.get(getattr(arg, "id", None), [])
 
-    def look(call, loop: dict) -> str | None:
-        """Records the command that this call declares and gives its path back."""
-        last = None
+    def look(call, loop: dict) -> list[str] | None:
+        """Records the command(s) that this call declares and gives its path(s) back."""
+        last: list[str] | None = None
         for c in (n for n in ast.walk(call) if isinstance(n, ast.Call)):
             on = c.func.value.id if isinstance(c.func, ast.Attribute) and isinstance(c.func.value, ast.Name) else None
             kind = c.func.attr if isinstance(c.func, ast.Attribute) else getattr(c.func, "id", "")
+            prefixes = path.get(on, [""])
+            if isinstance(prefixes, str):
+                prefixes = [prefixes]
             if kind == "add_subparsers":
-                last = path.get(on, "")
+                last = prefixes
             elif (kind == "add_parser" or (kind == "add" and on is None)) and c.args:
-                for name in names(c.args[0], loop):
-                    last = f"{path.get(on, '')} {name}".strip()
-                    found.add(last)
+                declared: list[str] = []
+                for prefix in prefixes:
+                    for name in names(c.args[0], loop):
+                        cmd = f"{prefix} {name}".strip()
+                        found.add(cmd)
+                        declared.append(cmd)
+                last = declared
         return last
 
     def body(statements, loop: dict) -> None:

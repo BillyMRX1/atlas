@@ -227,3 +227,35 @@ def test_channel_selection_stable_vs_preview_and_policies():
     assert uv.select_release(mix_rels, "0.5.0a3", channel="stable", allow_major=True)["status"] == "update_available"
     stable_only = [r for r in mix_rels if r["version"] == "0.5.0"]
     assert uv.select_release(stable_only, "0.5.0a3", channel="stable", unattended=True)["status"] == "blocked_breaking_migration"
+
+
+def test_resolve_tag_commit_dereferences_annotated_tag_and_rejects_bad_origin():
+    tag_sha = "9abf39d1986453fbaa60e684ce8dce3efc107478"
+    commit_sha = "16753901a945aeb7289551f8d8a8be4411a27bcb"
+
+    def annotated_fetch(url: str, headers: dict[str, str], timeout: int):
+        if url.endswith("/git/ref/tags/v0.5.0-alpha.3"):
+            return 200, {}, json.dumps({"object": {"type": "tag", "sha": tag_sha}}).encode()
+        if url.endswith(f"/git/tags/{tag_sha}"):
+            return 200, {}, json.dumps({"object": {"type": "commit", "sha": commit_sha}}).encode()
+        raise AssertionError(f"unexpected url: {url}")
+
+    assert uv.resolve_tag_commit("v0.5.0-alpha.3", fetcher=annotated_fetch) == commit_sha
+
+    with pytest.raises(uv.DiscoveryError) as exc:
+        uv.resolve_tag_commit("v0.5.0-alpha.3", repo="attacker/atlas", fetcher=annotated_fetch)
+    assert exc.value.code == "untrusted_origin"
+
+    def bad_redirect():
+        handler = uv._TrustedApiRedirectHandler(uv._api_validator)
+        with pytest.raises(uv.DiscoveryError) as exc:
+            handler.redirect_request(None, None, 302, "Found", {}, "https://evil.example/api")
+        assert exc.value.code == "untrusted_origin"
+
+    bad_redirect()
+
+
+def test_default_fetcher_refuses_untrusted_api_url():
+    with pytest.raises(uv.DiscoveryError) as exc:
+        uv.default_fetcher("https://evil.example/repos/BillyMRX1/atlas/releases", {}, 5)
+    assert exc.value.code == "untrusted_origin"
