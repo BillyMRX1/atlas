@@ -21,6 +21,7 @@ Directions, not promises. There are no dates. What works today is described in t
 - Faster first start of a worker on Windows
 - Codex as a worker on Linux, tried with a real account
 - A background service for the scheduler, installed only when asked for
+- Self-upgrade (`atlas upgrade` / `atlas update`) and tag-triggered GitHub Artifact Attestations (`v0.5.0-alpha.4`)
 - Packing one's own agents and skills into a folder to share, and checking one that came from somebody else
 - More local worker programs besides Pi
 

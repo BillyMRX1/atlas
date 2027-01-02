@@ -133,6 +133,20 @@
   "sync",
   "tools",
   "uninstall",
+  "update",
+  "update auto",
+  "update auto disable",
+  "update auto enable",
+  "update auto plan",
+  "update auto status",
+  "update auto tick",
+  "upgrade",
+  "upgrade auto",
+  "upgrade auto disable",
+  "upgrade auto enable",
+  "upgrade auto plan",
+  "upgrade auto status",
+  "upgrade auto tick",
   "verify",
   "version",
   "worker-policy",
@@ -821,6 +835,14 @@
    },
    "required": []
   },
+  "stage_upgrade_auto_enable": {
+   "optional": {
+    "auto_apply": "False",
+    "channel": "'stable'",
+    "interval_hours": "6"
+   },
+   "required": []
+  },
   "stage_verification_grant": {
    "optional": {},
    "required": [
@@ -849,6 +871,71 @@
     "slug",
     "files"
    ]
+  },
+  "upgrade_active_id": {
+   "optional": {},
+   "required": []
+  },
+  "upgrade_auto_disable": {
+   "optional": {
+    "unregister_service": "True"
+   },
+   "required": []
+  },
+  "upgrade_auto_plan": {
+   "optional": {
+    "interval_hours": "None",
+    "system": "None"
+   },
+   "required": []
+  },
+  "upgrade_auto_status": {
+   "optional": {},
+   "required": []
+  },
+  "upgrade_auto_tick": {
+   "optional": {},
+   "required": []
+  },
+  "upgrade_check": {
+   "optional": {
+    "allow_major": "False",
+    "channel": "None",
+    "retry_failed": "False",
+    "version": "None"
+   },
+   "required": []
+  },
+  "upgrade_dry_run": {
+   "optional": {
+    "allow_major": "False",
+    "channel": "None",
+    "retry_failed": "False",
+    "version": "None"
+   },
+   "required": []
+  },
+  "upgrade_recover": {
+   "optional": {},
+   "required": []
+  },
+  "upgrade_rollback": {
+   "optional": {
+    "owner_channel": "None",
+    "reviewed_id": "None"
+   },
+   "required": []
+  },
+  "upgrade_run": {
+   "optional": {
+    "allow_major": "False",
+    "channel": "None",
+    "owner_channel": "None",
+    "retry_failed": "False",
+    "reviewed_version": "None",
+    "version": "None"
+   },
+   "required": []
   },
   "validate_agent": {
    "optional": {},

@@ -1171,3 +1171,118 @@ def qa_review(scenario_id: str, builds: dict, criterion: str, review_cwd: str, a
                             readonly=True, wait=True)
     return _qr.run_review(P().state, P().config, scenario_id=scenario_id, builds=builds, criterion=criterion,
                           review_root=Path(proj["root"]), agent=agent, run_fn=_run, caller=caller)
+
+
+# ------------------------------------------------------------------ upgrades
+
+@operation
+def upgrade_check(channel: str | None = None, version: str | None = None,
+                  allow_major: bool = False, retry_failed: bool = False) -> dict:
+    """Read-only check for published Atlas releases matching the selected channel."""
+    from . import upgrade
+    return upgrade.check_for_updates(
+        AtlasPaths.from_env(), channel=channel, version=version,
+        allow_major=allow_major, retry_failed=retry_failed,
+    )
+
+
+@operation
+def upgrade_dry_run(channel: str | None = None, version: str | None = None,
+                    allow_major: bool = False, retry_failed: bool = False) -> dict:
+    """Read-only pre-flight check and ordered plan for upgrading Atlas."""
+    from . import upgrade
+    return upgrade.dry_run_upgrade(
+        AtlasPaths.from_env(), channel=channel, version=version,
+        allow_major=allow_major, retry_failed=retry_failed,
+    )
+
+
+@operation
+def upgrade_auto_status() -> dict:
+    """Read-only status of automatic upgrade settings, grant validity and blockers (no network)."""
+    from . import upgrade
+    return upgrade.auto_status(AtlasPaths.from_env())
+
+
+@operation
+def upgrade_auto_plan(system: str | None = None, interval_hours: int | None = None) -> dict:
+    """Return the OS-native timer plan for automatic upgrade checks (writes nothing)."""
+    from . import upgrade
+    return upgrade.auto_schedule(AtlasPaths.from_env(), system=system, interval_hours=interval_hours)
+
+
+@operation
+def stage_upgrade_auto_enable(channel: str = "stable", interval_hours: int = 6,
+                              auto_apply: bool = False) -> dict:
+    """Stage owner-approved enablement of automatic upgrade checks."""
+    from . import upgrade
+    return upgrade.stage_auto_enable(
+        P(), channel=channel, interval_hours=interval_hours, auto_apply=auto_apply,
+    )
+
+
+@operation
+def upgrade_auto_disable(unregister_service: bool = True) -> dict:
+    """Disable automatic upgrades, revoke the owner grant and remove the updater timer."""
+    from . import upgrade
+    return upgrade.disable_auto(P(), unregister_service=unregister_service)
+
+
+@operation
+def upgrade_auto_tick() -> dict:
+    """Run one scheduled automatic upgrade check tick (no network if disabled)."""
+    from . import upgrade
+    return upgrade.run_auto_tick(P())
+
+
+@operation
+def upgrade_run(channel: str | None = None, version: str | None = None,
+                allow_major: bool = False, retry_failed: bool = False,
+                owner_channel: str | None = None, reviewed_version: str | None = None) -> dict:
+    """Run the upgrade lifecycle. Requires owner_channel in ('cli-tty', 'gui') and reviewed_version matching the target."""
+    from . import upgrade, upgrade_versions
+    p = AtlasPaths.from_env()
+    if owner_channel not in ("cli-tty", "gui"):
+        raise AtlasError("activating an upgrade changes what every harness runs: run `atlas upgrade` in an interactive terminal", "approval_required")
+
+    def confirm(rid: str) -> bool:
+        if not reviewed_version:
+            return False
+        try:
+            want = upgrade_versions.normalize_version(reviewed_version)
+        except upgrade_versions.DiscoveryError:
+            return False
+        return rid.startswith(f"{want}-")
+
+    return upgrade.perform_upgrade(
+        p, channel=channel, version=version, allow_major=allow_major,
+        retry_failed=retry_failed, confirm_activation=confirm,
+    )
+
+
+@operation
+def upgrade_active_id() -> dict:
+    """Return the active managed release id and installation info (no network)."""
+    from . import upgrade
+    return upgrade.detect_installation(AtlasPaths.from_env())
+
+
+@operation
+def upgrade_rollback(owner_channel: str | None = None, reviewed_id: str | None = None) -> dict:
+    """Roll back to the previous managed release. Requires owner_channel in ('cli-tty', 'gui')."""
+    from . import upgrade
+    p = AtlasPaths.from_env()
+    if owner_channel not in ("cli-tty", "gui"):
+        raise AtlasError("rolling back changes what every harness runs: run `atlas upgrade --rollback` in an interactive terminal", "approval_required")
+
+    def confirm(rid: str) -> bool:
+        return reviewed_id == rid
+
+    return upgrade.rollback_upgrade(p, confirm_rollback=confirm)
+
+
+@operation
+def upgrade_recover() -> dict:
+    """Recover from an interrupted upgrade transaction and clean leftover staging folders."""
+    from . import upgrade
+    return upgrade.recover_upgrade(AtlasPaths.from_env())

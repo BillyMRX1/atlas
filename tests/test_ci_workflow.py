@@ -37,9 +37,19 @@ def test_every_real_trial_is_required():
 
 
 def test_the_workflows_stay_read_only():
-    assert set(FLOWS) == {"tests.yml", "sandboxes.yml"}
+    assert set(FLOWS) == {"tests.yml", "sandboxes.yml", "release.yml"}
     for name, flow in FLOWS.items():
-        assert flow["permissions"] == {"contents": "read"} and "secrets." not in (REPO / ".github/workflows" / name).read_text(encoding="utf-8")
+        text = (REPO / ".github/workflows" / name).read_text(encoding="utf-8")
+        assert flow["permissions"] == {"contents": "read"} and "secrets." not in text
+        if name == "release.yml":
+            on_cfg = flow.get("on", flow.get(True))
+            assert on_cfg == {"push": {"tags": ["v*"]}}
+            for jname, job in flow["jobs"].items():
+                writes = {k for k, v in (job.get("permissions") or {}).items() if v == "write"}
+                assert writes <= {"id-token", "attestations"}, (jname, writes)
+        else:
+            for jname, job in flow["jobs"].items():
+                assert not job.get("permissions"), (name, jname)
         for job in flow["jobs"].values():
             for s in job["steps"]:
                 assert "uses" not in s or len(s["uses"].split("@")[1]) == 40

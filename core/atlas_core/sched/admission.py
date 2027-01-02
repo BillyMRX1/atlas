@@ -128,6 +128,9 @@ class Admission:
         step, _ = planning.step_order(definition["work"], outcomes(self.store.attempts(execution["id"])))
         if step is None:
             return Decision("run", reason="nothing left to start")
+        if gate := coordination.maintenance_gate_active():
+            return Decision("wait", step, "waiting_resources",
+                            f"Atlas runtime maintenance is in progress ({gate.get('reason') or 'upgrade'})")
         if step["kind"] == "approval":
             if approvals.approved(self.paths, self.store, execution, step, None, now):
                 return Decision("run", step, reason="approved by the owner")

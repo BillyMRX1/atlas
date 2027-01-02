@@ -99,7 +99,25 @@ def test_every_form_warns_that_it_is_public():
 
 
 def test_the_workflow_cannot_publish_or_read_secrets():
+    import yaml
     for f in (REPO / ".github" / "workflows").iterdir():
         text = f.read_text(encoding="utf-8")
-        assert "permissions:\n  contents: read" in text and not re.search(r"secrets\.|write-all|: write|pull_request_target|gh release|publish\b", text.replace("nothing is published", "")), f.name
         assert all(re.search(r"@[0-9a-f]{40}$", u) for u in re.findall(r"uses: (\S+)", text)), f.name
+        assert "permissions:\n  contents: read" in text, f.name
+        assert not re.search(r"secrets\.|write-all|pull_request_target|gh release|publish\b|contents:\s*write", text.replace("nothing is published", "")), f.name
+        if f.name == "release.yml":
+            doc = yaml.safe_load(text)
+            # YAML 1.1 loads bare `on` as boolean True.
+            on_cfg = doc.get("on", doc.get(True))
+            assert isinstance(on_cfg, dict) and set(on_cfg.keys()) == {"push"}, f.name
+            assert set(on_cfg["push"].keys()) == {"tags"} and on_cfg["push"]["tags"] == ["v*"], f.name
+            assert doc.get("permissions") == {"contents": "read"}, f.name
+            jobs = doc.get("jobs") or {}
+            assert jobs, f.name
+            for jname, jcfg in jobs.items():
+                jperm = jcfg.get("permissions") or {}
+                writes = {k for k, v in jperm.items() if v == "write"}
+                assert writes <= {"id-token", "attestations"}, (f.name, jname, writes)
+                assert all(v in {"read", "write", "none"} for v in jperm.values()), (f.name, jname, jperm)
+        else:
+            assert not re.search(r": write", text), f.name

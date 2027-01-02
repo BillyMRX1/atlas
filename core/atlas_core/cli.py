@@ -827,6 +827,131 @@ def cmd_gui(a):
     gui_server.serve(port=a.port, open_browser=not a.no_browser)
 
 
+def _confirm_owner_release(what: str, rid: str) -> bool:
+    """Interactive owner TTY confirmation bound to the last 6 characters of a release id."""
+    from .worker_policy import check_not_worker
+    check_not_worker()
+    if not is_tty():
+        raise AtlasError(f"{what} changes what every harness runs: do it yourself in an interactive terminal", "approval_required")
+    code = rid[-6:]
+    return input(f"{what} {rid}. Type '{code}' to confirm (anything else cancels): ").strip() == code
+
+
+def cmd_upgrade(a):
+    """Self-upgrade and automatic update management (also aliased as `atlas update`)."""
+    if getattr(a, "auto_sub", None):
+        sub = a.auto_sub
+        if sub == "status":
+            r = api.upgrade_auto_status()
+            if JSON:
+                return out(r)
+            say(f"automatic upgrades: {'enabled' if r['enabled'] else 'disabled'}  "
+                f"channel={r['channel']}  interval={r['interval_hours']}h  auto_apply={r['auto_apply']}")
+            say(f"grant: {r['grant']['state']}  unattended_ready={r['unattended_ready']}")
+            say(f"install method: {r['installation']['method']}  self_upgrade_supported={r['installation']['self_upgrade_supported']}")
+            for b in r["unattended_blockers"]:
+                say(f"  blocker: {b}")
+            if r.get("last_outcome"):
+                lo = r["last_outcome"]
+                say(f"last outcome: {lo.get('state')} ({lo.get('reason')}) at {lo.get('recorded_at')}")
+            if r.get("failed_releases"):
+                say(f"suppressed failed releases: {', '.join(sorted(r['failed_releases']))}")
+            return
+        if sub == "enable":
+            plan = api.stage_upgrade_auto_enable(
+                channel=a.channel, interval_hours=a.interval_hours, auto_apply=a.auto_apply,
+            )
+            finish(plan, not a.stage_only, a.yes)
+            return
+        if sub == "disable":
+            r = api.upgrade_auto_disable()
+            return out(r, "Automatic upgrades disabled, grant revoked, and updater schedule removed (Atlas and your home are kept).")
+        if sub == "plan":
+            r = api.upgrade_auto_plan(system=a.system, interval_hours=a.interval_hours)
+            if JSON:
+                return out(r)
+            for n in r["notes"]:
+                say(n)
+            say(f"\nfile: {r['file']}\n\n{r['content']}")
+            if r.get("service_file"):
+                say(f"service file: {r['service_file']}\n\n{r['service_content']}")
+            say("enable:\n" + "\n".join(f"  {x}" for x in r["enable"]))
+            say("disable:\n" + "\n".join(f"  {x}" for x in r["disable"]))
+            return
+        if sub == "tick":
+            r = api.upgrade_auto_tick()
+            return out(r)
+    if a.check:
+        r = api.upgrade_check(channel=a.channel, version=a.target_version, allow_major=a.allow_major, retry_failed=a.retry_failed)
+        if JSON:
+            return out(r)
+        say(f"{r['status']}: {r['reason']}")
+        say(f"current: {r['current_version']} ({r['installation']['method']})  channel: {r['channel']}")
+        if r.get("trust"):
+            pub = r["trust"]["publisher_authenticity"]
+            say(f"authenticity: {pub['state']} — {pub['detail']}")
+        if r.get("warning"):
+            say(f"warning: {r['warning']}")
+        return
+    if a.dry_run:
+        r = api.upgrade_dry_run(channel=a.channel, version=a.target_version, allow_major=a.allow_major, retry_failed=a.retry_failed)
+        if JSON:
+            return out(r)
+        say(f"{r['status']}: {r['reason']}  ready={r['ready']}")
+        for b in r["blockers"]:
+            say(f"  blocker: {b}")
+        for step in r["steps"]:
+            say(f"  {step}")
+        return
+    if a.recover:
+        r = api.upgrade_recover()
+        if JSON:
+            out(r)
+        else:
+            say(f"recovery: {r['state']}" + (f" (restored {r['restored_id']})" if r.get("restored_id") else ""))
+        return 2 if r.get("state") == "recovered_unhealthy" or r.get("health_verified") is False else 0
+    if a.rollback:
+        inst = api.upgrade_active_id()
+        rid = inst.get("active_release_id") or ""
+        if not inst.get("self_upgrade_supported"):
+            raise AtlasError(f"rollback is supported for managed_runtime installations only (detected: {inst.get('method')})", "unsupported_install_method")
+        if not _confirm_owner_release("Roll back from release", rid):
+            raise AtlasError("not confirmed; nothing changed", "cancelled")
+        r = api.upgrade_rollback(owner_channel="cli-tty", reviewed_id=rid)
+        if JSON:
+            out(r)
+        elif r.get("health_verified") is False or r.get("state") != "rolled_back":
+            say(f"rollback switched to {r['restored_id']} ({r['restored_version']}), but health verification FAILED: {r.get('reason') or r.get('state')}")
+            if r.get("recovery_note"):
+                say(f"  {r['recovery_note']}")
+        else:
+            say(f"rolled back to {r['restored_id']} ({r['restored_version']})")
+        return 0 if r.get("state") == "rolled_back" and r.get("health_verified") is not False else 2
+    dry = api.upgrade_dry_run(channel=a.channel, version=a.target_version, allow_major=a.allow_major, retry_failed=a.retry_failed)
+    if not dry.get("ready"):
+        if JSON:
+            return out(dry)
+        say(f"{dry['status']}: {dry['reason']}")
+        for b in dry["blockers"]:
+            say(f"  blocker: {b}")
+        return 0 if dry["status"] == "up_to_date" else 2
+    sel = dry["selected"]
+    target_ver = sel["version"]
+    if not _confirm_owner_release("Upgrade to release", sel["tag_name"]):
+        raise AtlasError("not confirmed; nothing changed", "cancelled")
+    r = api.upgrade_run(
+        channel=a.channel, version=target_ver, allow_major=a.allow_major,
+        retry_failed=a.retry_failed, owner_channel="cli-tty", reviewed_version=target_ver,
+    )
+    if JSON:
+        out(r)
+    else:
+        say(f"{r['state']}: {r.get('reason') or r.get('release_id') or target_ver}")
+        if r.get("recovery_note"):
+            say(f"  {r['recovery_note']}")
+    return 0 if r.get("state") in ("production_verified", "up_to_date") else 2
+
+
 def cmd_discover(a):
     s = api.status()
     out({"harnesses": api.harnesses(), "skills": len(api.list_skills()),
@@ -967,6 +1092,37 @@ def build() -> argparse.ArgumentParser:
     q = vsp.add_parser("activate", help="make a release the current one"); q.add_argument("id")
     vsp.add_parser("rollback", help="go back to the previous release")
     q = vsp.add_parser("remove", help="delete an inactive release"); q.add_argument("id")
+    for up_name, up_help in (("upgrade", "check, stage, verify, roll back and manage Atlas upgrades"), ("update", "alias for `atlas upgrade`")):
+        up = add(up_name, cmd_upgrade, up_help)
+        up.add_argument("--check", action="store_true", help="only check for published releases")
+        up.add_argument("--dry-run", action="store_true", help="run pre-flight checks and print the 14-step plan")
+        up.add_argument("--version", dest="target_version", metavar="VERSION", help="target release version (e.g. 0.5.0a3 or v0.5.0-alpha.3)")
+        up.add_argument("--channel", choices=["stable", "preview"], help="release channel (default: configured policy, shipped default stable)")
+        up.add_argument("--rollback", action="store_true", help="roll back to the previous managed release")
+        up.add_argument("--recover", action="store_true", help="recover an interrupted upgrade transaction")
+        up.add_argument("--retry-failed", action="store_true", help="explicitly retry a release that previously failed health checks")
+        up.add_argument("--allow-major", action="store_true", help="allow upgrading across a major version boundary")
+        up.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="the same as before the command")
+        ausp = up.add_subparsers(dest="auto_root")
+        auto_p = ausp.add_parser("auto", help="manage optional automatic upgrade checks")
+        auto_p.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+        asp_up = auto_p.add_subparsers(dest="auto_sub", required=True)
+        q = asp_up.add_parser("enable", help="stage owner-approved automatic upgrade checks")
+        q.add_argument("--channel", choices=["stable", "preview"], default="stable")
+        q.add_argument("--interval-hours", type=int, default=6)
+        q.add_argument("--auto-apply", action="store_true", help="also authorize unattended activation once cryptographic release authenticity exists")
+        q.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+        apply_flags(q)
+        q = asp_up.add_parser("disable", help="disable automatic upgrades, revoke grant and remove updater timer")
+        q.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+        q = asp_up.add_parser("status", help="show automatic upgrade policy, grant state and blockers (no network)")
+        q.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+        q = asp_up.add_parser("plan", help="print the OS-native timer plan without registering it")
+        q.add_argument("--system", choices=["macos", "linux", "windows"])
+        q.add_argument("--interval-hours", type=int)
+        q.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+        q = asp_up.add_parser("tick", help="run one scheduled check tick (no network if disabled)")
+        q.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     p = add("policy", cmd_policy, "effective limits; approve looser values in this home's policy")
     osp = p.add_subparsers(dest="sub", required=True)
     osp.add_parser("show", help="the limits in force")

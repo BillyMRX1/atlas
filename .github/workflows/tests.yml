@@ -66,7 +66,7 @@ jobs:
       - name: Tests that need no sandbox
         run: |
           uv sync --frozen --python ${{ matrix.python }}
-          uv run --frozen --no-sync python -m pytest -rs tests/portable tests/test_setup.py tests/test_release.py tests/test_release_real.py tests/test_evidence.py tests/test_qa_systems.py tests/test_try_autostart.py tests/test_kit_desktop.py tests/test_contribution_25b2.py tests/test_contribution_binding_25d.py tests/test_contribution_evidence.py tests/test_contribution_invariants.py tests/test_release_documents.py tests/test_linux_page.py
+          uv run --frozen --no-sync python -m pytest -rs tests/portable tests/test_setup.py tests/test_release.py tests/test_release_real.py tests/test_upgrade_versions.py tests/test_upgrade_trust.py tests/test_upgrade.py tests/test_upgrade_cli.py tests/test_evidence.py tests/test_qa_systems.py tests/test_try_autostart.py tests/test_kit_desktop.py tests/test_contribution_25b2.py tests/test_contribution_binding_25d.py tests/test_contribution_evidence.py tests/test_contribution_invariants.py tests/test_release_documents.py tests/test_linux_page.py
       - name: Contribution ledger permissions and symlink guards (POSIX)
         if: runner.os != 'Windows'
         run: uv run --frozen --no-sync python -m pytest -rs tests/test_contribution.py

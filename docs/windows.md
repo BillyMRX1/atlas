@@ -16,14 +16,14 @@ One of these:
 ## 2. Install
 
 ```powershell
-git clone --branch v0.5.0-alpha.3 https://github.com/BillyMRX1/atlas.git
+git clone --branch v0.5.0-alpha.4 https://github.com/BillyMRX1/atlas.git
 cd atlas
 .\install.cmd
 ```
 
 It shows its plan and asks. To only look, use `.\install.cmd --plan`.
 
-**Without Git:** open the [release page](https://github.com/BillyMRX1/atlas/releases/tag/v0.5.0-alpha.3), download *Source code (zip)*, unpack it, open that folder in the terminal, and run `.\install.cmd`. Windows may ask whether you want to run a downloaded file. It is short: open it in Notepad first.
+**Without Git:** open the [release page](https://github.com/BillyMRX1/atlas/releases/tag/v0.5.0-alpha.4), download *Source code (zip)*, unpack it, open that folder in the terminal, and run `.\install.cmd`. Windows may ask whether you want to run a downloaded file. It is short: open it in Notepad first.
 
 There is no `.ps1` file on purpose. Windows blocks PowerShell scripts by default, and you should not have to change that.
 

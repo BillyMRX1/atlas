@@ -2,9 +2,10 @@
 
 Do this in order: the first step needs the program.
 
-1. Stop the scheduler and remove the entries in your coding tools. Only entries that Atlas made are removed.
+1. Stop the scheduler, disable automatic upgrade checks if enabled, and remove the entries in your coding tools. Only entries that Atlas made are removed.
 
    ```sh
+   atlas upgrade auto disable
    atlas scheduler stop
    atlas uninstall --dry-run
    atlas uninstall --apply

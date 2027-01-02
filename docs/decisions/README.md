@@ -22,5 +22,6 @@ Why Atlas is built as it is. Read one before you change what it decided. A recor
 | [0014](0014-one-fence.md) | One description of a sandbox, one backend for each system | new |
 | [0015](0015-strict-verification.md) | Strictly verified coverage counts only evidence that names its proof | new (proposed) |
 | [0016](0016-apache-2-0-license.md) | Apache License 2.0 for Atlas Community | new (candidate) |
+| [0017](0017-self-upgrade-and-automatic-updates.md) | Self-upgrade and automatic update checks | new (proposed) |
 
 Write one, from the [template](template.md), when a choice is hard to undo, touches safety or a file format, adds a dependency, or changes `dev/architecture.toml`. Not for a normal change: that is what the commit message is for. Take the next number.

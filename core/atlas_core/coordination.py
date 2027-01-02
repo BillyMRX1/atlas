@@ -39,6 +39,8 @@ PRIORITIES = {"interactive": 0, "scheduled": 1, "normal": 2, "background": 3}
 AGING = 120
 PROJECT_FAIRNESS_S = 30         # bounded per-project penalty when the same project already holds or waits
 SWITCH = "model_switch"         # `kind` of a hold that Atlas itself places while an on-demand model runs
+MAINTENANCE_RESOURCE = "atlas-runtime-maintenance"
+MAINTENANCE_KIND = "runtime_maintenance"
 
 
 class CoordinationError(ValueError):
@@ -533,3 +535,53 @@ def local_resource(endpoint: str | None) -> str | None:
     """Machine-wide name of the model server behind a local endpoint, the same for every Atlas home."""
     at = config.local_endpoint(endpoint)
     return f"local-llm:{at[0]}:{at[1]}" if at else None
+
+
+def maintenance_gate_active() -> dict | None:
+    """Return the active runtime maintenance hold (fails closed on unreadable hold file), or None."""
+    try:
+        path = _hold_path(MAINTENANCE_RESOURCE)
+    except CoordinationError:
+        return {"resource": MAINTENANCE_RESOURCE, "reason": "coordination directory unavailable", "by": "", "kind": MAINTENANCE_KIND}
+    if not path.exists():
+        return None
+    return active_hold(MAINTENANCE_RESOURCE)
+
+
+def acquire_maintenance_gate(*, reason: str, by: str = "upgrade", until: datetime | None = None) -> dict:
+    """Place an exclusive runtime maintenance hold so runner and scheduler defer new work."""
+    return hold(MAINTENANCE_RESOURCE, reason=reason, by=by, until=until, kind=MAINTENANCE_KIND)
+
+
+def release_maintenance_gate(*, by: str | None = None) -> bool:
+    """Lift the runtime maintenance hold (if owned by ``by``, or unconditionally when ``by`` is None)."""
+    if by is not None:
+        rec = active_hold(MAINTENANCE_RESOURCE)
+        if rec is None:
+            return False
+        if rec.get("by") != by:
+            return False
+    return unhold(MAINTENANCE_RESOURCE)
+
+
+def active_project_locks() -> list[dict]:
+    """Return metadata for project lock files currently flock-held across any Atlas home."""
+    d = directory() / "projects"
+    if not d.is_dir():
+        return []
+    held: list[dict] = []
+    for p in sorted(d.iterdir()):
+        if not p.name.endswith(".lock") or not p.is_file():
+            continue
+        meta = _locked_slot_metadata(p)
+        if meta is None:
+            continue
+        held.append({
+            "file": p.name,
+            "project": meta.get("project", ""),
+            "pid": meta.get("pid"),
+            "label": meta.get("label", ""),
+            "owner": meta.get("owner", ""),
+            "since": meta.get("since", ""),
+        })
+    return held
