@@ -1819,7 +1819,8 @@ def auto_status(paths: AtlasPaths, *, run_cmd=subprocess.run) -> dict[str, Any]:
         "python_independent": py_info["independent"],
         "python_reason": py_info["reason"],
     }
-    publisher_verification_available = False  # official releases do not yet publish Sigstore/GitHub attestations
+    verifier_path = shutil.which("gh")
+    publisher_verification_available = verifier_path is not None
 
     blockers: list[str] = []
     if not inst["self_upgrade_supported"]:
@@ -1839,7 +1840,7 @@ def auto_status(paths: AtlasPaths, *, run_cmd=subprocess.run) -> dict[str, Any]:
     if not pol["auto_apply"]:
         blockers.append("auto_apply is false (check-only mode)")
     if not publisher_verification_available:
-        blockers.append("published releases do not yet include verified cryptographic publisher attestations (Sigstore/GitHub)")
+        blockers.append("gh CLI is not installed for GitHub Artifact Attestations verification")
 
     unattended_eligible = (
         inst["self_upgrade_supported"]

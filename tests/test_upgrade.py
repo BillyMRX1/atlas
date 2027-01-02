@@ -499,7 +499,9 @@ def test_running_scheduler_without_hooks_is_truthfully_blocked_or_deferred(tmp_p
 
 
 def test_auto_defaults_disabled_no_network_and_worker_cannot_modify(tmp_path: Path, monkeypatch):
+    import shutil
     paths, _, _ = _make_managed_env(tmp_path, monkeypatch, "0.5.0a1")
+    monkeypatch.setattr(shutil, "which", lambda name: None)
     st = upgrade.auto_status(paths)
     assert st["preference_enabled"] is False
     assert st["owner_authorized"] is False
@@ -509,6 +511,11 @@ def test_auto_defaults_disabled_no_network_and_worker_cannot_modify(tmp_path: Pa
     assert st["unattended_eligible"] is False
     assert st["unattended_ready"] is False
     assert "last_check" in st and "last_upgrade" in st
+
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/gh" if name == "gh" else None)
+    st_gh = upgrade.auto_status(paths)
+    assert st_gh["publisher_verification_available"] is True
+    assert st_gh["unattended_eligible"] is False
 
     called = []
     res = upgrade.run_auto_tick(paths, fetcher=lambda *a, **k: called.append(1))

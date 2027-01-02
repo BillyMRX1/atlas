@@ -44,7 +44,7 @@ wheels = [
 
 [[package]]
 name = "atlas-core"
-version = "0.5.0a4.dev0"
+version = "0.5.0a4"
 source = { editable = "." }
 dependencies = [
     { name = "croniter" },

@@ -47,17 +47,15 @@ A release is a decision of the owner. Commits do not need one, and no workflow p
 
 The package is marked `Private :: Do Not Upload`, so PyPI refuses it. Remove that line only after the owner has decided on a package name and PyPI publishing (license selected for candidate: Apache-2.0, see [decision 0016](decisions/0016-apache-2-0-license.md)).
 
-## Proposed release-side provenance (not yet active)
+## Release-side provenance (GitHub Artifact Attestations)
 
-Unattended self-upgrades require independent cryptographic publisher authenticity — `SHA256SUMS` uploaded alongside a release proves transfer integrity only, not who built the asset. The planned release-side approach is GitHub Artifact Attestations backed by Sigstore:
+Unattended self-upgrades require independent cryptographic publisher authenticity — `SHA256SUMS` uploaded alongside a release proves transfer integrity only, not who built the asset. Starting with `v0.5.0-alpha.4`, `.github/workflows/release.yml` provides least-privilege GitHub Artifact Attestations backed by Sigstore:
 
-- **Least-privilege permissions:** a tag-triggered `.github/workflows/release.yml` workflow sets `permissions: contents: read` at the top level and grants `id-token: write` and `attestations: write` **only** to the build/attest job (requires separate owner approval before enabling write permissions in CI).
-- **Trusted workflow identity:** pin all third-party actions (including `actions/attest-build-provenance`) to full 40-character commit SHAs and verify against the exact `--repo BillyMRX1/atlas --signer-workflow BillyMRX1/atlas/.github/workflows/release.yml`.
-- **Tag and source commit binding:** resolve the annotated Git tag to its exact 40-character commit SHA via the GitHub Git Refs/Tags API instead of trusting `target_commitish` alone. Build wheel, source archive, and `SHA256SUMS` exclusively from that checked-out commit.
-- **Artifact identity:** attest each published wheel, source archive, and `SHA256SUMS` file so downloaded bytes are cryptographically bound to the build workflow and commit.
-- **Verification without an Atlas account:** users and updaters verify with `gh attestation verify <file> --repo BillyMRX1/atlas --signer-workflow BillyMRX1/atlas/.github/workflows/release.yml` (Sigstore/Fulcio public transparency log, zero Atlas account required).
+- **Least-privilege permissions:** `.github/workflows/release.yml` triggers **only** on `push: tags: ["v*"]` (never on pull requests or branch pushes), sets `permissions: contents: read` at the top level, and grants `id-token: write` and `attestations: write` **only** to the `attest-release` job. It reads no repository secrets, has no `contents: write`, and never publishes to GitHub Releases or PyPI.
+- **Trusted workflow identity:** all third-party actions (including `actions/attest-build-provenance`) are pinned to full 40-character commit SHAs and verified against `--repo BillyMRX1/atlas --signer-workflow BillyMRX1/atlas/.github/workflows/release.yml --deny-self-hosted-runners`.
+- **Tag and source commit binding:** `upgrade_versions.resolve_tag_commit()` resolves the annotated Git tag to its exact 40-character commit SHA via the GitHub Git Refs/Tags API instead of trusting `target_commitish` alone. The workflow builds wheel, source archive, and `SHA256SUMS` exclusively from `git archive HEAD` at that tag.
+- **Artifact identity:** each published wheel, source archive, and `SHA256SUMS` file is attested so downloaded bytes are cryptographically bound to the release workflow and commit.
+- **Verification without an Atlas account:** users and updaters verify with `gh attestation verify <file> --repo BillyMRX1/atlas --signer-workflow BillyMRX1/atlas/.github/workflows/release.yml --deny-self-hosted-runners` (Sigstore/Fulcio public transparency log, zero Atlas account required).
 - **Failure behavior:** missing attestations, unavailable verifiers (`unverified_no_verifier`), verification errors, or mismatched signer/repository identity fail closed and block unattended activation.
-- **Bootstrap trust:** the first attested release is installed manually (checking commit SHA and `SHA256SUMS` out of band). Only subsequent releases carrying verified attestations become eligible for unattended activation.
-- **Compatibility:** preserves the existing manual release steps 1–11 above; `atlas upgrade` remains manual-only until the signing workflow is approved, deployed, and verified on real releases.
-
-No production signing credentials or workflow permission changes are created without explicit owner approval.
+- **Bootstrap trust:** `v0.5.0-alpha.4` is the first release built with `.github/workflows/release.yml`; verify its downloaded assets with `gh attestation verify` and install/stage it manually. Only releases carrying verified attestations become eligible for unattended activation.
+- **Compatibility:** preserves the existing manual release steps 1–11 above; after the tag workflow succeeds, download the attested workflow artifacts (`gh run download`), verify them with `gh attestation verify`, and attach those exact files to the GitHub prerelease.

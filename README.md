@@ -4,7 +4,7 @@
   <img src="docs/brand/atlas-titan-banner.svg" alt="Atlas — Your agents. Your models. Your rules." width="100%">
 </h1>
 
-[![Preview Release](https://img.shields.io/badge/release-v0.5.0--alpha.3-blue)](https://github.com/BillyMRX1/atlas/releases/tag/v0.5.0-alpha.3)
+[![Preview Release](https://img.shields.io/badge/release-v0.5.0--alpha.4-blue)](https://github.com/BillyMRX1/atlas/releases/tag/v0.5.0-alpha.4)
 [![CI](https://github.com/BillyMRX1/atlas/actions/workflows/tests.yml/badge.svg)](https://github.com/BillyMRX1/atlas/actions/workflows/tests.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 
@@ -12,7 +12,7 @@ A portable orchestration layer for the AI coding tools you already use.
 
 Define your specialists once. Reuse them across tools. Delegate work, preserve context and verify results while staying in control.
 
-> **Preview release (`v0.5.0-alpha.3`, version `0.5.0a3`).** Expect changes before `1.0`. This release is prepared under the Apache License 2.0; earlier preview releases (`v0.5.0-alpha.1` and `v0.5.0-alpha.2`) predate license selection. See [License](#license).
+> **Preview release (`v0.5.0-alpha.4`, version `0.5.0a4`).** Expect changes before `1.0`. This release is prepared under the Apache License 2.0; earlier preview releases (`v0.5.0-alpha.1` and `v0.5.0-alpha.2`) predate license selection. See [License](#license).
 
 Platform guides: [Windows](docs/windows.md) · [Windows evaluation](docs/windows-evaluation.md) · [Linux](docs/linux.md) · [All systems](docs/platforms.md).
 
@@ -50,7 +50,7 @@ Suppose you work on an ordinary laptop with both Claude Code and Codex subscript
 | **Change control & security** | Staged changes with owner approval codes and backups; project permissions and deny rules; secret redaction; mandatory kernel sandboxing for local workers and checks. |
 | **Delegation & workers** | Policy-controlled delegation (`inherit`, `local_only`, `fixed_worker`, `approved_pool`, `direct_only`); sandboxed local Pi workers and `atlas verify` on macOS, Linux (bubblewrap, CI verified) and Windows (AppContainer, CI + 1 Win 11 PC verified); Codex workers on macOS and Linux. |
 | **Verification & tracking** | `atlas run --verify` repair loops; `atlas review` static checks; optional file-based project continuity (`.ai/tasks.json`); contribution ledger with strict verification metrics. |
-| **Operations & runtime** | Local web UI (`atlas gui`); foreground scheduler; local resource coordination and locks (`atlas resources`); side-by-side `atlas runtime` versions with rollback. |
+| **Operations & runtime** | Local web UI (`atlas gui`); foreground scheduler; local resource coordination and locks (`atlas resources`); side-by-side `atlas runtime` versions with rollback; `atlas upgrade` / `atlas update` for managed runtimes with opt-in checks and GitHub Artifact Attestation verification (`--deny-self-hosted-runners`). |
 
 ### Experimental, planned and unsupported
 
@@ -69,7 +69,7 @@ Atlas requires [uv](https://docs.astral.sh/uv/) or Python 3.12 to 3.14.
 **macOS and Linux:**
 
 ```sh
-git clone --branch v0.5.0-alpha.3 https://github.com/BillyMRX1/atlas.git
+git clone --branch v0.5.0-alpha.4 https://github.com/BillyMRX1/atlas.git
 cd atlas
 sh install.sh
 ```
@@ -77,12 +77,12 @@ sh install.sh
 **Windows (PowerShell):**
 
 ```powershell
-git clone --branch v0.5.0-alpha.3 https://github.com/BillyMRX1/atlas.git
+git clone --branch v0.5.0-alpha.4 https://github.com/BillyMRX1/atlas.git
 cd atlas
 .\install.cmd
 ```
 
-The installer previews every action, asks before making changes, installs for your account only and leaves existing tool settings untouched. Without Git, download *Source code (zip)* from the [release page](https://github.com/BillyMRX1/atlas/releases/tag/v0.5.0-alpha.3).
+The installer previews every action, asks before making changes, installs for your account only and leaves existing tool settings untouched. Without Git, download *Source code (zip)* from the [release page](https://github.com/BillyMRX1/atlas/releases/tag/v0.5.0-alpha.4).
 
 ### Install with your AI coding agent
 

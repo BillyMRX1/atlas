@@ -233,9 +233,9 @@ def verify_publisher_authenticity(
             "verified": False,
             "mechanism": "github_artifact_attestations_sigstore",
             "detail": (
-                "No local artifact inspected yet. Official Atlas releases currently publish SHA256SUMS "
-                "without cryptographic build attestations; SHA256SUMS proves transfer integrity only, "
-                "not independent publisher authenticity."
+                "No local artifact inspected yet. SHA256SUMS proves transfer integrity only; "
+                "cryptographic provenance is verified per downloaded artifact via `gh attestation verify` "
+                "(GitHub Artifact Attestations / Sigstore) before unattended activation."
             ),
         }
     gh = shutil.which("gh")
@@ -264,7 +264,17 @@ def verify_publisher_authenticity(
             "mechanism": "github_artifact_attestations_sigstore",
             "detail": f"Refused attestation check for untrusted repository {repo!r}; expected {TRUSTED_REPO!r}.",
         }
-    argv = [gh or "gh", "attestation", "verify", str(artifact_path), "--repo", repo, "--signer-workflow", f"{repo}/{signer_workflow}"]
+    argv = [
+        gh or "gh",
+        "attestation",
+        "verify",
+        str(artifact_path),
+        "--repo",
+        repo,
+        "--signer-workflow",
+        f"{repo}/{signer_workflow}",
+        "--deny-self-hosted-runners",
+    ]
     try:
         res = run_fn(argv, capture_output=True, text=True, timeout=30, encoding="utf-8")
     except (OSError, subprocess.SubprocessError) as exc:

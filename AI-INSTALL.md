@@ -2,7 +2,7 @@
 
 You are an AI assistant and your user asked you to install Atlas. These are the instructions. If you are the user: copy a [prompt](#prompts-to-copy) into your AI tool.
 
-**This file is for release `v0.5.0-alpha.3`, version `0.5.0a3`**, from `https://github.com/BillyMRX1/atlas` and no other place. It is a preview.
+**This file is for release `v0.5.0-alpha.4`, version `0.5.0a4`**, from `https://github.com/BillyMRX1/atlas` and no other place. It is a preview.
 
 ## Rules
 
@@ -29,13 +29,13 @@ One of uv or Python 3.12 to 3.14 is enough. If neither is there, explain both an
 In a new folder, not in a project of the user:
 
 ```sh
-git clone --branch v0.5.0-alpha.3 https://github.com/BillyMRX1/atlas.git
+git clone --branch v0.5.0-alpha.4 https://github.com/BillyMRX1/atlas.git
 cd atlas
 git remote get-url origin
 git describe --tags --exact-match
 ```
 
-The last two must say `https://github.com/BillyMRX1/atlas.git` and `v0.5.0-alpha.3`. The [release page](https://github.com/BillyMRX1/atlas/releases/tag/v0.5.0-alpha.3) names the commit; compare it with `git rev-parse HEAD`.
+The last two must say `https://github.com/BillyMRX1/atlas.git` and `v0.5.0-alpha.4`. The [release page](https://github.com/BillyMRX1/atlas/releases/tag/v0.5.0-alpha.4) names the commit; compare it with `git rev-parse HEAD`.
 
 Without Git: download *Source code (zip)* from the release page and unpack it. Or download the wheel and `SHA256SUMS` from there, compare `Get-FileHash <file>` (Windows), `shasum -a 256 <file>` (macOS) or `sha256sum <file>` (Linux) with the line in `SHA256SUMS`, and install as in [docs/installation.md](docs/installation.md#from-a-downloaded-wheel).
 

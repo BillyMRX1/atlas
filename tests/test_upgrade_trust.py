@@ -188,6 +188,7 @@ def test_download_redirect_handler_blocks_untrusted_hop_and_signer_binds_repo(tm
     res = ut.verify_publisher_authenticity(arc, runner=capture_runner)
     assert res["verified"] is True
     assert "BillyMRX1/atlas/.github/workflows/release.yml" in seen_argv
+    assert "--deny-self-hosted-runners" in seen_argv
 
     bad_repo = ut.verify_publisher_authenticity(arc, repo="attacker/atlas", runner=capture_runner)
     assert bad_repo["verified"] is False

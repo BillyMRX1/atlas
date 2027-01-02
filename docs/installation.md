@@ -16,7 +16,7 @@
 ## The usual way
 
 ```sh
-git clone --branch v0.5.0-alpha.3 https://github.com/BillyMRX1/atlas.git
+git clone --branch v0.5.0-alpha.4 https://github.com/BillyMRX1/atlas.git
 cd atlas
 sh install.sh
 ```
@@ -84,16 +84,16 @@ Run the installer again. Your home is not part of the installation. If a package
 
 ## Checking for and installing updates
 
-See [upgrading.md](upgrading.md) for manual package upgrades, managed side-by-side releases, and the `atlas upgrade` / `atlas update` command (on development builds after `v0.5.0-alpha.3`). Self-upgrade manages `managed_runtime` installations only; `uv tool`, installer virtual environments, `pipx`, and source checkouts keep their original installation method.
+See [upgrading.md](upgrading.md) for manual package upgrades, managed side-by-side releases, and the `atlas upgrade` / `atlas update` command (available starting in `v0.5.0-alpha.4`). Self-upgrade manages `managed_runtime` installations only; `uv tool`, installer virtual environments, `pipx`, and source checkouts keep their original installation method.
 
 ## Checking your computer with the kit
 
-The [release page](https://github.com/BillyMRX1/atlas/releases/tag/v0.5.0-alpha.3) has a kit for each system. It installs Atlas in a temporary folder, runs the sandbox tests, tries the upgrade from the previous release and the way back, and removes everything. Your own `~/.atlas` is not touched, and nothing is sent. Compare the checksum with `SHA256SUMS` first. It needs Python 3.12 or later, or uv, and Python packages from PyPI.
+The [release page](https://github.com/BillyMRX1/atlas/releases/tag/v0.5.0-alpha.4) has a kit for each system. It installs Atlas in a temporary folder, runs the sandbox tests, tries the upgrade from the previous release and the way back, and removes everything. Your own `~/.atlas` is not touched, and nothing is sent. Compare the checksum with `SHA256SUMS` first. It needs Python 3.12 or later, or uv, and Python packages from PyPI.
 
 | | |
 |---|---|
-| Linux | `unzip atlas-verify-linux-0.5.0a3.zip`, then `sh atlas-verify-linux/linux/verify.sh` |
-| macOS | `unzip atlas-verify-macos-0.5.0a3.zip`, then `sh atlas-verify-macos/macos/verify.sh` |
+| Linux | `unzip atlas-verify-linux-0.5.0a4.zip`, then `sh atlas-verify-linux/linux/verify.sh` |
+| macOS | `unzip atlas-verify-macos-0.5.0a4.zip`, then `sh atlas-verify-macos/macos/verify.sh` |
 | Windows | [windows-evaluation.md](windows-evaluation.md#5-the-sandbox-trial-20-to-30-minutes-mostly-waiting) |
 
 Do not use kits of a development version (`.dev` in the name).
