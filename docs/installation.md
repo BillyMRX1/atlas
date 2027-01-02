@@ -82,6 +82,10 @@ uv tool install atlas-core --python 3.14 --prerelease allow --no-index --find-li
 
 Run the installer again. Your home is not part of the installation. If a package is missing, `atlas` names it.
 
+## Checking for and installing updates
+
+See [upgrading.md](upgrading.md) for manual package upgrades, managed side-by-side releases, and the `atlas upgrade` / `atlas update` command (on development builds after `v0.5.0-alpha.3`). Self-upgrade manages `managed_runtime` installations only; `uv tool`, installer virtual environments, `pipx`, and source checkouts keep their original installation method.
+
 ## Checking your computer with the kit
 
 The [release page](https://github.com/BillyMRX1/atlas/releases/tag/v0.5.0-alpha.3) has a kit for each system. It installs Atlas in a temporary folder, runs the sandbox tests, tries the upgrade from the previous release and the way back, and removes everything. Your own `~/.atlas` is not touched, and nothing is sent. Compare the checksum with `SHA256SUMS` first. It needs Python 3.12 or later, or uv, and Python packages from PyPI.

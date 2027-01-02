@@ -204,6 +204,11 @@ def user_home() -> Path:
     return Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
 
 
+def user_id() -> int | None:
+    """The numeric POSIX user id, or None on Windows."""
+    return None if WINDOWS else os.getuid()
+
+
 # ------------------------------------------------------------------ processes
 
 def path_of(fd: int) -> str:

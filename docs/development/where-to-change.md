@@ -248,10 +248,10 @@ Paths are below `core/atlas_core/` unless they start with another folder.
 
 ## 24 Installation support
 
-- **Module:** `scripts/install.py` for the installer (`install.sh` and `install.cmd` only find a Python), `api.setup_state` and `selfcheck.py` for what happens after it, `release.py` for managed versions, `pyproject.toml` for what is packed, `paths.py` for where it is found.
-- **Existing:** `release.install`, `release.activate`, `release.rollback`
+- **Module:** `scripts/install.py` for the installer (`install.sh` and `install.cmd` only find a Python), `api.setup_state` and `selfcheck.py` for what happens after it, `release.py` for managed versions, `upgrade*.py` for release discovery, trust checks and transactional self-upgrades, `pyproject.toml` for what is packed, `paths.py` for where it is found.
+- **Existing:** `release.install`, `release.install_archive`, `release.activate`, `release.rollback`, `upgrade.perform_upgrade`
 - **Call:** `paths.AtlasPaths`; no other module knows the layout.
-- **Tests:** `tests/test_installer.py`, `tests/test_setup.py`, `tests/test_release.py`, `tests/test_repository_boundary.py`, `tests/portable`; the workflow `tests` installs for real
+- **Tests:** `tests/test_installer.py`, `tests/test_setup.py`, `tests/test_release.py`, `tests/test_upgrade.py`, `tests/test_upgrade_versions.py`, `tests/test_upgrade_trust.py`, `tests/test_upgrade_cli.py`, `tests/test_repository_boundary.py`, `tests/portable`; the workflow `tests` installs for real
 - **Documents:** [installation.md](../installation.md), [upgrading.md](../upgrading.md), [uninstalling.md](../uninstalling.md)
 - **Not here:** writing into the program's folder. A new top folder of the repository must be added to the sdist list and to the boundary test.
 - **Limits:** a user's home and entries in other tools survive an update and a removal.

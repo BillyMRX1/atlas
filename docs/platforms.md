@@ -24,6 +24,7 @@ What Atlas does on each system, and how that is known.
 | **Checks in a sandbox** (`atlas verify`), `run --verify` | works | works (CI): see [linux.md](linux.md) | works (CI): also over SSH, and on one Windows 11 computer; see [windows.md](windows.md) |
 | Checks of running games and apps (`atlas qa`), experimental | works: Android emulator and iOS Simulator; a program on the desktop is refused | works (CI): Android emulator, tried with a real one | not verified: Android emulator; only its logic was tried |
 | Several versions side by side (`atlas runtime`) | works | works (CI) | works (CI) |
+| Self-upgrade and automatic update checks (`atlas upgrade`, `atlas update`) | works | only simulated: logic and systemd timer plan verified on macOS; native Linux CI run pending | only simulated: logic and Task Scheduler XML plan verified on macOS; native Windows CI run pending |
 | Code mode of the gateway | works | works (CI) | works (CI): there is no package for Windows on ARM |
 <!-- /parity -->
 

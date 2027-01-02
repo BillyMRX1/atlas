@@ -1,6 +1,6 @@
 [project]
 name = "atlas-core"
-version = "0.5.0a3"
+version = "0.5.0a4.dev0"
 description = "A portable orchestration layer for the AI coding tools you already use"
 readme = "README.md"
 requires-python = ">=3.12"

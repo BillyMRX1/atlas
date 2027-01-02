@@ -4,6 +4,34 @@ An update replaces the program. It does not touch your home: agents, skills, set
 
 Before updating, wait for running jobs (`atlas jobs`) and stop the scheduler (`atlas scheduler stop`).
 
+## Self-upgrade command (development branch `0.5.0a4.dev0`)
+
+On development builds after `v0.5.0-alpha.3`, `atlas upgrade` (alias `atlas update`) reuses the managed-runtime installer to discover published GitHub releases, verify origin and checksums, stage alongside the active release, confirm idle state, activate with owner confirmation, verify health, and roll back automatically on failure.
+
+```sh
+atlas upgrade --check
+atlas upgrade --dry-run
+atlas upgrade --version 0.5.0a3
+atlas upgrade --rollback
+atlas upgrade --recover
+atlas upgrade auto status
+atlas upgrade auto enable --channel stable --interval-hours 6
+atlas upgrade auto disable
+atlas update --check
+```
+
+Add `--json` for machine-readable output.
+
+### Channels, network requests, and trust
+
+- **Default settings:** automatic upgrades are **disabled**, the channel is **`stable`**, and Atlas makes **no background network requests**.
+- **Explicit checks only:** only `atlas upgrade --check`, `atlas upgrade --dry-run`, `atlas upgrade`, or an explicitly enabled `auto` timer contacts `https://api.github.com/repos/BillyMRX1/atlas/releases`. Atlas uses unauthenticated requests and never reads `GITHUB_TOKEN`, `GH_TOKEN`, or harness credentials.
+- **Channels:** `stable` accepts published final releases only; `preview` accepts published alpha, beta, rc, and final releases. Drafts, `.dev` builds, arbitrary tags, and ordinary `main` commits are always ignored.
+- **Authenticity:** downloaded archives are checked against `SHA256SUMS` and inspected for unsafe paths/links before extraction. Because `SHA256SUMS` from the same release proves transfer integrity rather than independent publisher authenticity, **unattended activation remains disabled** until releases carry verified cryptographic build provenance (GitHub Artifact Attestations / Sigstore).
+- **Deferral & recovery:** upgrades defer when jobs, scheduled runs, or shared resources are active. Every activation preserves the previous working release and records a standalone stdlib-only `recover.py` helper outside `.venv`. If post-activation health checks fail, Atlas rolls back automatically and suppresses retrying the failed release unless `--retry-failed` is passed.
+- **Automatic timer:** `atlas upgrade auto enable` stages an owner-approved policy and digest-bound revocable grant (`changes.stage`). `atlas upgrade auto plan` prints the OS-native timer (`launchd`, `systemd --user`, or Windows Task Scheduler) without registering it. `atlas upgrade auto disable` revokes the grant and unloads/removes only the updater timer without deleting Atlas or your home.
+- **Installation types:** self-upgrade supports `managed_runtime` installations only. For `uv tool`, `scripts/install.py` virtual environments, `pipx`, and source checkouts, `atlas upgrade --check` reports the exact manual upgrade command instead of converting installation methods.
+
 ## Package
 
 Get the new release into a new folder and run its installer there. It says which version it replaces.

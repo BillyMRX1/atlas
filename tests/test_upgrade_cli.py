@@ -1,0 +1,86 @@
+"""CLI tests for `atlas upgrade` and its `atlas update` alias, JSON output and approval gates."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from atlas_core import cli
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def _run_cli(tmp_path: Path, *args: str) -> subprocess.CompletedProcess:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("ATLAS_")} | {
+        "HOME": str(tmp_path / "u"),
+        "ATLAS_HOME": str(tmp_path / "h"),
+        "ATLAS_TARGET_HOME": str(tmp_path / "u"),
+        "ATLAS_RUNTIME_DIR": str(tmp_path / "rt"),
+        "ATLAS_COORDINATION_DIR": str(tmp_path / "c"),
+        "PYTHONPATH": str(REPO / "core"),
+    }
+    return subprocess.run(
+        [sys.executable, "-P", "-m", "atlas_core.cli", *args],
+        capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=30,
+    )
+
+
+def test_upgrade_and_update_parsers_support_required_interface():
+    parser = cli.build()
+    for cmd in ("upgrade", "update"):
+        assert parser.parse_args([cmd]).cmd == cmd
+        assert parser.parse_args([cmd, "--check"]).check is True
+        assert parser.parse_args([cmd, "--dry-run"]).dry_run is True
+        assert parser.parse_args([cmd, "--version", "0.5.0a3"]).target_version == "0.5.0a3"
+        assert parser.parse_args([cmd, "--rollback"]).rollback is True
+        assert parser.parse_args([cmd, "--recover"]).recover is True
+        assert parser.parse_args([cmd, "auto", "enable"]).auto_sub == "enable"
+        assert parser.parse_args([cmd, "auto", "disable"]).auto_sub == "disable"
+        assert parser.parse_args([cmd, "auto", "status"]).auto_sub == "status"
+        assert parser.parse_args([cmd, "auto", "plan", "--system", "linux"]).system == "linux"
+    # Top-level --version still works
+    with pytest.raises(SystemExit) as exc:
+        parser.parse_args(["--version"])
+    assert exc.value.code == 0
+
+
+def test_cli_auto_status_and_update_alias_json_no_network(tmp_path: Path):
+    (tmp_path / "u").mkdir()
+    r1 = _run_cli(tmp_path, "--json", "upgrade", "auto", "status")
+    r2 = _run_cli(tmp_path, "update", "auto", "status", "--json")
+    assert r1.returncode == 0 and r2.returncode == 0, r1.stderr + r2.stderr
+    d1, d2 = json.loads(r1.stdout), json.loads(r2.stdout)
+    assert d1["enabled"] is False
+    assert d1["channel"] == "stable"
+    assert d1["unattended_ready"] is False
+    assert d1 == d2
+
+
+def test_cli_auto_plan_all_systems(tmp_path: Path):
+    (tmp_path / "u").mkdir()
+    for system in ("macos", "linux", "windows"):
+        r = _run_cli(tmp_path, "--json", "upgrade", "auto", "plan", "--system", system)
+        assert r.returncode == 0, r.stderr
+        data = json.loads(r.stdout)
+        assert data["system"] == system
+        assert data["interval_hours"] == 6
+        assert data["enable"] and data["disable"]
+
+
+def test_cli_auto_enable_requires_owner_approval_non_tty(tmp_path: Path):
+    (tmp_path / "u").mkdir()
+    assert _run_cli(tmp_path, "init").returncode == 0
+    # Applying directly without TTY must fail with approval_required
+    r = _run_cli(tmp_path, "--json", "upgrade", "auto", "enable", "--yes")
+    assert r.returncode == 2
+    err = json.loads(r.stderr)
+    assert err["code"] == "approval_required"
+    # Staging only works cleanly
+    rs = _run_cli(tmp_path, "--json", "upgrade", "auto", "enable", "--stage-only")
+    assert rs.returncode == 0
+    plan = json.loads(rs.stdout)
+    assert plan["requires_owner_approval"] is True

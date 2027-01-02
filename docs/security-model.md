@@ -133,6 +133,6 @@ A grant belongs to one project and to the exact commands and access. Change eith
 
 ## Network and telemetry
 
-Atlas sends no telemetry and does not check for updates. Atlas itself connects only to the local model servers and MCP servers that you configure. The tools it starts for you make their own connections.
+Atlas sends no telemetry. Under default settings, Atlas makes no unsolicited update checks and connects only to the local model servers and MCP servers that you configure. On development builds after `v0.5.0-alpha.3`, `atlas upgrade --check` (or an explicitly owner-enabled `atlas upgrade auto` timer) contacts only the public GitHub Releases API (`https://api.github.com/repos/BillyMRX1/atlas/releases`) without authentication and never reads `GITHUB_TOKEN`, `GH_TOKEN`, or harness credentials. Automatic upgrades are disabled by default, delegated workers cannot enable or run upgrades, and unattended activation fails closed until releases carry verified cryptographic publisher authenticity ([decision 0017](decisions/0017-self-upgrade-and-automatic-updates.md)). The tools Atlas starts for you make their own connections.
 
 To report a problem, see [SECURITY.md](../SECURITY.md).

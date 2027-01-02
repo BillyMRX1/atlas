@@ -32,6 +32,7 @@ Each row is decided in one module. Others call it; a front door or an adapter ma
 | Which sandbox tests must have run | `dev/sandbox_gate.py` | the list `dev/sandbox-tests.toml` | `tests/test_sandbox_gate.py` |
 | What a worker's copy may change in the project | `staging` | `staging.make`, `staging.apply` | `tests/test_staging.py` |
 | Installing and removing the program | `scripts/install.py`; the launchers only find a Python | | `tests/test_installer.py`, the workflow `tests` |
+| Release discovery, trust checks, self-upgrade and auto-update policy | `upgrade_versions`, `upgrade_trust`, `upgrade_plan`, `upgrade` | `upgrade.check_for_updates`, `upgrade.perform_upgrade`, `upgrade.auto_status` | `tests/test_upgrade_versions.py`, `tests/test_upgrade_trust.py`, `tests/test_upgrade.py`, `tests/test_upgrade_cli.py` |
 | Does an installation work | `selfcheck` | `selfcheck.run` | `tests/test_setup.py` |
 | Is a shared resource free | `coordination`; for schedules `sched.resources` | `coordination.status` | `tests/test_coordination.py`, `tests/test_sched_resources.py` |
 

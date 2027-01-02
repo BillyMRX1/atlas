@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0a4.dev0 (not published)
+
+- **Self-upgrade and automatic update checks (development branch, [decision 0017](docs/decisions/0017-self-upgrade-and-automatic-updates.md)):** added optional `[groups.upgrade]` modules (`upgrade`, `upgrade_versions`, `upgrade_trust`, `upgrade_plan`) and CLI commands `atlas upgrade` / `atlas update` supporting `--check`, `--dry-run`, `--version`, `--channel` (`stable` | `preview`), `--rollback`, `--recover`, `--retry-failed`, `--allow-major`, and `auto enable|disable|status|plan|tick` with `--json`.
+- **Reuses `release.py`:** added `release.install_archive`, `release.history`, and `release.verify_coverage` (explicitly noting `.venv` exclusion and `uv.lock` digest) without introducing a second package manager or new dependencies.
+- **Security and authenticity:** unauthenticated public GitHub Releases API discovery (never reads `GITHUB_TOKEN`, `GH_TOKEN`, or harness credentials), normalized PEP 440 / SemVer ordering (`v0.5.0-alpha.3` == `0.5.0a3`, `a9 < a10`), archive traversal/link checks, SHA-256 verification before atomic commit, strict distinction between `SHA256SUMS` integrity and independent cryptographic publisher authenticity (unattended activation fails closed until GitHub Artifact Attestations / Sigstore provenance exists), automatic upgrades disabled by default with zero unsolicited network calls, owner-channel digest-bound grant (`auto-grant.json`), worker denial on all mutating upgrade operations, idle-only deferral, automatic rollback on failed health checks, failed-release suppression, and standalone stdlib-only `recover.py` outside `.venv`.
+- **Cross-platform CI:** added `tests/test_upgrade_versions.py`, `tests/test_upgrade_trust.py`, `tests/test_upgrade.py`, and `tests/test_upgrade_cli.py` to `.github/workflows/tests.yml`. Native Linux and Windows execution pending CI run.
+
 ## 0.5.0a3 (tag `v0.5.0-alpha.3`), 2027-01-02
 
 Prepared as the first Apache-2.0 open-source preview release.

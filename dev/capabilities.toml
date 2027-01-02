@@ -149,6 +149,15 @@ linux = {class = "ci", by = ["tests/test_release.py", "tests/test_release_real.p
 windows = {class = "ci", by = ["tests/test_release.py", "tests/test_release_real.py"]}
 
 [[capability]]
+id = "upgrade"
+name = "Self-upgrade and automatic update checks (`atlas upgrade`, `atlas update`)"
+commands = ["upgrade", "update"]
+tools = []
+macos = {class = "native", by = ["tests/test_upgrade.py", "tests/test_upgrade_cli.py", "tests/test_upgrade_versions.py", "tests/test_upgrade_trust.py"]}
+linux = {class = "simulated", why = "logic and systemd timer plan verified on macOS; native Linux CI run pending"}
+windows = {class = "simulated", why = "logic and Task Scheduler XML plan verified on macOS; native Windows CI run pending"}
+
+[[capability]]
 id = "code-mode"
 name = "Code mode of the gateway"
 commands = []

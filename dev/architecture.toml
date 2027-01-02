@@ -53,9 +53,15 @@ modules = ["sched", "sched.admission", "sched.approvals", "sched.builtin_command
            "sched.definitions", "sched.host", "sched.launchagent", "sched.notify", "sched.planning", "sched.quota", "sched.records",
            "sched.resources", "sched.routing", "sched.serviceplan", "sched.store", "sched.triggers"]
 
+[groups.upgrade]
+about = "Optional: release discovery, trust verification, transactional upgrades and recovery."
+optional = true
+may_import = ["foundation", "rules", "execution", "scheduler", "review"]
+modules = ["upgrade", "upgrade_versions", "upgrade_trust", "upgrade_plan"]
+
 [groups.operations]
 about = "Every operation a person or a tool can ask for. The front doors call these and decide nothing themselves."
-may_import = ["foundation", "harness_facts", "rules", "adapters", "sandbox", "execution", "continuity", "review", "scheduler"]
+may_import = ["foundation", "harness_facts", "rules", "adapters", "sandbox", "execution", "continuity", "review", "scheduler", "upgrade"]
 modules = ["api", "sched.service", "sched.work"]
 
 [groups.interfaces]

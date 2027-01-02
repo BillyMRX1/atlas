@@ -198,7 +198,7 @@ Not planned: Atlas accounts, telemetry or artificial limits on agents, skills or
 
 - **Start:** [Quickstart](docs/quickstart.md) · [Installation](docs/installation.md) · [AI Install](AI-INSTALL.md) · [Windows](docs/windows.md) · [Linux](docs/linux.md) · [Troubleshooting](docs/troubleshooting.md) · [Upgrading](docs/upgrading.md) · [Uninstalling](docs/uninstalling.md)
 - **Use:** [Agents](docs/agents.md) · [Skills](docs/skills.md) · [AI tools](docs/harnesses.md) · [Providers](docs/providers.md) · [MCP](docs/mcp.md) · [Configuration](docs/configuration.md) · [Scheduling](docs/scheduling.md) · [Continuity](docs/continuity.md) · [Customization](docs/customization.md) · [Several homes](docs/homes.md)
-- **Understand:** [Systems](docs/platforms.md) · [Compatibility](docs/compatibility.md) · [Security model](docs/security-model.md) · [Architecture](docs/architecture.md) · [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Third-party packages](docs/third-party.md)
+- **Understand:** [Systems](docs/platforms.md) · [Compatibility](docs/compatibility.md) · [Security model](docs/security-model.md) · [Architecture](docs/architecture.md) · [Upgrading](docs/upgrading.md) · [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Third-party packages](docs/third-party.md)
 
 ## Contributing
 

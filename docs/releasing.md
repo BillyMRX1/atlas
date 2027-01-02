@@ -46,3 +46,14 @@ A release is a decision of the owner. Commits do not need one, and no workflow p
 11. Afterwards, as a stranger: open the page, follow the README from a new clone, compare the checksums of the downloaded files.
 
 The package is marked `Private :: Do Not Upload`, so PyPI refuses it. Remove that line only after the owner has decided on a package name and PyPI publishing (license selected for candidate: Apache-2.0, see [decision 0016](decisions/0016-apache-2-0-license.md)).
+
+## Proposed release-side provenance (not yet active)
+
+Unattended self-upgrades require independent cryptographic publisher authenticity — `SHA256SUMS` uploaded alongside a release proves transfer integrity only, not who built the asset. The planned release-side approach is GitHub Artifact Attestations backed by Sigstore:
+
+1. Build wheel, source archive, and `SHA256SUMS` in a tag-triggered `.github/workflows/release.yml` workflow with `permissions: { contents: read, id-token: write, attestations: write }` (requires separate owner approval before adding write permissions to CI).
+2. Attest each release artifact with `actions/attest-build-provenance` pinned to a full 40-character commit SHA.
+3. Verify externally with `gh attestation verify <file> --repo BillyMRX1/atlas --signer-workflow .github/workflows/release.yml`.
+4. Keep `atlas upgrade` unattended activation disabled fail-closed until verified attestations are published on real releases.
+
+No production signing credentials or workflow permission changes are created without explicit owner approval.
