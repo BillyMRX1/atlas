@@ -1,6 +1,8 @@
-# Atlas
+<a name="atlas"></a>
 
-**Your agents. Your models. Your rules.**
+<h1 align="center">
+  <img src="docs/brand/atlas-titan-banner.svg" alt="Atlas — Your agents. Your models. Your rules." width="100%">
+</h1>
 
 [![Preview Release](https://img.shields.io/badge/release-v0.5.0--alpha.3-blue)](https://github.com/BillyMRX1/atlas/releases/tag/v0.5.0-alpha.3)
 [![CI](https://github.com/BillyMRX1/atlas/actions/workflows/tests.yml/badge.svg)](https://github.com/BillyMRX1/atlas/actions/workflows/tests.yml)
@@ -212,3 +214,7 @@ Copyright 2026-2027 Brilian Ade Putra
 ```
 
 Previously published preview releases (`v0.5.0-alpha.1` and `v0.5.0-alpha.2`) were distributed prior to license selection and are not retroactively modified. Third-party runtime packages installed from PyPI remain under their own licenses: [docs/third-party.md](docs/third-party.md). The name "Atlas" is not granted under the trademark clause of the Apache License 2.0.
+
+<p align="center">
+  <a href="#atlas"><img src="docs/brand/atlas-titan-avatar.svg" alt="Atlas — back to top" width="64" height="64"></a>
+</p>
